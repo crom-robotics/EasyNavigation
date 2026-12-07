@@ -25,5 +25,9 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   ADD_LINTER_TESTS
 )
 
+# The same interfaces for CROM components, generated once, here, from these definitions
+find_package(crom_idl REQUIRED)
+crom_interface_package(${PROJECT_NAME} DEPENDS builtin_interfaces geometry_msgs std_msgs nav_msgs)
+
 ament_export_dependencies(rosidl_default_runtime)
 ament_package()

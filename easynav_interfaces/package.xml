@@ -22,6 +22,13 @@
   <depend>builtin_interfaces</depend>
   <depend>geometry_msgs</depend>
   <depend>nav_msgs</depend>
+
+  <!-- The CROM types of these interfaces, and of the ones they contain -->
+  <depend>crom_idl</depend>
+  <depend>crom_builtin_interfaces</depend>
+  <depend>crom_geometry_msgs</depend>
+  <depend>crom_std_msgs</depend>
+  <depend>crom_nav_msgs</depend>
   <depend>std_msgs</depend>
 
   <test_depend>ament_lint_auto</test_depend>
