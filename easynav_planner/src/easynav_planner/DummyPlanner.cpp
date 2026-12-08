@@ -15,34 +15,32 @@
 /// \file
 /// \brief Implementation of the DummyPlanner class.
 
-#include "easynav_common/Parameters.hpp"
+#include <chrono>
+
+#include "easynav_common/TFInfo.hpp"
+#include "easynav_common/Time.hpp"
 #include "easynav_planner/DummyPlanner.hpp"
-#include "easynav_common/RTTFBuffer.hpp"
 
 namespace easynav
 {
 
 void DummyPlanner::on_initialize()
 {
-  auto node = get_node();
-  const auto & plugin_name = get_plugin_name();
-
-  easynav::declare_parameter_if_absent<double>(*node, plugin_name + ".cycle_time_nort", 0.0);
-  node->get_parameter<double>(plugin_name + ".cycle_time_nort", cycle_time_nort_);
+  cycle_time_nort_ = parameter("cycle_time_nort", 0.0);
 
   // Initialize the Path message
-  path_.header.stamp = get_node()->now();
-  path_.header.frame_id = easynav::RTTFBuffer::getInstance()->get_tf_info().map_frame;
+  path_.header.stamp = to_stamp(get_component().now_ns());
+  path_.header.frame_id = get_tf_info().map_frame;
   path_.poses.clear();
 }
 
-void DummyPlanner::update([[maybe_unused]] NavState & nav_state)
+void DummyPlanner::update(
+  [[maybe_unused]] crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state)
 {
   namespace chr = std::chrono;
   auto start = chr::steady_clock::now();
 
   // Compute the current path...
-
   // Busy wait to simulate processing time
   while (chr::duration<double>(chr::steady_clock::now() - start).count() < cycle_time_nort_) {}
 }

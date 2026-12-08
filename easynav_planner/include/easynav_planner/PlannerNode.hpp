@@ -13,126 +13,54 @@
 // limitations under the License.
 
 /// \file
-/// \brief Declaration of the PlannerNode class, a ROS 2 lifecycle node for computing navigation
-/// paths in Easy Navigation.
+/// \brief Declaration of the PlannerNode class, the node that plans the path to the goals.
 
 #ifndef EASYNAV_PLANNER__PLANNERNODE_HPP_
 #define EASYNAV_PLANNER__PLANNERNODE_HPP_
 
 #include <optional>
-#include <memory>
 
-#include "rclcpp/macros.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
+#include "easynav_common/types/NavState.hpp"
+#include "easynav_core/NodeBase.hpp"
 #include "easynav_core/PlannerMethodBase.hpp"
 #include "easynav_core/PluginSwitcher.hpp"
-#include "nav_msgs/msg/path.hpp"
-#include "easynav_common/types/NavState.hpp"
 
 namespace easynav
 {
 
 /**
  * @class PlannerNode
- * @brief ROS 2 lifecycle node that manages path planning in Easy Navigation.
+ * @brief The node of EasyNav that plans: the component "planner_node".
  *
- * Handles lifecycle transitions, plugin loading, and invokes the planner to compute paths.
- *
- * After each planning cycle, a "path" with a non-finite pose (NaN, inf) is replaced by an empty
- * one, so no controller follows it, and reported as "diagnostics.path" (ERROR), on changes.
+ * It loads one planner plugin ("planner_types" names it, "<name>.plugin" is its class) and
+ * runs it in every cycle of its stage, at the rate of the plugin ("<name>.freq"). After the
+ * planner runs, the node checks what it left in "path": a path with values that are not
+ * finite is discarded (controllers stop) and reported as "diagnostics.path".
  */
-class PlannerNode : public rclcpp_lifecycle::LifecycleNode
+class PlannerNode : public NodeBase
 {
 public:
-  RCLCPP_SMART_PTR_DEFINITIONS(PlannerNode)
-  using CallbackReturnT = rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
+  explicit PlannerNode(const NodeArguments & arguments = std::nullopt);
+  ~PlannerNode() override;
 
-  /**
-   * @brief Constructor.
-   * @param options Optional node configuration.
-   */
-  explicit PlannerNode(
-    const rclcpp::NodeOptions & options = rclcpp::NodeOptions());
+  /// @brief How often it plans: the rate of its plugin, "<planner>.freq" (Hz). Known from
+  /// the parameters before the plugin is loaded: it is the rate of its stage.
+  [[nodiscard]] double get_frequency() const {return planner_.frequency("freq");}
 
-  /// @brief Destructor.
-  ~PlannerNode();
+  /// @brief One cycle of planning: runs the planner and checks its path.
+  void cycle(crom::Cycle & cycle, NavState & nav_state);
 
-  /**
-   * @brief Configure the node.
-   * @param state Current lifecycle state.
-   * @return SUCCESS if configuration succeeded.
-   */
-  CallbackReturnT on_configure(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Activate the node.
-   * @param state Current lifecycle state.
-   * @return SUCCESS if activation succeeded.
-   */
-  CallbackReturnT on_activate(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Deactivate the node.
-   * @param state Current lifecycle state.
-   * @return SUCCESS if deactivation succeeded.
-   */
-  CallbackReturnT on_deactivate(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Clean up the node.
-   * @param state Current lifecycle state.
-   * @return SUCCESS if cleanup succeeded.
-   */
-  CallbackReturnT on_cleanup(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Shutdown the node.
-   * @param state Current lifecycle state.
-   * @return SUCCESS if shutdown succeeded.
-   */
-  CallbackReturnT on_shutdown(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Handle lifecycle transition errors.
-   * @param state Current lifecycle state.
-   * @return SUCCESS if error handling completed.
-   */
-  CallbackReturnT on_error(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Get the current planned path.
-   * @return Path message with the last computed path.
-   */
-  [[nodiscard]] nav_msgs::msg::Path get_path() const;
-
-  /**
-   * @brief Execute a non-real-time cycle.
-   * @param nav_state Shared pointer to the navigation state structure.
-   * @param trigger If tru, a cycle is executed independently of the frequency set
-   */
-  void cycle(std::shared_ptr<NavState> nav_state, bool trigger = false);
-
-  /**
-   * @brief Get the timestamp of the last real-time execution.
-   * @return Timestamp of the last RT execution.
-   */
-  const rclcpp::Time get_last_rt_execution_ts() const;
-
-  /**
-   * @brief Get the timestamp of the last non-RT execution.
-   * @return Timestamp of the last execution.
-   */
-  const rclcpp::Time get_last_execution_ts() const;
+protected:
+  bool on_configure() override;
+  bool on_cleanup() override;
 
 private:
-  /// @brief Replaces a non-finite "path" with an empty one, and reports it.
+  // Discards a path that is not finite, and reports it ("diagnostics.path").
   void check_path(NavState & nav_state);
 
-  /// @brief Whether the last path checked was finite, if any was.
+  // Nothing until the first path that is not finite.
   std::optional<bool> last_path_finite_;
 
-  /// @brief Owns the planner plugin. To change it: deactivate, cleanup, set
-  /// "planner_types" and configure again.
   PluginSwitcher<PlannerMethodBase> planner_;
 };
 

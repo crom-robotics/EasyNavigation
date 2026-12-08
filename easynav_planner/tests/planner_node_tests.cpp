@@ -16,270 +16,162 @@
 #include <string>
 #include <vector>
 
-#include "rclcpp/rclcpp.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
-#include "lifecycle_msgs/msg/transition.hpp"
-#include "lifecycle_msgs/msg/state.hpp"
-
-#include "easynav_planner/PlannerNode.hpp"
-#include "easynav_common/types/NavState.hpp"
-
 #include "gtest/gtest.h"
 
-class PlannerNodeTestCase : public ::testing::Test
+#include "easynav_common/testing/Domain.hpp"
+#include "easynav_common/types/NavState.hpp"
+#include "easynav_planner/PlannerNode.hpp"
+
+using easynav::PlannerNode;
+using easynav::testing::in_cycles;
+using easynav::testing::Parameters;
+using State = easynav::NodeBase::State;
+
+class PlannerNodeTest : public ::testing::Test
 {
 protected:
-  ~PlannerNodeTestCase()
+  // The parameters of a node with one planner, the dummy one unless another class is said.
+  static Parameters with_planner(const std::string & plugin = "easynav_planner/DummyPlanner")
   {
-    rclcpp::shutdown();
+    return Parameters().set("planner_types", std::vector<std::string>{"my_planner"})
+           .set("my_planner.plugin", plugin);
   }
 
-  void SetUp() override
-  {
-    rclcpp::init(0, nullptr);
-  }
+  easynav::testing::Domain domain_;
+  easynav::NavState nav_state_;
 };
 
-// ---------------------------------------------------------------------------
-// 1. Constructor produces a node with the expected name.
-// ---------------------------------------------------------------------------
-
-TEST_F(PlannerNodeTestCase, node_name)
+TEST_F(PlannerNodeTest, ItIsTheComponentPlannerNode)
 {
-  auto node = std::make_shared<easynav::PlannerNode>();
-  EXPECT_EQ(std::string(node->get_name()), "planner_node");
+  PlannerNode node(Parameters().arguments());
+  EXPECT_EQ(node.get_name(), "planner_node");
+  EXPECT_EQ(node.get_state(), State::UNCONFIGURED);
+  EXPECT_EQ(node.component().state(), crom::State::Unconfigured);
 }
 
-// ---------------------------------------------------------------------------
-// 2. Empty planner_types list → configure succeeds.
-// ---------------------------------------------------------------------------
-
-TEST_F(PlannerNodeTestCase, configure_no_plugins)
+TEST_F(PlannerNodeTest, WithoutPlannersItConfiguresAndDoesNothing)
 {
-  auto node = std::make_shared<easynav::PlannerNode>();
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-  EXPECT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  PlannerNode node(Parameters().arguments());
+  EXPECT_TRUE(node.configure());
+  EXPECT_EQ(node.get_state(), State::INACTIVE);
+  EXPECT_TRUE(node.activate());
+  nav_state_.set("marker", 7);
+  in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);}, 3);
+  EXPECT_FALSE(nav_state_.has("path"));
+  EXPECT_EQ(nav_state_.get<int>("marker"), 7);
 }
 
-// ---------------------------------------------------------------------------
-// 3. More than one planner type → configure fails.
-// ---------------------------------------------------------------------------
-
-TEST_F(PlannerNodeTestCase, configure_fails_when_more_than_one_plugin_type)
+TEST_F(PlannerNodeTest, MoreThanOnePlannerIsRefused)
 {
-  auto node = std::make_shared<easynav::PlannerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "planner_types", std::vector<std::string>{"p1", "p2"}));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-
-  EXPECT_NE(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  PlannerNode node(
+    Parameters().set("planner_types", std::vector<std::string>{"p1", "p2"})
+    .set("p1.plugin", "easynav_planner/DummyPlanner")
+    .set("p2.plugin", "easynav_planner/DummyPlanner").arguments());
+  EXPECT_FALSE(node.configure());
+  EXPECT_EQ(node.get_state(), State::UNCONFIGURED);
 }
 
-// ---------------------------------------------------------------------------
-// 4. Loading the built-in DummyPlanner plugin succeeds.
-// ---------------------------------------------------------------------------
-
-TEST_F(PlannerNodeTestCase, configure_succeeds_with_dummy_plugin)
+TEST_F(PlannerNodeTest, ThePluginIsLoadedWhenItIsConfigured)
 {
-  auto node = std::make_shared<easynav::PlannerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "planner_types", std::vector<std::string>{"my_planner"})
-    .append_parameter_override(
-      "my_planner.plugin", std::string("easynav_planner/DummyPlanner")));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-
-  EXPECT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  PlannerNode node(with_planner().arguments());
+  EXPECT_TRUE(node.configure());
+  EXPECT_EQ(node.get_state(), State::INACTIVE);
 }
 
-// ---------------------------------------------------------------------------
-// 5. Non-existent plugin class → configure fails.
-// ---------------------------------------------------------------------------
-
-TEST_F(PlannerNodeTestCase, configure_fails_with_nonexistent_plugin)
+TEST_F(PlannerNodeTest, APluginThatDoesNotExistRefusesTheConfiguration)
 {
-  auto node = std::make_shared<easynav::PlannerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "planner_types", std::vector<std::string>{"my_planner"})
-    .append_parameter_override(
-      "my_planner.plugin", std::string("easynav_planner/NoSuchPlanner")));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-
-  EXPECT_NE(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-}
-
-// ---------------------------------------------------------------------------
-// 6. Full lifecycle: configure → activate → deactivate → cleanup.
-// ---------------------------------------------------------------------------
-
-TEST_F(PlannerNodeTestCase, complete_lifecycle_configure_activate_deactivate_cleanup)
-{
-  auto node = std::make_shared<easynav::PlannerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "planner_types", std::vector<std::string>{"my_planner"})
-    .append_parameter_override(
-      "my_planner.plugin", std::string("easynav_planner/DummyPlanner")));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_ACTIVATE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_DEACTIVATE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CLEANUP);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED);
-}
-
-// ---------------------------------------------------------------------------
-// 7. Shutdown transition from inactive state.
-// ---------------------------------------------------------------------------
-// Every valid lifecycle path can be repeated, ending in shutdown from any state.
-// ---------------------------------------------------------------------------
-
-TEST_F(PlannerNodeTestCase, lifecycle_paths_can_be_repeated)
-{
-  using lifecycle_msgs::msg::State;
-  using lifecycle_msgs::msg::Transition;
-
-  auto node = std::make_shared<easynav::PlannerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "planner_types", std::vector<std::string>{"my_planner"})
-    .append_parameter_override(
-      "my_planner.plugin", std::string("easynav_planner/DummyPlanner")));
-
-  for (int i = 0; i < 3; ++i) {
-    node->trigger_transition(Transition::TRANSITION_CONFIGURE);
-    ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_INACTIVE) << "round " << i;
-    node->trigger_transition(Transition::TRANSITION_ACTIVATE);
-    ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_ACTIVE) << "round " << i;
-    node->trigger_transition(Transition::TRANSITION_DEACTIVATE);
-    ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_INACTIVE) << "round " << i;
-    node->trigger_transition(Transition::TRANSITION_CLEANUP);
-    ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_UNCONFIGURED) << "round " << i;
+  for (const char * plugin : {"easynav_planner/NoSuchPlanner", "", "not even a class"}) {
+    PlannerNode node(with_planner(plugin).arguments());
+    EXPECT_FALSE(node.configure()) << plugin;
+    EXPECT_EQ(node.get_state(), State::UNCONFIGURED) << plugin;
+    // And nothing is left half loaded: it does nothing, and can be tried again.
+    in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);});
+    EXPECT_FALSE(node.configure()) << plugin;
   }
-
-  node->trigger_transition(Transition::TRANSITION_CONFIGURE);
-  node->trigger_transition(Transition::TRANSITION_ACTIVATE);
-  ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_ACTIVE);
-  node->trigger_transition(Transition::TRANSITION_ACTIVE_SHUTDOWN);
-  EXPECT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_FINALIZED);
 }
 
-// ---------------------------------------------------------------------------
-
-TEST_F(PlannerNodeTestCase, lifecycle_shutdown_from_inactive)
+TEST_F(PlannerNodeTest, EveryPathOfItsLifeCanBeRepeated)
 {
-  auto node = std::make_shared<easynav::PlannerNode>();
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_INACTIVE_SHUTDOWN);
-  EXPECT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_FINALIZED);
+  PlannerNode node(with_planner().arguments());
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(node.configure()) << "round " << i;
+    ASSERT_TRUE(node.activate()) << "round " << i;
+    ASSERT_EQ(node.get_state(), State::ACTIVE) << "round " << i;
+    in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);}, 2);
+    ASSERT_TRUE(node.deactivate()) << "round " << i;
+    ASSERT_TRUE(node.cleanup()) << "round " << i;
+    ASSERT_EQ(node.get_state(), State::UNCONFIGURED) << "round " << i;
+  }
+  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(node.activate());
+  node.shutdown();
+  EXPECT_EQ(node.get_state(), State::FINALIZED);
 }
 
-// ---------------------------------------------------------------------------
-// 8. cycle() with no plugin loaded does not crash.
-// ---------------------------------------------------------------------------
-
-TEST_F(PlannerNodeTestCase, cycle_with_no_plugin)
+TEST_F(PlannerNodeTest, TransitionsOutOfOrderChangeNothing)
 {
-  auto node = std::make_shared<easynav::PlannerNode>();
-  auto nav_state = std::make_shared<easynav::NavState>();
-
-  EXPECT_NO_THROW(node->cycle(nav_state));
-  EXPECT_NO_THROW(node->cycle(nav_state, true));
+  PlannerNode node(with_planner().arguments());
+  EXPECT_FALSE(node.activate());
+  EXPECT_FALSE(node.deactivate());
+  EXPECT_FALSE(node.cleanup());
+  EXPECT_EQ(node.get_state(), State::UNCONFIGURED);
+  ASSERT_TRUE(node.configure());
+  EXPECT_FALSE(node.configure());
+  EXPECT_FALSE(node.deactivate());
+  EXPECT_EQ(node.get_state(), State::INACTIVE);
+  ASSERT_TRUE(node.activate());
+  EXPECT_FALSE(node.activate());
+  EXPECT_FALSE(node.configure());
+  EXPECT_FALSE(node.cleanup());
+  EXPECT_EQ(node.get_state(), State::ACTIVE);
 }
 
-// ---------------------------------------------------------------------------
-// 9. cycle() with loaded plugin runs without crashing.
-// ---------------------------------------------------------------------------
-
-TEST_F(PlannerNodeTestCase, cycle_with_plugin_does_not_crash)
+TEST_F(PlannerNodeTest, ShutdownFromAnyStateEndsIt)
 {
-  auto node = std::make_shared<easynav::PlannerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "planner_types", std::vector<std::string>{"my_planner"})
-    .append_parameter_override(
-      "my_planner.plugin", std::string("easynav_planner/DummyPlanner")));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-
-  auto nav_state = std::make_shared<easynav::NavState>();
-  EXPECT_NO_THROW(node->cycle(nav_state));
-  EXPECT_NO_THROW(node->cycle(nav_state, true));
+  for (int stage = 0; stage < 3; ++stage) {
+    PlannerNode node(with_planner().arguments());
+    if (stage >= 1) {ASSERT_TRUE(node.configure());}
+    if (stage >= 2) {ASSERT_TRUE(node.activate());}
+    node.shutdown();
+    EXPECT_EQ(node.get_state(), State::FINALIZED) << stage;
+    // Over: nothing else is made of it, and a cycle does nothing.
+    EXPECT_FALSE(node.configure());
+    EXPECT_FALSE(node.activate());
+    node.shutdown();
+    in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);});
+  }
 }
 
-// ---------------------------------------------------------------------------
-// 10. get_last_rt/non-rt timestamps return default Time when no plugin loaded.
-// ---------------------------------------------------------------------------
-
-TEST_F(PlannerNodeTestCase, get_last_timestamps_without_plugin)
+TEST_F(PlannerNodeTest, ItPlansAtTheRateOfItsPlugin)
 {
-  auto node = std::make_shared<easynav::PlannerNode>();
-
-  EXPECT_NO_THROW(node->get_last_rt_execution_ts());
-  EXPECT_NO_THROW(node->get_last_execution_ts());
+  // Known from the parameters, before the plugin is loaded: it is the rate of its stage.
+  PlannerNode by_default(with_planner().arguments());
+  EXPECT_DOUBLE_EQ(by_default.get_frequency(), 10.0);
+  PlannerNode slow(with_planner().set("my_planner.freq", 3.0).arguments());
+  EXPECT_DOUBLE_EQ(slow.get_frequency(), 3.0);
+  ASSERT_TRUE(slow.configure());
+  EXPECT_DOUBLE_EQ(slow.get_frequency(), 3.0);
+  PlannerNode none(Parameters().arguments());
+  EXPECT_DOUBLE_EQ(none.get_frequency(), 10.0);
 }
 
-// ---------------------------------------------------------------------------
-// 11. get_last timestamps are accessible after loading a plugin.
-// ---------------------------------------------------------------------------
-
-TEST_F(PlannerNodeTestCase, get_last_timestamps_with_plugin)
+TEST_F(PlannerNodeTest, ARateThatIsNoneRefusesTheConfiguration)
 {
-  auto node = std::make_shared<easynav::PlannerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "planner_types", std::vector<std::string>{"my_planner"})
-    .append_parameter_override(
-      "my_planner.plugin", std::string("easynav_planner/DummyPlanner")));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-
-  EXPECT_NO_THROW(node->get_last_rt_execution_ts());
-  EXPECT_NO_THROW(node->get_last_execution_ts());
+  for (const double bad : {0.0, -3.0}) {
+    PlannerNode node(with_planner().set("my_planner.freq", bad).arguments());
+    EXPECT_FALSE(node.configure()) << bad;
+  }
 }
 
-int main(int argc, char ** argv)
+TEST_F(PlannerNodeTest, ThePlannerRunsOnceInEveryCycleOfTheNode)
 {
-  testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
+  // The dummy planner takes the time it is told to: three cycles take three times that.
+  PlannerNode node(with_planner().set("my_planner.cycle_time_nort", 0.02).arguments());
+  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(node.activate());
+  const auto report = in_cycles(
+    node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);}, 3);
+  EXPECT_EQ(report.steps, 3u);
+  EXPECT_GE(report.max_step, std::chrono::milliseconds(20));
+  EXPECT_LT(report.max_step, std::chrono::milliseconds(200));
 }

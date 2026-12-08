@@ -26,38 +26,33 @@
 #include "gtest/gtest.h"
 
 #include "diagnostic_msgs/msg/diagnostic_status.hpp"
-#include "lifecycle_msgs/msg/state.hpp"
-#include "lifecycle_msgs/msg/transition.hpp"
 #include "nav_msgs/msg/path.hpp"
-#include "rclcpp/rclcpp.hpp"
 
+#include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_planner/PlannerNode.hpp"
 
 using diagnostic_msgs::msg::DiagnosticStatus;
-using lifecycle_msgs::msg::State;
-using lifecycle_msgs::msg::Transition;
+using easynav::testing::Parameters;
 
 class PlannerPathCheckTest : public ::testing::Test
 {
 protected:
-  static void SetUpTestSuite() {rclcpp::init(0, nullptr);}
-  static void TearDownTestSuite() {rclcpp::shutdown();}
-
   void SetUp() override
   {
     // The Dummy planner does not write "path": the tests write it, as a planner would.
-    node_ = std::make_shared<easynav::PlannerNode>(
-      rclcpp::NodeOptions().parameter_overrides(
-    {
-      {"planner_types", std::vector<std::string>{"dummy"}},
-      {"dummy.plugin", "easynav_planner/DummyPlanner"}}));
-    ASSERT_EQ(
-      node_->trigger_transition(Transition::TRANSITION_CONFIGURE).id(),
-      State::PRIMARY_STATE_INACTIVE);
-    ASSERT_EQ(
-      node_->trigger_transition(Transition::TRANSITION_ACTIVATE).id(),
-      State::PRIMARY_STATE_ACTIVE);
+    node_ = std::make_unique<easynav::PlannerNode>(
+      Parameters().set("planner_types", std::vector<std::string>{"dummy"})
+      .set("dummy.plugin", "easynav_planner/DummyPlanner").arguments());
+    ASSERT_TRUE(node_->configure());
+    ASSERT_TRUE(node_->activate());
+  }
+
+  // One cycle of the node.
+  void cycle()
+  {
+    easynav::testing::in_cycles(
+      node_->component(), [&](crom::Cycle & cycle) {node_->cycle(cycle, *nav_state_);});
   }
 
   void set_path(std::vector<double> xs)
@@ -81,14 +76,15 @@ protected:
     return nav_state_->get<DiagnosticStatus>("diagnostics.path");
   }
 
-  easynav::PlannerNode::SharedPtr node_;
+  easynav::testing::Domain domain_;
+  std::unique_ptr<easynav::PlannerNode> node_;
   std::shared_ptr<easynav::NavState> nav_state_ = std::make_shared<easynav::NavState>();
 };
 
 TEST_F(PlannerPathCheckTest, AFinitePathIsKeptAndNotReported)
 {
   set_path({0.0, 1.0, 2.0});
-  node_->cycle(nav_state_);
+  cycle();
   EXPECT_EQ(path().poses.size(), 3u);
   EXPECT_FALSE(diagnostic()) << "nothing to report until something goes wrong";
 }
@@ -96,7 +92,7 @@ TEST_F(PlannerPathCheckTest, AFinitePathIsKeptAndNotReported)
 TEST_F(PlannerPathCheckTest, APathWithANanPoseIsDiscardedAndReported)
 {
   set_path({0.0, std::nan(""), 2.0});
-  node_->cycle(nav_state_);
+  cycle();
   EXPECT_TRUE(path().poses.empty()) << "nothing to follow: controllers stop";
   EXPECT_EQ(path().header.frame_id, "map");
   ASSERT_TRUE(diagnostic());
@@ -110,31 +106,31 @@ TEST_F(PlannerPathCheckTest, InfiniteOrientationsAreNotFiniteEither)
   auto bad = path();
   bad.poses[0].pose.orientation.z = std::numeric_limits<double>::infinity();
   nav_state_->set("path", bad);
-  node_->cycle(nav_state_);
+  cycle();
   EXPECT_TRUE(path().poses.empty());
 }
 
 TEST_F(PlannerPathCheckTest, AFinitePathAgainIsReportedOkOnce)
 {
   set_path({std::nan("")});
-  node_->cycle(nav_state_);
+  cycle();
   ASSERT_EQ(diagnostic()->level, DiagnosticStatus::ERROR);
 
   set_path({0.0, 1.0});
-  node_->cycle(nav_state_);
+  cycle();
   EXPECT_EQ(path().poses.size(), 2u);
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
 
   auto marked = diagnostic().value();
   marked.message = "marker";
   nav_state_->set("diagnostics.path", marked);
-  node_->cycle(nav_state_);
+  cycle();
   EXPECT_EQ(diagnostic()->message, "marker") << "only changes are reported";
 }
 
 TEST_F(PlannerPathCheckTest, AnEmptyPathIsNotThePlannersFault)
 {
   set_path({});
-  node_->cycle(nav_state_);
+  cycle();
   EXPECT_FALSE(diagnostic()) << "an empty path is NoPathEvaluator's business";
 }

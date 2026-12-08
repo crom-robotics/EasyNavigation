@@ -18,6 +18,7 @@
 #ifndef EASYNAV_CORE__PLUGINSWITCHER_HPP_
 #define EASYNAV_CORE__PLUGINSWITCHER_HPP_
 
+#include <algorithm>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -150,6 +151,23 @@ public:
       ret.push_back(item.instance);
     }
     return ret;
+  }
+
+  /**
+   * @brief How often the plugins the types parameter lists work: the highest "<alias>.<which>"
+   * of them ("freq" or "rt_freq", in Hz), or `fallback` if it lists none. Read from the
+   * parameters, so it is known before the plugins are loaded: it is the rate of the stage
+   * their node runs them in.
+   */
+  double frequency(const std::string & which, double fallback = 10.0) const
+  {
+    const std::vector<std::string> types =
+      component_.param(types_parameter_, std::vector<std::string>{}).get();
+    double highest = 0.0;
+    for (const auto & alias : types) {
+      highest = std::max(highest, component_.param(alias + "." + which, 10.0).get());
+    }
+    return highest > 0.0 ? highest : fallback;
   }
 
   /// @brief Aliases of the plugins that are really loaded.
