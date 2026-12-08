@@ -347,6 +347,39 @@ TEST_F(GoalManagerTestCase, initpose_topic_with_preempt)
   ASSERT_TRUE(all_idle());
 }
 
+TEST_F(GoalManagerTestCase, the_goals_are_on_goals_when_they_change_and_only_then)
+{
+  crom::Component planner("planner_node", "/", Parameters().arguments());
+  auto goals_in = planner.connect<nav_msgs::msg::Goals>("/goals");
+  // Published when the manager is made: no goals.
+  ASSERT_NE(goals_in.get(), nullptr);
+  EXPECT_TRUE(goals_in.get()->goals.empty());
+  EXPECT_FALSE(goals_in.updated());
+
+  // A goal: on /goals in the cycle that accepts it.
+  const auto goal = goal_ahead();
+  gm_client1_.send_goal(goal);
+  spin();
+  ASSERT_TRUE(goals_in.updated());
+  ASSERT_EQ(goals_in.get()->goals.size(), 1u);
+  EXPECT_DOUBLE_EQ(goals_in.get()->goals[0].pose.position.x, goal.pose.position.x);
+
+  // Nothing changes: nothing new on /goals, however many cycles.
+  spin();
+  EXPECT_FALSE(goals_in.updated());
+
+  // Another manager (a system configured again) does not leave the old goal followed.
+  crom::Component other_system("system_node", "/", Parameters().arguments());
+  easynav::NavState other_state;
+  GoalManager other(other_state, other_system);
+  ASSERT_TRUE(goals_in.updated());
+  EXPECT_TRUE(goals_in.get()->goals.empty());
+
+  gm_server_.set_finished();
+  spin();
+  gm_client1_.reset();
+}
+
 TEST_F(GoalManagerTestCase, simple_nav_node)
 {
   auto & gm_client = gm_client1_;
@@ -378,21 +411,25 @@ TEST_F(GoalManagerTestCase, simple_nav_node)
   ASSERT_TRUE(all_idle());
 
   // Navigation 4 : Cancel Navigation from Client
+  crom::Component planner("planner_node", "/", easynav::testing::Parameters().arguments());
+  auto goals_in = planner.connect<nav_msgs::msg::Goals>("/goals");
   goal = goal_ahead();
   gm_client.send_goal(goal);
   spin();
   ASSERT_TRUE(navigating(gm_client, goal));
+  ASSERT_NE(goals_in.get(), nullptr);
+  ASSERT_EQ(goals_in.get()->goals.size(), 1u) << "the planner sees the goal it is going to";
 
   gm_client.cancel();
   spin();
   ASSERT_TRUE(ended(gm_client, ClientState::NAVIGATION_CANCELLED, Control::CANCELLED));
 
-  // NavState's "goals" must also reflect the cancellation, not just the server's
-  // internal goals: a CANCEL clears them while it is attended, before the rest of
-  // update() sees the transition, so a guard keyed off the goals alone would skip
-  // republishing and leave NavState stuck on the last non-empty value.
-  const auto nav_state_goals = nav_state_.get<nav_msgs::msg::Goals>("goals");
-  ASSERT_TRUE(nav_state_goals.goals.empty());
+  // What the planner reads, /goals, must also reflect the cancellation, not just the
+  // server's internal goals: a CANCEL clears them while it is attended, before the rest
+  // of update() sees the transition, so a guard keyed off the goals alone would skip
+  // publishing and leave /goals stuck on the last non-empty value.
+  ASSERT_TRUE(goals_in.updated());
+  ASSERT_TRUE(goals_in.get()->goals.empty());
 
   gm_client.reset();
   ASSERT_TRUE(all_idle());

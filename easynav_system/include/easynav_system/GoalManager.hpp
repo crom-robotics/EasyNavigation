@@ -21,6 +21,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "crom/crom.hpp"
@@ -246,9 +247,17 @@ private:
   /// class (the sole writer of that key).
   bool last_synced_paused_ {false};
 
-  /// @brief True once NavState's "goals" has been synced to an empty Goals() since
-  /// the last time goals_ became non-empty (see accept_request()).
-  bool goals_synced_empty_ {true};
+  /// @brief The goals, for the planner: "/goals", published whenever they change.
+  crom::Out<nav_msgs::msg::Goals> goals_out_;
+
+  /// @brief Revision of goals_ last published on "/goals"; none yet at first.
+  std::optional<uint64_t> published_goals_revision_;
+
+  /// @brief Publishes goals_ on "/goals" if they changed since they were last published.
+  void publish_goals();
+
+  /// @brief What update() does before the goals are published.
+  void attend(crom::Cycle & cycle, NavState & nav_state);
 
   /// @brief Latest GoalManagerInfo, updated every active cycle (published throttled).
   easynav_interfaces::msg::GoalManagerInfo info_;

@@ -102,15 +102,13 @@ GoalManager::GoalManager(NavState & nav_state, crom::Component & component)
   control_in_(component.connect<easynav_interfaces::msg::NavigationControl>("easynav_control")),
   goal_pose_in_(component.connect<geometry_msgs::msg::PoseStamped>("goal_pose")),
   info_out_(component.connect_out<easynav_interfaces::msg::GoalManagerInfo>(
-      "easynav_manager_info"))
+      "easynav_manager_info")),
+  goals_out_(component.connect_out<nav_msgs::msg::Goals>("/goals"))
 {
   nav_state.set("navigation_state", state_);
   nav_state.set("navigation_paused", paused_);
-  // Overwrite unconditionally: nav_state is owned by SystemNode and survives a
-  // cleanup/reconfigure cycle, so it may still hold a goal from a previous
-  // GoalManager instance. Relying on update()'s goals_synced_empty_ throttle
-  // here would skip this write, since a fresh instance defaults it to true.
-  nav_state.set("goals", goals_);
+  // No goals yet: what a previous instance left on /goals is not followed any more.
+  publish_goals();
 
   read_parameters(nav_state);
 
@@ -162,7 +160,6 @@ GoalManager::accept_request(
 
   goals_ = msg.goals;
   ++goals_revision_;
-  goals_synced_empty_ = false;
   paused_ = false;
 
   current_client_id_ = msg.user_id;
@@ -386,6 +383,29 @@ GoalManager::tell(const easynav_interfaces::msg::NavigationControl & msg)
 void
 GoalManager::update(crom::Cycle & cycle, NavState & nav_state)
 {
+  attend(cycle, nav_state);
+  // Whatever this update decided about the goals, the planner sees it in this cycle.
+  publish_goals();
+}
+
+void
+GoalManager::publish_goals()
+{
+  if (published_goals_revision_ == goals_revision_) {return;}
+  try {
+    goals_out_.set(goals_);
+  } catch (const crom::Error & e) {
+    // Cannot happen with goals that came in a control message; if it did, no goals rather
+    // than the previous ones.
+    component_.error("Goals not published on /goals (%s): none instead", e.what());
+    goals_out_.set(nav_msgs::msg::Goals());
+  }
+  published_goals_revision_ = goals_revision_;
+}
+
+void
+GoalManager::attend(crom::Cycle & cycle, NavState & nav_state)
+{
   // The same instant for everything this update does.
   const std::int64_t now = cycle.now_ns();
 
@@ -423,11 +443,9 @@ GoalManager::update(crom::Cycle & cycle, NavState & nav_state)
   if (state_ == State::IDLE) {
     // The mission may have ended outside update() (set_error()) or on a CANCEL.
     publish_final_info();
-    if (!goals_synced_empty_) {
+    if (!goals_.goals.empty()) {
       goals_ = nav_msgs::msg::Goals();
       ++goals_revision_;
-      nav_state.set("goals", goals_);
-      goals_synced_empty_ = true;
     }
     return;
   }
@@ -460,9 +478,8 @@ GoalManager::update(crom::Cycle & cycle, NavState & nav_state)
   // ToDo[@fmrico]: Complete feedback info: estimated_time_remaining and distance_covered
 
   // Throttle only the periodic FEEDBACK / GoalManagerInfo publishing so these topics
-  // aren't saturated. The nav_state bookkeeping below (goals, navigation_state) must run
-  // every cycle regardless, since the planner reacts to it as soon as the goals change;
-  // delaying that sync here would make the planner compute a path from stale/empty goals.
+  // aren't saturated. The goals themselves are published on /goals in every update that
+  // changes them (update()), never throttled: the planner reacts to them in this cycle.
   const bool should_publish = first_update_ || (now - last_update_time_) >= update_period_;
 
   if (should_publish) {
@@ -480,16 +497,6 @@ GoalManager::update(crom::Cycle & cycle, NavState & nav_state)
 
   if (!progress_held_) {
     check_goals(robot_pose, goal_tolerance_);
-  }
-
-  if (!nav_state.has("goals")) {
-    nav_state.set("goals", goals_);
-  }
-
-  const auto & goals = nav_state.get_safe<nav_msgs::msg::Goals>("goals");
-
-  if (goals != goals_) {
-    nav_state.set("goals", goals_);
   }
 
   if (goals_.goals.empty()) {
