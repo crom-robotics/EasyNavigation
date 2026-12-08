@@ -22,9 +22,8 @@
 #include <set>
 #include <string>
 
-#include "rclcpp/rclcpp.hpp"
+#include "crom/crom.hpp"
 
-#include "easynav_common/Parameters.hpp"
 #include "easynav_common/Singleton.hpp"
 #include "easynav_common/types/RobotGeometry.hpp"
 
@@ -74,43 +73,35 @@ private:
 };
 
 /**
- * @brief The robot's geometry ("system_node.robot_geometry.*").
+ * @brief The robot's geometry, for a component.
  *
- * A deprecated parameter of \p node listed in \p legacy still applies, with a warning, when it
- * is configured (in the parameter files, or declared by a previous instance) and
- * "robot_geometry" does not configure that field; otherwise it is ignored, with a warning too.
- *
- * @param node Node holding the deprecated parameters.
- * @param legacy Full names of the deprecated parameters.
+ * It is the system's ("system_node.robot_geometry.*", kept in RobotGeometryRegistry). A
+ * field the system did not configure takes the value of this component's deprecated
+ * parameter for it, if that parameter was given: each name in `legacy` is a full parameter
+ * name of `component`, or empty for none. A deprecated parameter that was given is always
+ * told about.
  */
-template<typename NodeT>
-RobotGeometry get_robot_geometry(NodeT & node, const LegacyRobotGeometryNames & legacy = {})
+inline RobotGeometry get_robot_geometry(
+  crom::Component & component, const LegacyRobotGeometryNames & legacy = {})
 {
   auto registry = RobotGeometryRegistry::getInstance();
   RobotGeometry geometry = registry->get_geometry();
 
   auto apply = [&](const std::string & name, const std::string & field, double & value) {
-      if (name.empty()) {
+      if (name.empty() || !component.param_given(name)) {
         return;
       }
-      const auto & overrides = node.get_node_parameters_interface()->get_parameter_overrides();
-      if (overrides.count(name) == 0 && !node.has_parameter(name)) {
-        return;
-      }
-      double legacy_value = value;
-      declare_parameter_if_absent(node, name, legacy_value);
-      node.get_parameter(name, legacy_value);
-
+      const double legacy_value = component.param(name, value).get();
       const auto replacement = "system_node.robot_geometry." + field;
       if (registry->is_configured(field)) {
-        RCLCPP_WARN(
-          node.get_logger(), "'%s' is deprecated and ignored: '%s' takes precedence",
-          name.c_str(), replacement.c_str());
+        component.warn(
+          "'%s' is deprecated and ignored: '%s' takes precedence", name.c_str(),
+          replacement.c_str());
         return;
       }
-      RCLCPP_WARN(
-        node.get_logger(), "'%s' is deprecated: configure '%s' instead. It will stop working soon.",
-        name.c_str(), replacement.c_str());
+      component.warn(
+        "'%s' is deprecated: configure '%s' instead. It will stop working soon.", name.c_str(),
+        replacement.c_str());
       value = legacy_value;
     };
 

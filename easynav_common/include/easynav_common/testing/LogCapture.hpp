@@ -12,103 +12,93 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/// \file
-/// \brief LogCapture: records the log messages emitted while it lives (for tests).
-
 #ifndef EASYNAV_COMMON__TESTING__LOGCAPTURE_HPP_
 #define EASYNAV_COMMON__TESTING__LOGCAPTURE_HPP_
 
-#include <cstdarg>
+#include <unistd.h>
+
 #include <cstdio>
-#include <mutex>
+#include <fstream>
 #include <string>
 #include <vector>
-
-#include "rcutils/logging.h"
 
 namespace easynav
 {
 namespace testing
 {
 
-/// @brief Records the log messages (and their severity) emitted while it lives. One at a time.
+/// @brief Records what the components say while it lives: the lines CROM prints on the
+/// standard error ("[WARN] [stamp] [name]: text"). One at a time.
 class LogCapture
 {
 public:
-  struct Message
-  {
-    int severity;
-    std::string text;
-  };
-
   LogCapture()
   {
-    previous_ = rcutils_logging_get_output_handler();
-    std::lock_guard<std::mutex> lock(mutex());
-    messages().clear();
-    rcutils_logging_set_output_handler(&LogCapture::handler);
+    std::fflush(stderr);
+    char path[] = "/tmp/easynav-log-XXXXXX";
+    const int file = mkstemp(path);
+    path_ = path;
+    saved_ = dup(STDERR_FILENO);
+    dup2(file, STDERR_FILENO);
+    close(file);
   }
 
-  ~LogCapture() {rcutils_logging_set_output_handler(previous_);}
+  ~LogCapture()
+  {
+    std::fflush(stderr);
+    dup2(saved_, STDERR_FILENO);
+    close(saved_);
+    // What was said is still for whoever reads the output of the test
+    for (const auto & line : lines()) {
+      std::fprintf(stderr, "%s\n", line.c_str());
+    }
+    unlink(path_.c_str());
+  }
 
   LogCapture(const LogCapture &) = delete;
   LogCapture & operator=(const LogCapture &) = delete;
 
-  /// @brief Messages containing every one of \p parts, with severity \p severity (-1: any).
+  /// @brief The messages of level `level` ("WARN" by default; empty: any) that contain
+  /// every one of `parts`.
   std::vector<std::string> find(
-    const std::vector<std::string> & parts, int severity = RCUTILS_LOG_SEVERITY_WARN) const
+    const std::vector<std::string> & parts, const std::string & level = "WARN") const
   {
-    std::lock_guard<std::mutex> lock(mutex());
     std::vector<std::string> found;
-    for (const auto & message : messages()) {
-      if (severity != -1 && message.severity != severity) {
+    for (const auto & line : lines()) {
+      if (!level.empty() && line.rfind("[" + level + "]", 0) != 0) {
         continue;
       }
       bool all = true;
       for (const auto & part : parts) {
-        all = all && message.text.find(part) != std::string::npos;
+        all = all && line.find(part) != std::string::npos;
       }
       if (all) {
-        found.push_back(message.text);
+        found.push_back(line);
       }
     }
     return found;
   }
 
-  /// @brief Number of messages containing every one of \p parts (warnings by default).
-  size_t count(
-    const std::vector<std::string> & parts, int severity = RCUTILS_LOG_SEVERITY_WARN) const
+  /// @brief How many messages contain every one of `parts` (warnings by default).
+  size_t count(const std::vector<std::string> & parts, const std::string & level = "WARN") const
   {
-    return find(parts, severity).size();
+    return find(parts, level).size();
   }
 
 private:
-  static void handler(
-    const rcutils_log_location_t *, int severity, const char *, rcutils_time_point_value_t,
-    const char * format, va_list * args)
+  std::vector<std::string> lines() const
   {
-    va_list copy;
-    va_copy(copy, *args);
-    char buffer[2048];
-    vsnprintf(buffer, sizeof(buffer), format, copy);
-    va_end(copy);
-    std::lock_guard<std::mutex> lock(mutex());
-    messages().push_back({severity, buffer});
+    std::fflush(stderr);
+    std::vector<std::string> lines;
+    std::ifstream file(path_);
+    for (std::string line; std::getline(file, line); ) {
+      lines.push_back(line);
+    }
+    return lines;
   }
 
-  static std::mutex & mutex()
-  {
-    static std::mutex m;
-    return m;
-  }
-
-  static std::vector<Message> & messages()
-  {
-    static std::vector<Message> m;
-    return m;
-  }
-
-  rcutils_logging_output_handler_t previous_;
+  std::string path_;
+  int saved_ {-1};
 };
 
 }  // namespace testing

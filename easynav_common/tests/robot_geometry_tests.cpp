@@ -23,30 +23,27 @@
 
 #include "gtest/gtest.h"
 
-#include "rclcpp/rclcpp.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
+#include "crom/crom.hpp"
 
 #include "easynav_common/RobotGeometry.hpp"
+#include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
 
 using easynav::RobotGeometry;
+using easynav::testing::Parameters;
 
 class RobotGeometryTest : public ::testing::Test
 {
 protected:
   void SetUp() override
   {
-    if (!rclcpp::ok()) {
-      rclcpp::init(0, nullptr);
-    }
     easynav::RobotGeometryRegistry::getInstance()->set_geometry(RobotGeometry{});
   }
 
-  static rclcpp_lifecycle::LifecycleNode::SharedPtr node(
-    const std::vector<rclcpp::Parameter> & overrides = {})
+  // A component of the test, with the parameters it is given.
+  static crom::Component node(const Parameters & parameters = Parameters())
   {
-    return std::make_shared<rclcpp_lifecycle::LifecycleNode>(
-      "robot_geometry_test_node", rclcpp::NodeOptions().parameter_overrides(overrides));
+    return crom::Component("robot_geometry_test_node", "/", parameters.arguments());
   }
 
   static void system_geometry(
@@ -56,6 +53,7 @@ protected:
       RobotGeometry{radius, inscribed, height}, configured);
   }
 
+  easynav::testing::Domain domain_;
   const easynav::LegacyRobotGeometryNames legacy_ {
     "plugin.robot_radius", "plugin.inscribed_radius", "plugin.robot_height"};
 };
@@ -63,19 +61,18 @@ protected:
 TEST_F(RobotGeometryTest, DefaultsWithoutAnyConfiguration)
 {
   auto n = node();
-  const auto geometry = easynav::get_robot_geometry(*n, legacy_);
+  const auto geometry = easynav::get_robot_geometry(n, legacy_);
   const RobotGeometry defaults;
   EXPECT_DOUBLE_EQ(geometry.radius, defaults.radius);
   EXPECT_DOUBLE_EQ(geometry.inscribed_radius, defaults.inscribed_radius);
   EXPECT_DOUBLE_EQ(geometry.height, defaults.height);
-  EXPECT_FALSE(n->has_parameter("plugin.robot_radius")) << "not configured: not declared";
 }
 
 TEST_F(RobotGeometryTest, UsesTheSystemGeometry)
 {
   system_geometry(0.7, 0.5, 1.2, {"radius", "inscribed_radius", "height"});
   auto n = node();
-  const auto geometry = easynav::get_robot_geometry(*n);
+  const auto geometry = easynav::get_robot_geometry(n);
   EXPECT_DOUBLE_EQ(geometry.radius, 0.7);
   EXPECT_DOUBLE_EQ(geometry.inscribed_radius, 0.5);
   EXPECT_DOUBLE_EQ(geometry.height, 1.2);
@@ -83,11 +80,9 @@ TEST_F(RobotGeometryTest, UsesTheSystemGeometry)
 
 TEST_F(RobotGeometryTest, DeprecatedParametersApplyWhenNotConfigured)
 {
-  auto n = node(
-  {
-    {"plugin.robot_radius", 0.25}, {"plugin.inscribed_radius", 0.2},
-    {"plugin.robot_height", 0.4}});
-  const auto geometry = easynav::get_robot_geometry(*n, legacy_);
+  auto n = node(Parameters().set("plugin.robot_radius", 0.25).set("plugin.inscribed_radius",
+    0.2).set("plugin.robot_height", 0.4));
+  const auto geometry = easynav::get_robot_geometry(n, legacy_);
   EXPECT_DOUBLE_EQ(geometry.radius, 0.25);
   EXPECT_DOUBLE_EQ(geometry.inscribed_radius, 0.2);
   EXPECT_DOUBLE_EQ(geometry.height, 0.4);
@@ -96,11 +91,9 @@ TEST_F(RobotGeometryTest, DeprecatedParametersApplyWhenNotConfigured)
 TEST_F(RobotGeometryTest, ConfiguredGeometryTakesPrecedence)
 {
   system_geometry(0.7, 0.5, 1.2, {"radius", "inscribed_radius", "height"});
-  auto n = node(
-  {
-    {"plugin.robot_radius", 0.25}, {"plugin.inscribed_radius", 0.2},
-    {"plugin.robot_height", 0.4}});
-  const auto geometry = easynav::get_robot_geometry(*n, legacy_);
+  auto n = node(Parameters().set("plugin.robot_radius", 0.25).set("plugin.inscribed_radius",
+    0.2).set("plugin.robot_height", 0.4));
+  const auto geometry = easynav::get_robot_geometry(n, legacy_);
   EXPECT_DOUBLE_EQ(geometry.radius, 0.7);
   EXPECT_DOUBLE_EQ(geometry.inscribed_radius, 0.5);
   EXPECT_DOUBLE_EQ(geometry.height, 1.2);
@@ -109,8 +102,8 @@ TEST_F(RobotGeometryTest, ConfiguredGeometryTakesPrecedence)
 TEST_F(RobotGeometryTest, PrecedenceIsPerField)
 {
   system_geometry(0.7, 0.7, 0.5, {"radius"});
-  auto n = node({{"plugin.robot_radius", 0.25}, {"plugin.robot_height", 0.4}});
-  const auto geometry = easynav::get_robot_geometry(*n, legacy_);
+  auto n = node(Parameters().set("plugin.robot_radius", 0.25).set("plugin.robot_height", 0.4));
+  const auto geometry = easynav::get_robot_geometry(n, legacy_);
   EXPECT_DOUBLE_EQ(geometry.radius, 0.7) << "configured";
   EXPECT_DOUBLE_EQ(geometry.inscribed_radius, 0.7) << "neither configured nor deprecated";
   EXPECT_DOUBLE_EQ(geometry.height, 0.4) << "deprecated, not configured";
@@ -118,46 +111,36 @@ TEST_F(RobotGeometryTest, PrecedenceIsPerField)
 
 TEST_F(RobotGeometryTest, OnlyTheListedNamesCount)
 {
-  auto n = node({{"plugin.robot_radius", 0.25}, {"other.robot_radius", 0.1}});
-  EXPECT_DOUBLE_EQ(easynav::get_robot_geometry(*n).radius, 0.3) << "no legacy names";
+  auto n = node(Parameters().set("plugin.robot_radius", 0.25).set("other.robot_radius", 0.1));
+  EXPECT_DOUBLE_EQ(easynav::get_robot_geometry(n).radius, 0.3) << "no legacy names";
   EXPECT_DOUBLE_EQ(
-    easynav::get_robot_geometry(*n, {"other.robot_radius", "", ""}).radius, 0.1);
-  EXPECT_DOUBLE_EQ(easynav::get_robot_geometry(*n, legacy_).radius, 0.25);
+    easynav::get_robot_geometry(n, {"other.robot_radius", "", ""}).radius, 0.1);
+  EXPECT_DOUBLE_EQ(easynav::get_robot_geometry(n, legacy_).radius, 0.25);
 }
 
-TEST_F(RobotGeometryTest, DeprecatedParameterDeclaredByAPreviousInstance)
+TEST_F(RobotGeometryTest, ADeprecatedParameterChangedLaterIsFollowed)
 {
-  // Across a reconfiguration, the override is gone from the new plugin's view, but declared.
-  auto n = node();
-  n->declare_parameter("plugin.robot_radius", 0.25);
-  EXPECT_DOUBLE_EQ(easynav::get_robot_geometry(*n, legacy_).radius, 0.25);
-
-  n->set_parameter(rclcpp::Parameter("plugin.robot_radius", 0.35));
-  EXPECT_DOUBLE_EQ(easynav::get_robot_geometry(*n, legacy_).radius, 0.35);
+  auto n = node(Parameters().set("plugin.robot_radius", 0.25));
+  EXPECT_DOUBLE_EQ(easynav::get_robot_geometry(n, legacy_).radius, 0.25);
+  // Declared again by whoever changes it: the same parameter.
+  n.param("plugin.robot_radius", 0.0).set(0.35);
+  EXPECT_DOUBLE_EQ(easynav::get_robot_geometry(n, legacy_).radius, 0.35);
 }
 
 TEST_F(RobotGeometryTest, RepeatedCallsAreStable)
 {
-  auto n = node({{"plugin.robot_radius", 0.25}});
+  auto n = node(Parameters().set("plugin.robot_radius", 0.25));
   for (int i = 0; i < 3; ++i) {
-    EXPECT_DOUBLE_EQ(easynav::get_robot_geometry(*n, legacy_).radius, 0.25) << i;
+    EXPECT_DOUBLE_EQ(easynav::get_robot_geometry(n, legacy_).radius, 0.25) << i;
   }
 }
 
 TEST_F(RobotGeometryTest, FollowsChangesOfTheSystemGeometry)
 {
-  auto n = node({{"plugin.robot_radius", 0.25}});
-  EXPECT_DOUBLE_EQ(easynav::get_robot_geometry(*n, legacy_).radius, 0.25);
+  auto n = node(Parameters().set("plugin.robot_radius", 0.25));
+  EXPECT_DOUBLE_EQ(easynav::get_robot_geometry(n, legacy_).radius, 0.25);
   system_geometry(0.4, 0.4, 0.5, {"radius"});
-  EXPECT_DOUBLE_EQ(easynav::get_robot_geometry(*n, legacy_).radius, 0.4);
-}
-
-TEST_F(RobotGeometryTest, WorksWithAPlainNode)
-{
-  auto n = std::make_shared<rclcpp::Node>(
-    "robot_geometry_plain_node",
-    rclcpp::NodeOptions().parameter_overrides({{"plugin.robot_height", 0.8}}));
-  EXPECT_DOUBLE_EQ(easynav::get_robot_geometry(*n, legacy_).height, 0.8);
+  EXPECT_DOUBLE_EQ(easynav::get_robot_geometry(n, legacy_).radius, 0.4);
 }
 
 // ─── Deprecation warnings ────────────────────────────────────────────────────────────────────
@@ -167,8 +150,8 @@ using easynav::testing::LogCapture;
 TEST_F(RobotGeometryTest, WarnsWhenADeprecatedParameterApplies)
 {
   LogCapture log;
-  auto n = node({{"plugin.robot_radius", 0.25}, {"plugin.robot_height", 0.4}});
-  easynav::get_robot_geometry(*n, legacy_);
+  auto n = node(Parameters().set("plugin.robot_radius", 0.25).set("plugin.robot_height", 0.4));
+  easynav::get_robot_geometry(n, legacy_);
 
   EXPECT_EQ(
     log.count(
@@ -185,8 +168,8 @@ TEST_F(RobotGeometryTest, WarnsWhenADeprecatedParameterIsIgnored)
 {
   system_geometry(0.7, 0.7, 0.5, {"radius"});
   LogCapture log;
-  auto n = node({{"plugin.robot_radius", 0.25}, {"plugin.robot_height", 0.4}});
-  easynav::get_robot_geometry(*n, legacy_);
+  auto n = node(Parameters().set("plugin.robot_radius", 0.25).set("plugin.robot_height", 0.4));
+  easynav::get_robot_geometry(n, legacy_);
 
   EXPECT_EQ(
     log.count(
@@ -201,9 +184,9 @@ TEST_F(RobotGeometryTest, NoWarningWithoutDeprecatedParameters)
 {
   LogCapture log;
   auto n = node();
-  easynav::get_robot_geometry(*n, legacy_);
+  easynav::get_robot_geometry(n, legacy_);
   system_geometry(0.7, 0.5, 1.2, {"radius", "inscribed_radius", "height"});
-  easynav::get_robot_geometry(*n, legacy_);
+  easynav::get_robot_geometry(n, legacy_);
   EXPECT_EQ(log.count({"deprecated"}), 0u);
 }
 
@@ -211,19 +194,19 @@ TEST_F(RobotGeometryTest, WarnsOnEveryRead)
 {
   // Each component that reads it (e.g. after a reconfiguration) reminds it.
   LogCapture log;
-  auto n = node({{"plugin.robot_radius", 0.25}});
-  easynav::get_robot_geometry(*n, legacy_);
-  easynav::get_robot_geometry(*n, legacy_);
+  auto n = node(Parameters().set("plugin.robot_radius", 0.25));
+  easynav::get_robot_geometry(n, legacy_);
+  easynav::get_robot_geometry(n, legacy_);
   EXPECT_EQ(log.count({"'plugin.robot_radius' is deprecated"}), 2u);
 }
 
 TEST_F(RobotGeometryTest, WarningsAreWarnings)
 {
   LogCapture log;
-  auto n = node({{"plugin.robot_radius", 0.25}});
-  easynav::get_robot_geometry(*n, legacy_);
-  EXPECT_EQ(log.count({"is deprecated"}, RCUTILS_LOG_SEVERITY_WARN), 1u);
-  EXPECT_EQ(log.count({"is deprecated"}, -1), 1u) << "only as a warning";
+  auto n = node(Parameters().set("plugin.robot_radius", 0.25));
+  easynav::get_robot_geometry(n, legacy_);
+  EXPECT_EQ(log.count({"is deprecated"}, "WARN"), 1u);
+  EXPECT_EQ(log.count({"is deprecated"}, ""), 1u) << "only as a warning";
 }
 
 // Footprint helpers.
