@@ -1,0 +1,95 @@
+# EasyNav on CROM with the Kobuki of the playground: costmap, AMCL, A* and MPC.
+#
+#   system_main --ros-args --params-file kobuki_costmap_mpc.params.yaml
+#
+# Each plugin says how often it works (rt_freq, freq): those are the rates of the stages of
+# the two sequences of the process, and `crom ps` shows them while it runs.
+
+controller_node:
+  ros__parameters:
+    # What the robot can do: the controller plans with it and every command is kept inside.
+    robot_limits:
+      max_linear_vel: 1.0
+      min_linear_vel: -0.3
+      max_angular_vel: 2.0
+      max_linear_acc: 1.0
+      max_linear_decel: 1.0
+      max_angular_acc: 3.0
+      max_angular_decel: 3.0
+    controller_types: [mpc]
+    mpc:
+      rt_freq: 30.0
+      plugin: easynav_mpc_controller/MPCController
+      min_height: 0.05            # the laser is low: its points are obstacles from 5 cm up
+
+localizer_node:
+  ros__parameters:
+    localizer_types: [costmap]
+    costmap:
+      rt_freq: 50.0
+      freq: 5.0
+      reseed_freq: 5.0
+      plugin: easynav_costmap_localizer/AMCLLocalizer
+      num_particles: 100
+      noise_translation: 0.05
+      noise_rotation: 0.1
+      noise_translation_to_rotation: 0.1
+      min_noise_xy: 0.01
+      min_noise_yaw: 0.01
+      initial_pose:
+        x: 0.0
+        y: 0.1
+        yaw: 0.0
+        std_dev_xy: 0.1
+        std_dev_yaw: 0.01
+
+maps_manager_node:
+  ros__parameters:
+    map_types: [costmap]
+    costmap:
+      freq: 10.0
+      plugin: easynav_costmap_maps_manager/CostmapMapsManager
+      package: easynav_playground_kobuki_worlds
+      map_path_file: maps/home2.yaml
+      filters: [obstacles, inflation]
+      obstacles:
+        plugin: easynav_costmap_maps_manager/CostmapMapsManager/ObstaclesFilter
+        update_distance: 3.0
+      inflation:
+        plugin: easynav_costmap_maps_manager/CostmapMapsManager/InflationFilter
+        inflation_radius: 1.3
+        cost_scaling_factor: 3.0
+
+planner_node:
+  ros__parameters:
+    planner_types: [astar]
+    astar:
+      freq: 3.0
+      plugin: easynav_costmap_planner/CostmapPlanner
+      cost_factor: 10.0
+      continuous_replan: true
+
+sensors_node:
+  ros__parameters:
+    forget_time: 0.5
+    sensors: [laser1]
+    perception_default_frame: odom
+    laser1:
+      topic: scan_raw
+      type: sensor_msgs/msg/LaserScan
+
+system_node:
+  ros__parameters:
+    # The shape of the robot, the same for every component.
+    robot_geometry:
+      radius: 0.3
+      inscribed_radius: 0.25
+      height: 0.5
+    use_real_time: true
+    position_tolerance: 0.1
+    angle_tolerance: 0.1
+
+recovery_node:
+  ros__parameters:
+    recovery_manager:
+      plugin: easynav_recovery/DummyRecoveryManager
