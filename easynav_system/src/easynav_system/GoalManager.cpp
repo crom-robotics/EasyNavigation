@@ -104,6 +104,7 @@ GoalManager::GoalManager(NavState & nav_state, crom::Component & component)
   info_out_(component.connect_out<easynav_interfaces::msg::GoalManagerInfo>(
       "easynav_manager_info")),
   goals_out_(component.connect_out<nav_msgs::msg::Goals>("/goals")),
+  robot_pose_in_(component.connect<nav_msgs::msg::Odometry>("/odometry/filtered")),
   navigation_state_out_(component.connect_out<easynav_interfaces::msg::NavigationState>(
       "/navigation_state"))
 {
@@ -453,12 +454,14 @@ GoalManager::attend(crom::Cycle & cycle, NavState & nav_state)
     return;
   }
 
-  if (!nav_state.has("robot_pose")) {
-    component_.warn("No robot pose at GoalManager::Update");
+  const nav_msgs::msg::Odometry * told_pose = robot_pose_in_.get();
+  if (told_pose == nullptr) {
+    static crom::Throttle rarely(std::chrono::seconds(1));
+    if (rarely()) {component_.warn("No robot pose on /odometry/filtered yet");}
     return;
   }
 
-  const auto odom = nav_state.get_safe<nav_msgs::msg::Odometry>("robot_pose");
+  const auto odom = *told_pose;
   const auto & robot_pose = odom.pose.pose;
 
   easynav_interfaces::msg::NavigationControl feedback;

@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <chrono>
 #include <iomanip>
+#include <optional>
 #include <sstream>
 
 #include "nav_msgs/msg/odometry.hpp"
@@ -26,7 +28,9 @@ namespace easynav
 
 LocalizerNode::LocalizerNode(const NodeArguments & arguments)
 : NodeBase("localizer_node", arguments),
-  localizer_(component(), "easynav_core", "easynav::LocalizerMethodBase", "localizer_types")
+  localizer_(component(), "easynav_core", "easynav::LocalizerMethodBase", "localizer_types"),
+  pose_rt_out_(component().connect_out<nav_msgs::msg::Odometry>("/odometry/filtered")),
+  pose_out_(component().connect_out<nav_msgs::msg::Odometry>("/odometry/filtered"))
 {
   NavState::register_printer<nav_msgs::msg::Odometry>(
     [](const nav_msgs::msg::Odometry & odom) {
@@ -66,7 +70,9 @@ LocalizerNode::cycle_rt(crom::Cycle & cycle, NavState & nav_state)
   auto localizer_method = localizer_.get();
   if (localizer_method == nullptr) {return;}
 
-  localizer_method->internal_update_rt(cycle, nav_state);
+  if (const auto pose = localizer_method->internal_update_rt(cycle, nav_state)) {
+    give(*pose, true);
+  }
 }
 
 void
@@ -75,7 +81,32 @@ LocalizerNode::cycle(crom::Cycle & cycle, NavState & nav_state)
   auto localizer_method = localizer_.get();
   if (localizer_method == nullptr) {return;}
 
-  localizer_method->internal_update(cycle, nav_state);
+  if (const auto pose = localizer_method->internal_update(cycle, nav_state)) {
+    give(*pose, false);
+  }
+}
+
+void
+LocalizerNode::give(const nav_msgs::msg::Odometry & pose, bool realtime)
+{
+  auto & out = realtime ? pose_rt_out_ : pose_out_;
+  if (!LocalizerMethodBase::is_valid_pose(pose)) {
+    // A pose that is not one is not given as the robot's: the last one ages, and who needs
+    // a fresh one knows.
+    static crom::Throttle rarely(std::chrono::seconds(1));
+    if (rarely()) {
+      component().error(
+        "The localizer gave a pose that is not valid (frame '%s'): not published",
+        pose.header.frame_id.c_str());
+    }
+    return;
+  }
+  try {
+    out.set(pose);
+  } catch (const crom::Error & e) {
+    static crom::Throttle rarely(std::chrono::seconds(1));
+    if (rarely()) {component().error("Pose not published on /odometry/filtered: %s", e.what());}
+  }
 }
 
 }  // namespace easynav

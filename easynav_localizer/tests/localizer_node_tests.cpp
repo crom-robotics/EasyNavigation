@@ -13,13 +13,18 @@
 // limitations under the License.
 
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "gtest/gtest.h"
 
+#include "nav_msgs/msg/odometry.hpp"
+
+#include "easynav_common/TFInfo.hpp"
 #include "easynav_common/testing/Domain.hpp"
+#include "easynav_common/testing/LogCapture.hpp"
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_localizer/LocalizerNode.hpp"
 
@@ -188,4 +193,94 @@ TEST_F(LocalizerNodeTest, EachUpdateTakesTheTimeItIsToldTo)
   report = in_cycles(
     node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);}, 2);
   EXPECT_GE(report.max_step, std::chrono::milliseconds(30));
+}
+
+// ─── The pose of the robot on /odometry/filtered ─────────────────────────────────────────────
+
+namespace
+{
+
+nav_msgs::msg::Odometry pose_at(double x, double y, const std::string & frame = "map")
+{
+  nav_msgs::msg::Odometry pose;
+  pose.header.frame_id = frame;
+  pose.pose.pose.position.x = x;
+  pose.pose.pose.position.y = y;
+  pose.pose.pose.orientation.w = 1.0;
+  return pose;
+}
+
+}  // namespace
+
+TEST_F(LocalizerNodeTest, AValidPoseIsPublishedFromEitherCycle)
+{
+  easynav::set_tf_info(easynav::TFInfo());
+  LocalizerNode node(Parameters().arguments());
+  crom::Component controller("controller_node", "/", Parameters().arguments());
+  auto robot_pose = controller.connect<nav_msgs::msg::Odometry>("/odometry/filtered");
+  EXPECT_EQ(robot_pose.get(), nullptr);
+
+  node.give(pose_at(1.0, 2.0), true);
+  ASSERT_NE(robot_pose.get(), nullptr);
+  EXPECT_DOUBLE_EQ(robot_pose.get()->pose.pose.position.x, 1.0);
+  EXPECT_DOUBLE_EQ(robot_pose.get()->pose.pose.position.y, 2.0);
+
+  // From the other cycle: the latest of both is what is read.
+  node.give(pose_at(3.0, 4.0), false);
+  EXPECT_DOUBLE_EQ(robot_pose.get()->pose.pose.position.x, 3.0);
+  node.give(pose_at(5.0, 6.0), true);
+  EXPECT_DOUBLE_EQ(robot_pose.get()->pose.pose.position.x, 5.0);
+}
+
+TEST_F(LocalizerNodeTest, APoseThatIsNotValidIsNotPublishedAndIsReported)
+{
+  easynav::set_tf_info(easynav::TFInfo());
+  LocalizerNode node(Parameters().arguments());
+  crom::Component controller("controller_node", "/", Parameters().arguments());
+  auto robot_pose = controller.connect<nav_msgs::msg::Odometry>("/odometry/filtered");
+  node.give(pose_at(1.0, 2.0), true);
+  ASSERT_TRUE(robot_pose.updated());
+  (void)robot_pose.get();
+
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  std::vector<nav_msgs::msg::Odometry> invalid;
+  invalid.push_back(pose_at(nan, 0.0));
+  invalid.push_back(pose_at(0.0, std::numeric_limits<double>::infinity()));
+  invalid.push_back(pose_at(0.0, 0.0, "odom"));  // Not in the map frame
+  invalid.push_back(pose_at(0.0, 0.0));
+  invalid.back().pose.pose.orientation.w = 0.0;  // No rotation at all
+  invalid.push_back(pose_at(0.0, 0.0));
+  invalid.back().pose.pose.orientation.x = nan;
+  for (const auto & pose : invalid) {
+    for (const bool realtime : {true, false}) {
+      easynav::testing::LogCapture log;
+      node.give(pose, realtime);
+      EXPECT_FALSE(robot_pose.updated()) << "nothing new: the last valid one ages";
+      EXPECT_LE(log.count({"not valid", "not published"}, "ERROR"), 1u);
+    }
+  }
+  EXPECT_DOUBLE_EQ(robot_pose.get()->pose.pose.position.x, 1.0);
+
+  // A rotation of half a turn has w = 0 and is one.
+  auto turned = pose_at(7.0, 0.0);
+  turned.pose.pose.orientation.w = 0.0;
+  turned.pose.pose.orientation.z = 1.0;
+  node.give(turned, false);
+  ASSERT_TRUE(robot_pose.updated());
+  EXPECT_DOUBLE_EQ(robot_pose.get()->pose.pose.position.x, 7.0);
+}
+
+TEST_F(LocalizerNodeTest, TheLastPoseOutlivesAConfigureAgain)
+{
+  easynav::set_tf_info(easynav::TFInfo());
+  LocalizerNode node(with_plugin().arguments());
+  ASSERT_TRUE(node.configure());
+  node.give(pose_at(4.0, -1.0), true);
+  ASSERT_TRUE(node.cleanup());
+  ASSERT_TRUE(node.configure());
+  // What a localizer that starts again finds, to go on from there.
+  crom::Component later("later", "/", Parameters().arguments());
+  auto robot_pose = later.connect<nav_msgs::msg::Odometry>("/odometry/filtered");
+  ASSERT_NE(robot_pose.get(), nullptr);
+  EXPECT_DOUBLE_EQ(robot_pose.get()->pose.pose.position.x, 4.0);
 }

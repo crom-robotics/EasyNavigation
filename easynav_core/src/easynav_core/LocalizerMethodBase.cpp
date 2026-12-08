@@ -14,6 +14,7 @@
 
 #include <cmath>
 #include <exception>
+#include <stdexcept>
 
 #include "nav_msgs/msg/odometry.hpp"
 
@@ -23,25 +24,67 @@
 namespace easynav
 {
 
+namespace
+{
+
+// Where set_pose() leaves the pose: the update running in this thread, if any.
+thread_local std::optional<nav_msgs::msg::Odometry> * given_pose = nullptr;
+
+// Points given_pose at `pose` while it lives, whatever way the update ends.
+class GivenPose
+{
+public:
+  explicit GivenPose(std::optional<nav_msgs::msg::Odometry> & pose) {given_pose = &pose;}
+  ~GivenPose() {given_pose = nullptr;}
+  GivenPose(const GivenPose &) = delete;
+  GivenPose & operator=(const GivenPose &) = delete;
+};
+
+}  // namespace
+
 using namespace std::chrono_literals;
 
 void
-LocalizerMethodBase::check_last_known_pose(const NavState & nav_state)
+LocalizerMethodBase::set_pose(const nav_msgs::msg::Odometry & pose)
+{
+  if (given_pose == nullptr) {
+    throw std::logic_error("set_pose() is only for update() and update_rt()");
+  }
+  *given_pose = pose;
+}
+
+bool
+LocalizerMethodBase::is_valid_pose(const nav_msgs::msg::Odometry & pose)
+{
+  const auto & p = pose.pose.pose.position;
+  const auto & q = pose.pose.pose.orientation;
+  return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z) &&
+         std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w) &&
+         (q.x != 0.0 || q.y != 0.0 || q.z != 0.0 || q.w != 0.0) &&
+         pose.header.frame_id == get_tf_info().map_frame;
+}
+
+void
+LocalizerMethodBase::initialize(crom::Component & component, const std::string & plugin_name)
+{
+  // Connecting takes the component, which a cycle of it may hold: so not from an update.
+  last_pose_in_.emplace(component.connect<nav_msgs::msg::Odometry>("/odometry/filtered"));
+  MethodBase::initialize(component, plugin_name);
+}
+
+void
+LocalizerMethodBase::check_last_known_pose()
 {
   std::call_once(
     last_known_pose_once_, [&]() {
-      if (!nav_state.has("robot_pose")) {
-        return;
-      }
       try {
-        const auto odom = nav_state.get_safe<nav_msgs::msg::Odometry>("robot_pose");
-        const auto & p = odom.pose.pose.position;
-        const auto & q = odom.pose.pose.orientation;
-        const bool valid = std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z) &&
-        std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w) &&
-        (q.x != 0.0 || q.y != 0.0 || q.z != 0.0 || q.w != 0.0) &&
-        odom.header.frame_id == get_tf_info().map_frame;
-        if (!valid) {
+        // What was last published, by this node or before it was configured again.
+        const nav_msgs::msg::Odometry * known = last_pose_in_ ? last_pose_in_->get() : nullptr;
+        if (known == nullptr) {
+          return;
+        }
+        const auto odom = *known;
+        if (!is_valid_pose(odom)) {
           return;
         }
         geometry_msgs::msg::PoseWithCovarianceStamped pose;
@@ -59,48 +102,58 @@ LocalizerMethodBase::check_last_known_pose(const NavState & nav_state)
     });
 }
 
-void
+std::optional<nav_msgs::msg::Odometry>
 LocalizerMethodBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_state)
 {
-  check_last_known_pose(nav_state);
+  check_last_known_pose();
+  std::optional<nav_msgs::msg::Odometry> pose;
+  const GivenPose giving(pose);
   try {
     update_rt(cycle, nav_state);
   } catch (const std::exception & e) {
-    // A faulty plugin must not bring down EasyNav.
+    // A faulty plugin must not bring down EasyNav; what it gave in this update is dropped.
+    pose.reset();
     static crom::Throttle rarely(1s);
     if (rarely()) {
       get_component().error(
         "Exception in update_rt() of localizer [%s]: %s", get_plugin_name().c_str(), e.what());
     }
   } catch (...) {
+    pose.reset();
     static crom::Throttle rarely(1s);
     if (rarely()) {
       get_component().error(
         "Unknown exception in update_rt() of localizer [%s]", get_plugin_name().c_str());
     }
   }
+  return pose;
 }
 
-void
+std::optional<nav_msgs::msg::Odometry>
 LocalizerMethodBase::internal_update(crom::Cycle & cycle, NavState & nav_state)
 {
-  check_last_known_pose(nav_state);
+  check_last_known_pose();
+  std::optional<nav_msgs::msg::Odometry> pose;
+  const GivenPose giving(pose);
   try {
     update(cycle, nav_state);
   } catch (const std::exception & e) {
-    // A faulty plugin must not bring down EasyNav.
+    // A faulty plugin must not bring down EasyNav; what it gave in this update is dropped.
+    pose.reset();
     static crom::Throttle rarely(1s);
     if (rarely()) {
       get_component().error(
         "Exception in update() of localizer [%s]: %s", get_plugin_name().c_str(), e.what());
     }
   } catch (...) {
+    pose.reset();
     static crom::Throttle rarely(1s);
     if (rarely()) {
       get_component().error(
         "Unknown exception in update() of localizer [%s]", get_plugin_name().c_str());
     }
   }
+  return pose;
 }
 
 }  // namespace easynav

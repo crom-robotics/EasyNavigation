@@ -69,7 +69,7 @@ protected:
   : system_node_("system_node", "/", parameters.arguments()),
     gm_server_(nav_state_, system_node_)
   {
-    nav_state_.set("robot_pose", nav_msgs::msg::Odometry());
+    pose_out_.set(nav_msgs::msg::Odometry());
   }
 
   // What everybody but the manager does in a cycle: look at what arrived.
@@ -121,7 +121,7 @@ protected:
     odom.pose.pose.position.y = y;
     odom.pose.pose.position.z = z;
     odom.pose.pose.orientation.w = 1.0;
-    nav_state_.set("robot_pose", odom);
+    pose_out_.set(odom);
   }
 
   // The state of the manager, as it tells it and as /navigation_state says it.
@@ -276,6 +276,11 @@ protected:
   crom::In<Info> info_sub_ {tool_node_.connect<Info>("easynav_manager_info")};
   crom::In<NavigationState> navigation_sub_ {tool_node_.connect<NavigationState>(
       "/navigation_state")};
+  // What the localizer gives: the robot's pose on "/odometry/filtered".
+  crom::Component localizer_node_ {"localizer_node", "/", Parameters().arguments()};
+  crom::Out<nav_msgs::msg::Odometry> pose_out_ {localizer_node_.connect_out<nav_msgs::msg::Odometry>
+    (
+      "/odometry/filtered")};
   std::vector<Control> controls_;
   std::vector<Info> infos_;
 };

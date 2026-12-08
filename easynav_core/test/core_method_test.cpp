@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -88,18 +89,24 @@ public:
   // What had already run when the last known pose was handed.
   int updates_before_last_known {-1};
   std::int64_t now_ns {0};
+  // The poses its updates give, before they do what `does` says.
+  std::optional<nav_msgs::msg::Odometry> gives_rt, gives;
+
+  using LocalizerMethodBase::set_pose;
 
 protected:
   void update_rt(crom::Cycle & cycle, NavState &) override
   {
     ++updates_rt;
     now_ns = cycle.now_ns();
+    if (gives_rt) {set_pose(*gives_rt);}
     act(does, "update_rt");
   }
 
   void update(crom::Cycle &, NavState &) override
   {
     ++updates;
+    if (gives) {set_pose(*gives);}
     act(does, "update");
   }
 
@@ -212,6 +219,12 @@ protected:
   easynav::testing::Domain domain_;
   std::vector<std::unique_ptr<crom::Component>> nodes_;
   NavState nav_state_;
+  NavState nav_state_other_;  // For a second thread.
+  // What was published as the robot's pose, by a localizer that was there before.
+  crom::Component localizer_node_ {"localizer_node", "/", Parameters().arguments()};
+  crom::Out<nav_msgs::msg::Odometry> pose_out_ {localizer_node_.connect_out<nav_msgs::msg::Odometry>
+    (
+      "/odometry/filtered")};
 };
 
 // ─── MethodBase ──────────────────────────────────────────────────────────────────────────────
@@ -606,7 +619,7 @@ TEST_F(CoreMethodTest, TheLastKnownPoseIsHandedBeforeTheFirstUpdate)
   for (const bool realtime_first : {true, false}) {
     TestLocalizer localizer;
     localizer.initialize(component, "localizer");
-    nav_state_.set("robot_pose", pose_at(1.5, -2.0));
+    pose_out_.set(pose_at(1.5, -2.0));
     in_cycles(
       component, [&](crom::Cycle & cycle) {
         if (realtime_first) {
@@ -633,7 +646,7 @@ TEST_F(CoreMethodTest, EachNewLocalizerGetsTheLastKnownPoseOfThen)
   for (const double x : {1.0, 2.0}) {
     TestLocalizer localizer;
     localizer.initialize(component, "localizer");
-    nav_state_.set("robot_pose", pose_at(x, 0.0));
+    pose_out_.set(pose_at(x, 0.0));
     in_cycles(
       component, [&](crom::Cycle & cycle) {localizer.internal_update(cycle, nav_state_);});
     ASSERT_EQ(localizer.last_known.size(), 1u);
@@ -650,7 +663,7 @@ TEST_F(CoreMethodTest, OnAFreshStartThereIsNoLastKnownPose)
     component, [&](crom::Cycle & cycle) {
       localizer.internal_update_rt(cycle, nav_state_);
       // A pose that appears later (the localizer's own) is not a last known one.
-      nav_state_.set("robot_pose", pose_at(1.0, 1.0));
+      pose_out_.set(pose_at(1.0, 1.0));
     }, 3);
   EXPECT_TRUE(localizer.last_known.empty());
   EXPECT_EQ(localizer.updates_rt, 3);
@@ -671,7 +684,7 @@ TEST_F(CoreMethodTest, LastKnownPosesThatMakeNoSenseAreIgnored)
   for (const auto & pose : invalid) {
     TestLocalizer localizer;
     localizer.initialize(component, "localizer");
-    nav_state_.set("robot_pose", pose);
+    pose_out_.set(pose);
     in_cycles(
       component, [&](crom::Cycle & cycle) {localizer.internal_update_rt(cycle, nav_state_);});
     EXPECT_TRUE(localizer.last_known.empty());
@@ -683,7 +696,7 @@ TEST_F(CoreMethodTest, LastKnownPosesThatMakeNoSenseAreIgnored)
   auto turned = pose_at(1.0, 1.0);
   turned.pose.pose.orientation.w = 0.0;
   turned.pose.pose.orientation.z = 1.0;
-  nav_state_.set("robot_pose", turned);
+  pose_out_.set(turned);
   in_cycles(
     component, [&](crom::Cycle & cycle) {localizer.internal_update_rt(cycle, nav_state_);});
   EXPECT_EQ(localizer.last_known.size(), 1u);
@@ -695,7 +708,7 @@ TEST_F(CoreMethodTest, AHookThatThrowsDoesNotStopTheLocalizer)
   TestLocalizer localizer;
   localizer.initialize(component, "amcl");
   localizer.throw_on_last_known_pose = true;
-  nav_state_.set("robot_pose", pose_at(1.0, 1.0));
+  pose_out_.set(pose_at(1.0, 1.0));
   LogCapture log;
   in_cycles(
     component, [&](crom::Cycle & cycle) {
@@ -707,16 +720,85 @@ TEST_F(CoreMethodTest, AHookThatThrowsDoesNotStopTheLocalizer)
     log.count({"Localizer [amcl] could not reuse the last known pose: no use for it"}), 1u);
 }
 
-TEST_F(CoreMethodTest, SomethingElseUnderRobotPoseIsNoLastKnownPose)
+TEST_F(CoreMethodTest, AnUpdateGivesItsOwnPoseAndNoOther)
 {
   auto & component = node();
   TestLocalizer localizer;
-  localizer.initialize(component, "amcl");
-  nav_state_.set("robot_pose", std::string("not a pose"));
+  localizer.initialize(component, "localizer");
+  localizer.gives_rt = pose_at(1.0, 0.0);
+  localizer.gives = pose_at(2.0, 0.0);
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      EXPECT_NO_THROW(localizer.internal_update_rt(cycle, nav_state_));
+      const auto rt = localizer.internal_update_rt(cycle, nav_state_);
+      const auto other = localizer.internal_update(cycle, nav_state_);
+      ASSERT_TRUE(rt && other);
+      EXPECT_DOUBLE_EQ(rt->pose.pose.position.x, 1.0);
+      EXPECT_DOUBLE_EQ(other->pose.pose.position.x, 2.0);
+    }, 2);
+
+  // An update that gives nothing gives nothing, not what the last one gave.
+  localizer.gives_rt.reset();
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      EXPECT_FALSE(localizer.internal_update_rt(cycle, nav_state_));
+      EXPECT_TRUE(localizer.internal_update(cycle, nav_state_));
     });
-  EXPECT_TRUE(localizer.last_known.empty());
-  EXPECT_EQ(localizer.updates_rt, 1);
+
+  // Given and then failed: dropped, and the next one that works gives again.
+  localizer.gives_rt = pose_at(1.0, 0.0);
+  for (const Does does : {Does::THROW_STD, Does::THROW_OTHER}) {
+    localizer.does = does;
+    LogCapture log;
+    in_cycles(
+      component, [&](crom::Cycle & cycle) {
+        EXPECT_FALSE(localizer.internal_update_rt(cycle, nav_state_));
+        EXPECT_FALSE(localizer.internal_update(cycle, nav_state_));
+      });
+  }
+  localizer.does = Does::WORK;
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      EXPECT_TRUE(localizer.internal_update_rt(cycle, nav_state_));
+    });
+}
+
+TEST_F(CoreMethodTest, APoseIsOnlyGivenFromAnUpdate)
+{
+  auto & component = node();
+  TestLocalizer localizer;
+  localizer.initialize(component, "localizer");
+  EXPECT_THROW(localizer.set_pose(pose_at(1.0, 0.0)), std::logic_error);
+  // And after an update, the same: nothing is left pointing at it.
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {(void)localizer.internal_update_rt(cycle, nav_state_);});
+  EXPECT_THROW(localizer.set_pose(pose_at(1.0, 0.0)), std::logic_error);
+}
+
+TEST_F(CoreMethodTest, TheRealTimeAndTheOtherUpdateNeverMixTheirPoses)
+{
+  // Each in its thread at once, as their cycles run them: each gets back what it gave.
+  auto & rt_component = node();
+  auto & other_component = node();
+  TestLocalizer localizer;
+  localizer.initialize(rt_component, "localizer");
+  localizer.gives_rt = pose_at(1.0, 0.0);
+  localizer.gives = pose_at(2.0, 0.0);
+  constexpr int kUpdates = 2000;
+  std::atomic<int> wrong {0};
+  std::thread other([&] {
+      in_cycles(
+        other_component, [&](crom::Cycle & cycle) {
+          const auto pose = localizer.internal_update(cycle, nav_state_other_);
+          if (!pose || pose->pose.pose.position.x != 2.0) {++wrong;}
+        }, kUpdates);
+    });
+  in_cycles(
+    rt_component, [&](crom::Cycle & cycle) {
+      const auto pose = localizer.internal_update_rt(cycle, nav_state_);
+      if (!pose || pose->pose.pose.position.x != 1.0) {++wrong;}
+    }, kUpdates);
+  other.join();
+  EXPECT_EQ(wrong.load(), 0);
+  EXPECT_EQ(localizer.updates_rt, kUpdates);
+  EXPECT_EQ(localizer.updates, kUpdates);
 }

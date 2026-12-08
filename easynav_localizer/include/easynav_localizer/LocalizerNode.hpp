@@ -20,6 +20,8 @@
 
 #include <optional>
 
+#include "nav_msgs/msg/odometry.hpp"
+
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_core/LocalizerMethodBase.hpp"
 #include "easynav_core/NodeBase.hpp"
@@ -55,12 +57,22 @@ public:
   /// @brief One cycle of the localization that is not real-time.
   void cycle(crom::Cycle & cycle, NavState & nav_state);
 
+  /// @brief What cycle_rt() (`realtime`) and cycle() do with the pose their method gives:
+  /// a valid one (LocalizerMethodBase::is_valid_pose) is published on "/odometry/filtered";
+  /// one that is not is reported, and not published.
+  void give(const nav_msgs::msg::Odometry & pose, bool realtime);
+
 protected:
   bool on_configure() override;
   bool on_cleanup() override;
 
 private:
   PluginSwitcher<LocalizerMethodBase> localizer_;
+
+  // The pose of the robot, one writer for each cycle (an output is for one thread). Made with
+  // the node, so the last pose outlives a configure again: the method takes it up then.
+  crom::Out<nav_msgs::msg::Odometry> pose_rt_out_;
+  crom::Out<nav_msgs::msg::Odometry> pose_out_;
 };
 
 }  // namespace easynav

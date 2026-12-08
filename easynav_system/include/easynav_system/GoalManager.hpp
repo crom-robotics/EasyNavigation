@@ -31,6 +31,7 @@
 #include "easynav_interfaces/msg/navigation_state.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "nav_msgs/msg/goals.hpp"
+#include "nav_msgs/msg/odometry.hpp"
 #include "easynav_common/types/NavState.hpp"
 
 namespace easynav
@@ -252,6 +253,9 @@ private:
 
   /// @brief The goals, for the planner: "/goals", published whenever they change.
   crom::Out<nav_msgs::msg::Goals> goals_out_;
+
+  /// @brief Where the robot is: "/odometry/filtered".
+  crom::In<nav_msgs::msg::Odometry> robot_pose_in_;
 
   /// @brief Revision of goals_ last published on "/goals"; none yet at first.
   std::optional<uint64_t> published_goals_revision_;
