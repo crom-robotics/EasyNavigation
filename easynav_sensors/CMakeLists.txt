@@ -6,30 +6,15 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 find_package(ament_cmake REQUIRED)
-find_package(rclcpp REQUIRED)
-find_package(rclcpp_lifecycle REQUIRED)
 find_package(easynav_common REQUIRED)
-find_package(tf2_ros REQUIRED)
-find_package(tf2_geometry_msgs REQUIRED)
-find_package(sensor_msgs REQUIRED)
-find_package(geometry_msgs REQUIRED)
-find_package(nav_msgs REQUIRED)
-find_package(PCL REQUIRED COMPONENTS common io)
-find_package(pcl_conversions REQUIRED)
+find_package(easynav_core REQUIRED)
 find_package(pluginlib REQUIRED)
-find_package(diagnostic_msgs REQUIRED)
-
-set(dependencies
-  rclcpp::rclcpp
-  rclcpp_lifecycle::rclcpp_lifecycle
-  easynav_common::easynav_common
-)
-
-set(package_dependencies
-  rclcpp
-  rclcpp_lifecycle
-  easynav_common
-)
+find_package(crom_cpp REQUIRED)
+find_package(crom_sensor_msgs REQUIRED)
+find_package(crom_geometry_msgs REQUIRED)
+find_package(crom_nav_msgs REQUIRED)
+find_package(crom_diagnostic_msgs REQUIRED)
+find_package(PCL REQUIRED COMPONENTS common)
 
 add_library(${PROJECT_NAME} SHARED
   src/easynav_sensors/SensorsNode.cpp
@@ -39,23 +24,17 @@ add_library(${PROJECT_NAME} SHARED
 target_include_directories(${PROJECT_NAME} PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
-  ${PCL_INCLUDE_DIRS}
 )
-# pcl_conversions exports a CMake target only since 2.8 (Kilted); older ones, variables
-target_include_directories(${PROJECT_NAME} SYSTEM PUBLIC ${pcl_conversions_INCLUDE_DIRS})
+target_include_directories(${PROJECT_NAME} SYSTEM PUBLIC ${PCL_INCLUDE_DIRS})
 target_link_libraries(${PROJECT_NAME} PUBLIC
-  rclcpp::rclcpp
-  rclcpp_lifecycle::rclcpp_lifecycle
   easynav_common::easynav_common
-  tf2_ros::tf2_ros
-  tf2_geometry_msgs::tf2_geometry_msgs
-  ${pcl_conversions_TARGETS}
-  ${pcl_conversions_LIBRARIES}
+  easynav_core::easynav_core
   pluginlib::pluginlib
-  ${sensor_msgs_TARGETS}
-  ${geometry_msgs_TARGETS}
-  ${nav_msgs_TARGETS}
-  ${diagnostic_msgs_TARGETS}
+  crom_cpp::crom_cpp
+  crom::sensor_msgs
+  crom::geometry_msgs
+  crom::nav_msgs
+  crom::diagnostic_msgs
   ${PCL_LIBRARIES}
 )
 
@@ -77,9 +56,6 @@ if(BUILD_TESTING)
   ament_lint_auto_find_test_dependencies()
 
   find_package(ament_cmake_gtest REQUIRED)
-  find_package(pcl_conversions REQUIRED)
-  find_package(PCL REQUIRED COMPONENTS common io)
-
   add_subdirectory(tests)
 endif()
 
@@ -87,22 +63,18 @@ ament_export_include_directories("include/${PROJECT_NAME}")
 ament_export_libraries(${PROJECT_NAME})
 ament_export_targets(export_${PROJECT_NAME})
 
-# Register PerceptionHandler plugins so external packages can discover them
 pluginlib_export_plugin_description_file(
   easynav_sensors easynav_sensors_perception_handler_plugins.xml)
 
 ament_export_dependencies(
-  rclcpp
-  rclcpp_lifecycle
   easynav_common
-  tf2_ros
-  tf2_geometry_msgs
-  sensor_msgs
-  geometry_msgs
-  nav_msgs
-  pcl_conversions
+  easynav_core
   pluginlib
-  diagnostic_msgs
+  crom_cpp
+  crom_sensor_msgs
+  crom_geometry_msgs
+  crom_nav_msgs
+  crom_diagnostic_msgs
   PCL
 )
 ament_package()

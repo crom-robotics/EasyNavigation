@@ -13,120 +13,35 @@
 // limitations under the License.
 
 
-#include <memory>
-#include <vector>
-#include <cmath>
-#include <thread>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "gtest/gtest.h"
-#include "tf2_ros/transform_listener.hpp"
-#include "easynav_sensors/types/PointPerception.hpp"
-#include "easynav_common/RTTFBuffer.hpp"
-#include "easynav_common/TransformListener.hpp"
-#include "rclcpp/rclcpp.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
 
+#include "crom/crom.hpp"
+#include "easynav_common/Time.hpp"
+#include "easynav_common/testing/Domain.hpp"
+#include "easynav_sensors/types/PointPerception.hpp"
 
 namespace
 {
 
-class RclcppTestEnvironment : public ::testing::Environment
+/// A component of its own, in a domain of its own, and its transforms.
+struct TfTestContext
 {
-public:
-  void SetUp() override
+  explicit TfTestContext(const std::string & name = "tf_test_node")
+  : component(name, "/", easynav::testing::Parameters().arguments()),
+    tf(component.tf())
   {
-    if (!rclcpp::ok()) {
-      rclcpp::init(0, nullptr);
-    }
   }
 
-  void TearDown() override
-  {
-    if (rclcpp::ok()) {
-      rclcpp::shutdown();
-    }
-  }
-};
-
-/// Global ROS 2 init/shutdown for this test binary.
-::testing::Environment * const g_rclcpp_env =
-  ::testing::AddGlobalTestEnvironment(new RclcppTestEnvironment());
-
-/**
- * \brief Small helper to use TF2 safely in unit tests.
- *
- * This helper avoids the TransformListener internal spinning thread by default,
- * which prevents intermittent hangs during destruction (pthread_join/futex).
- *
- * Usage:
- *   TfTestContext tf_ctx;
- *   auto stamp = tf.node()->now();
- *   tf.buffer()->setTransform(...);
- */
-class TfTestContext
-{
-public:
-  explicit TfTestContext(const std::string & node_name = "tf_test_node", bool with_listener = false)
-  : node_(std::make_shared<rclcpp_lifecycle::LifecycleNode>(node_name)),
-    // IMPORTANT: RTTFBuffer::getInstance() returns a singleton raw pointer.
-    // Do not let a std::shared_ptr delete it, or subsequent tests will hit UAF.
-    tf_buffer_(
-      easynav::RTTFBuffer::getInstance(node_->get_clock()),
-      [](easynav::RTTFBuffer *) {
-        // no-op deleter (singleton lifetime is managed elsewhere)
-      })
-  {
-    if (with_listener) {
-      // Disable TransformListener internal thread; tests control spinning explicitly if needed.
-      tf_listener_ = easynav::make_transform_listener(*tf_buffer_, node_, /*spin_thread=*/ false);
-      exec_ = std::make_unique<rclcpp::executors::SingleThreadedExecutor>();
-      exec_->add_node(node_->get_node_base_interface());
-    }
-  }
-
-  std::shared_ptr<rclcpp_lifecycle::LifecycleNode> node() const {return node_;}
-  std::shared_ptr<easynav::RTTFBuffer> buffer() const {return tf_buffer_;}
-
-  /// Spin callbacks for a bounded time (only useful when constructed with with_listener=true).
-  void spin_some_for(std::chrono::milliseconds max_duration)
-  {
-    if (!exec_) {
-      return;
-    }
-    const auto deadline = std::chrono::steady_clock::now() + max_duration;
-    while (std::chrono::steady_clock::now() < deadline) {
-      exec_->spin_some();
-      std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-  }
-
-  /// Wait for a transform to be available (bounded). Returns true if available before timeout.
-  bool wait_for_transform(
-    const std::string & target_frame,
-    const std::string & source_frame,
-    const rclcpp::Time & stamp,
-    std::chrono::milliseconds timeout)
-  {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (std::chrono::steady_clock::now() < deadline) {
-      if (tf_buffer_->canTransform(target_frame, source_frame, stamp)) {
-        return true;
-      }
-      if (exec_) {
-        exec_->spin_some();
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    return false;
-  }
-
-private:
-  std::shared_ptr<rclcpp_lifecycle::LifecycleNode> node_;
-  std::shared_ptr<easynav::RTTFBuffer> tf_buffer_;
-  std::unique_ptr<tf2_ros::TransformListener> tf_listener_;
-  std::unique_ptr<rclcpp::executors::SingleThreadedExecutor> exec_;
+  easynav::testing::Domain domain;
+  crom::Component component;
+  crom::Tf tf;
 };
 
 }  // namespace
@@ -235,27 +150,18 @@ TEST(PerceptionsOpsViewTests, DownsampleTest)
 TEST_F(PerceptionsOpsTest, FuseOperation)
 {
   TfTestContext tf_ctx;
-  auto node = tf_ctx.node();
-  auto tf_buffer = tf_ctx.buffer();
+  auto & tf = tf_ctx.tf;
 
-  rclcpp::Time stamp = node->now();
+  const std::int64_t stamp = tf_ctx.component.now_ns();
 
-  geometry_msgs::msg::TransformStamped tf1;
-  tf1.header.stamp = stamp;
-  tf1.header.frame_id = "odom";
-  tf1.child_frame_id = "sensor";
-  tf1.transform.translation.x = 1.0;
-  tf1.transform.rotation.w = 1.0;
-
-  geometry_msgs::msg::TransformStamped tf2;
-  tf2.header.stamp = stamp;
-  tf2.header.frame_id = "odom";
-  tf2.child_frame_id = "sensor2";
-  tf2.transform.translation.x = -1.0;
-  tf2.transform.rotation.w = 1.0;
-
-  tf_buffer->setTransform(tf1, "default_authority", false);
-  tf_buffer->setTransform(tf2, "default_authority", false);
+  ASSERT_TRUE(
+    tf.set(
+      "odom", "sensor", stamp,
+      crom::Transform::from_translation(1.0, 0.0, 0.0)));
+  ASSERT_TRUE(
+    tf.set(
+      "odom", "sensor2", stamp,
+      crom::Transform::from_translation(-1.0, 0.0, 0.0)));
 
   easynav::PointPerceptions perceptions;
 
@@ -283,7 +189,7 @@ TEST_F(PerceptionsOpsTest, FuseOperation)
 
   pcl::PointCloud<pcl::PointXYZ> fused =
     easynav::PointPerceptionsOpsView(perceptions)
-    .fuse("odom")
+    .fuse(tf, "odom")
     .as_points();
 
   ASSERT_EQ(fused.size(), 2u);
@@ -303,7 +209,7 @@ TEST(PerceptionsOpsViewCtor, FromSinglePerception_Basic)
   easynav::PointPerception p;
   p.valid = true;
   p.frame_id = "sensor";
-  p.stamp = rclcpp::Time(123, 456);
+  p.stamp = 123 * 1'000'000'000LL + 456;
 
   // Populate a simple cloud of test points
   for (int i = -5; i <= 5; ++i) {
@@ -388,7 +294,7 @@ TEST(PerceptionsOpsViewCtor, FromOneOfManyPerceptions_UseOneAndOperate)
   auto selected = std::make_shared<easynav::PointPerception>();
   selected->valid = true;
   selected->frame_id = "sensor1";
-  selected->stamp = rclcpp::Time(2, 0);
+  selected->stamp = 2 * 1'000'000'000LL;
   selected->data.clear();
   selected->data.emplace_back(0.f, 0.f, 0.f);
   selected->data.emplace_back(0.5f, 0.5f, 0.5f);
@@ -422,10 +328,9 @@ TEST(PerceptionsOpsViewCtor, FromOneOfManyPerceptions_UseOneAndOperate)
 TEST_F(PerceptionsOpsTest, FromSinglePerception_AddAndFuseWithTF)
 {
   TfTestContext tf_ctx;
-  auto node = tf_ctx.node();
-  auto tf_buffer = tf_ctx.buffer();
+  auto & tf = tf_ctx.tf;
 
-  rclcpp::Time stamp = node->now();
+  const std::int64_t stamp = tf_ctx.component.now_ns();
 
   easynav::PointPerception base;
   base.valid = true;
@@ -441,30 +346,24 @@ TEST_F(PerceptionsOpsTest, FromSinglePerception_AddAndFuseWithTF)
   auto & view2 = view.add(other, "sensorB", stamp);
 
   // Register TFs
-  geometry_msgs::msg::TransformStamped tOdom, tA, tB;
 
-  tOdom.header.stamp = stamp;
-  tOdom.header.frame_id = "odom";
-  tOdom.child_frame_id = "base_link";
-  tf_buffer->setTransform(tOdom, "default_authority", false);
+  ASSERT_TRUE(
+    tf.set(
+      "odom", "base_link", stamp,
+      crom::Transform::from_translation(0.0, 0.0, 0.0)));
 
+  ASSERT_TRUE(
+    tf.set(
+      "base_link", "sensorA", stamp,
+      crom::Transform::from_translation(1.0, 0.0, 0.0)));
 
-  tA.header.stamp = stamp;
-  tA.header.frame_id = "base_link";
-  tA.child_frame_id = "sensorA";
-  tA.transform.translation.x = 1.0;
-  tA.transform.rotation.w = 1.0;
-  tf_buffer->setTransform(tA, "default_authority", false);
-
-  tB.header.stamp = stamp;
-  tB.header.frame_id = "base_link";
-  tB.child_frame_id = "sensorB";
-  tB.transform.translation.x = -2.0;
-  tB.transform.rotation.w = 1.0;
-  tf_buffer->setTransform(tB, "default_authority", false);
+  ASSERT_TRUE(
+    tf.set(
+      "base_link", "sensorB", stamp,
+      crom::Transform::from_translation(-2.0, 0.0, 0.0)));
 
   // Fuse to "odom" and check both transformed points
-  auto fused_pts = view2.fuse("odom").as_points();
+  auto fused_pts = view2.fuse(tf, "odom").as_points();
   ASSERT_EQ(fused_pts.size(), 2u);
   EXPECT_FLOAT_EQ(fused_pts[0].x, 2.0f);
   EXPECT_FLOAT_EQ(fused_pts[1].x, 8.0f);
@@ -473,10 +372,9 @@ TEST_F(PerceptionsOpsTest, FromSinglePerception_AddAndFuseWithTF)
 TEST_F(PerceptionsOpsTest, FromSinglePerception_AddAndFuseWithTFDense)
 {
   TfTestContext tf_ctx;
-  auto node = tf_ctx.node();
-  auto tf_buffer = tf_ctx.buffer();
+  auto & tf = tf_ctx.tf;
 
-  rclcpp::Time stamp = node->now();
+  const std::int64_t stamp = tf_ctx.component.now_ns();
 
   easynav::PointPerception base;
   base.valid = true;
@@ -537,46 +435,35 @@ TEST_F(PerceptionsOpsTest, FromSinglePerception_AddAndFuseWithTFDense)
   .add(dense_cloud_2, "sensorD", stamp);
 
   // Register TFs
-  geometry_msgs::msg::TransformStamped tA, tB, tC;
-  tA.header.stamp = stamp;
-  tA.header.frame_id = "odom";
-  tA.child_frame_id = "sensorA";
-  tA.transform.translation.x = 1.0;
-  tA.transform.rotation.w = 1.0;
-  tf_buffer->setTransform(tA, "default_authority", false);
+  ASSERT_TRUE(
+    tf.set(
+      "odom", "sensorA", stamp,
+      crom::Transform::from_translation(1.0, 0.0, 0.0)));
 
-  tB.header.stamp = stamp;
-  tB.header.frame_id = "odom";
-  tB.child_frame_id = "sensorB";
-  tB.transform.translation.x = -2.0;
-  tB.transform.rotation.w = 1.0;
-  tf_buffer->setTransform(tB, "default_authority", false);
+  ASSERT_TRUE(
+    tf.set(
+      "odom", "sensorB", stamp,
+      crom::Transform::from_translation(-2.0, 0.0, 0.0)));
 
-  tC.header.stamp = stamp;
-  tC.header.frame_id = "odom";
-  tC.child_frame_id = "sensorC";
-  tC.transform.translation.y = 1.5;
-  tC.transform.rotation.w = 1.0;
-  tf_buffer->setTransform(tC, "default_authority", false);
+  ASSERT_TRUE(
+    tf.set(
+      "odom", "sensorC", stamp,
+      crom::Transform::from_translation(0.0, 1.5, 0.0)));
 
-  tC.header.stamp = stamp;
-  tC.header.frame_id = "odom";
-  tC.child_frame_id = "sensorD";
-  tC.transform.translation.y = -1.0;
-  tC.transform.rotation.w = 1.0;
-  tf_buffer->setTransform(tC, "default_authority", false);
-
+  ASSERT_TRUE(
+    tf.set(
+      "odom", "sensorD", stamp,
+      crom::Transform::from_translation(0.0, -1.0, 0.0)));
 
   // Fuse to "odom" and check both transformed points
   auto t_start = std::chrono::steady_clock::now();
-  auto fused_pts = view.fuse("odom").as_points();
+  auto fused_pts = view.fuse(tf, "odom").as_points();
   auto t_end = std::chrono::steady_clock::now();
 
   double ms =
     std::chrono::duration_cast<std::chrono::milliseconds>(t_end - t_start).count();
 
-  RCLCPP_INFO(
-    node->get_logger(),
+  tf_ctx.component.info(
     "Fuse() executed in %.2f ms with ~%zu points",
     ms, fused_pts.size());
 
@@ -588,14 +475,14 @@ TEST_F(PerceptionsOpsTest, FromSinglePerception_AddAndFuseWithTFDense)
 
 TEST_F(PerceptionsOpsTest, CollapseDenseLidarPerformance)
 {
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_collapse_dense_lidar");
+  TfTestContext tf_ctx("test_collapse_dense_lidar");
 
   easynav::PointPerceptions perceptions;
   auto perception = std::make_shared<easynav::PointPerception>();
 
   perception->valid = true;
   perception->frame_id = "sensor_lidar";
-  perception->stamp = node->now();
+  perception->stamp = tf_ctx.component.now_ns();
 
   pcl::PointCloud<pcl::PointXYZ> dense_cloud;
   dense_cloud.reserve(250000);
@@ -632,8 +519,7 @@ TEST_F(PerceptionsOpsTest, CollapseDenseLidarPerformance)
   double ms =
     std::chrono::duration_cast<std::chrono::milliseconds>(t_end - t_start).count();
 
-  RCLCPP_INFO(
-    node->get_logger(),
+  tf_ctx.component.info(
     "Collapse() executed in %.2f ms with %zu input points and %zu output points",
     ms,
     dense_cloud.size(),
@@ -673,10 +559,9 @@ TEST_F(PerceptionsOpsTest, CollapseDenseLidarPerformance)
 TEST_F(PerceptionsOpsTest, All_pipeline)
 {
   TfTestContext tf_ctx;
-  auto node = tf_ctx.node();
-  auto tf_buffer = tf_ctx.buffer();
+  auto & tf = tf_ctx.tf;
 
-  rclcpp::Time stamp = node->now();
+  const std::int64_t stamp = tf_ctx.component.now_ns();
 
   easynav::PointPerception base;
   base.valid = true;
@@ -737,42 +622,32 @@ TEST_F(PerceptionsOpsTest, All_pipeline)
   .add(dense_cloud_2, "sensorD", stamp);
 
   // Register TFs
-  geometry_msgs::msg::TransformStamped tA, tB, tC;
-  tA.header.stamp = stamp;
-  tA.header.frame_id = "odom";
-  tA.child_frame_id = "sensorA";
-  tA.transform.translation.x = 1.0;
-  tA.transform.rotation.w = 1.0;
-  tf_buffer->setTransform(tA, "default_authority", false);
+  ASSERT_TRUE(
+    tf.set(
+      "odom", "sensorA", stamp,
+      crom::Transform::from_translation(1.0, 0.0, 0.0)));
 
-  tB.header.stamp = stamp;
-  tB.header.frame_id = "odom";
-  tB.child_frame_id = "sensorB";
-  tB.transform.translation.x = -2.0;
-  tB.transform.rotation.w = 1.0;
-  tf_buffer->setTransform(tB, "default_authority", false);
+  ASSERT_TRUE(
+    tf.set(
+      "odom", "sensorB", stamp,
+      crom::Transform::from_translation(-2.0, 0.0, 0.0)));
 
-  tC.header.stamp = stamp;
-  tC.header.frame_id = "odom";
-  tC.child_frame_id = "sensorC";
-  tC.transform.translation.y = 1.5;
-  tC.transform.rotation.w = 1.0;
-  tf_buffer->setTransform(tC, "default_authority", false);
+  ASSERT_TRUE(
+    tf.set(
+      "odom", "sensorC", stamp,
+      crom::Transform::from_translation(0.0, 1.5, 0.0)));
 
-  tC.header.stamp = stamp;
-  tC.header.frame_id = "odom";
-  tC.child_frame_id = "sensorD";
-  tC.transform.translation.y = -1.0;
-  tC.transform.rotation.w = 1.0;
-  tf_buffer->setTransform(tC, "default_authority", false);
-
+  ASSERT_TRUE(
+    tf.set(
+      "odom", "sensorD", stamp,
+      crom::Transform::from_translation(0.0, -1.0, 0.0)));
 
   // Fuse to "odom" and check both transformed points
   auto t_start = std::chrono::steady_clock::now();
   auto fused_pts = view
     .downsample(0.1)
     .filter({NAN, NAN, 1.0}, {NAN, NAN, 2.0})
-    .fuse("odom")
+    .fuse(tf, "odom")
     .filter({0.0, NAN, NAN}, {NAN, NAN, NAN})
     .collapse({NAN, NAN, 1.0})
     .as_points();
@@ -781,8 +656,7 @@ TEST_F(PerceptionsOpsTest, All_pipeline)
   double ms =
     std::chrono::duration_cast<std::chrono::milliseconds>(t_end - t_start).count();
 
-  RCLCPP_INFO(
-    node->get_logger(),
+  tf_ctx.component.info(
     "All pipeline executed in %.2f ms with ~%zu points",
     ms, fused_pts.size());
 }
@@ -792,7 +666,7 @@ TEST(PerceptionsOpsViewTests, CollapseEager_OwningView_ModifiesOwnedData)
   easynav::PointPerception p;
   p.valid = true;
   p.frame_id = "sensor";
-  p.stamp = rclcpp::Time(0, 0);
+  p.stamp = 0;
   p.data.emplace_back(1.0f, 2.0f, 0.9f);
   p.data.emplace_back(1.0f, 4.0f, 1.3f);
 
@@ -824,7 +698,7 @@ TEST(PerceptionsOpsViewTests, CollapseEager_NonOwningView_Ignored)
 
   perception->valid = true;
   perception->frame_id = "sensor";
-  perception->stamp = rclcpp::Time(0, 0);
+  perception->stamp = 0;
   perception->data.emplace_back(1.0f, 2.0f, 0.9f);
   perception->data.emplace_back(1.0f, 4.0f, 1.3f);
   perceptions.push_back(perception);
@@ -842,29 +716,25 @@ TEST(PerceptionsOpsViewTests, CollapseEager_NonOwningView_Ignored)
   EXPECT_FLOAT_EQ(perception->data[1].z, 1.3f);
 }
 
-// fuse(exact_time): a stamp slightly ahead of the latest TF is extrapolated by RTTFBuffer;
+// fuse(exact_time): a stamp slightly ahead of the latest TF is extrapolated by crom::Tf;
 // without exact time, the latest TF is used whatever the perception stamp.
 class FuseExactTimeTest : public ::testing::Test
 {
 protected:
   void SetUp() override
   {
-    clock_type_ = tf_ctx_.node()->now().get_clock_type();
     // ext_odom -> ext_sensor moving along x at 1 m/s, 50 Hz, from t0 to t0 + 1 s.
     for (int i = 0; i <= 50; ++i) {
-      geometry_msgs::msg::TransformStamped tf;
-      tf.header.stamp = at(i * 0.02);
-      tf.header.frame_id = "ext_odom";
-      tf.child_frame_id = "ext_sensor";
-      tf.transform.translation.x = i * 0.02;
-      tf.transform.rotation.w = 1.0;
-      tf_ctx_.buffer()->setTransform(tf, "default_authority", false);
+      ASSERT_TRUE(
+        tf_.set(
+          "ext_odom", "ext_sensor", at(i * 0.02),
+          crom::Transform::from_translation(i * 0.02, 0.0, 0.0)));
     }
   }
 
-  rclcpp::Time at(double offset) const
+  std::int64_t at(double offset) const
   {
-    return rclcpp::Time(static_cast<int64_t>(std::llround((t0_ + offset) * 1e9)), clock_type_);
+    return static_cast<std::int64_t>(std::llround((t0_ + offset) * 1e9));
   }
 
   easynav::PointPerception perception_at(double offset) const
@@ -878,21 +748,26 @@ protected:
   }
 
   TfTestContext tf_ctx_;
-  rcl_clock_type_t clock_type_ {RCL_ROS_TIME};
+  crom::Tf & tf_ {tf_ctx_.tf};
   const double t0_ {500.0};
 };
 
 TEST_F(FuseExactTimeTest, DefaultMaxIs50ms)
 {
-  EXPECT_EQ(tf_ctx_.buffer()->get_max_future_extrapolation().count(), 50'000'000);
+  // crom::Tf has no getter for it: what a lookup does tells.
+  const auto inside = tf_.at("ext_odom", "ext_sensor", at(1.0) + 50'000'000);
+  ASSERT_TRUE(inside.has_value());
+  EXPECT_TRUE(inside->extrapolated);
+  EXPECT_NEAR(inside->transform.translation[0], 1.05, 1e-6);
+  EXPECT_FALSE(tf_.at("ext_odom", "ext_sensor", at(1.0) + 50'000'001).has_value());
 }
 
 TEST_F(FuseExactTimeTest, InsideHistoryUsesExactTime)
 {
   auto p = perception_at(0.51);
   easynav::PointPerceptionsOpsView view(p);
-  rclcpp::Time stamp;
-  view.fuse("ext_odom", stamp, true);
+  std::int64_t stamp = 0;
+  view.fuse(tf_, "ext_odom", stamp, true);
   const auto cloud = view.as_points();
   ASSERT_EQ(cloud.size(), 1u);
   EXPECT_NEAR(cloud[0].x, 0.51, 1e-5);
@@ -905,8 +780,8 @@ TEST_F(FuseExactTimeTest, SlightlyAheadIsExtrapolated)
     SCOPED_TRACE(ahead);
     auto p = perception_at(1.0 + ahead);
     easynav::PointPerceptionsOpsView view(p);
-    rclcpp::Time stamp;
-    view.fuse("ext_odom", stamp, true);
+    std::int64_t stamp = 0;
+    view.fuse(tf_, "ext_odom", stamp, true);
     const auto cloud = view.as_points();
     ASSERT_EQ(cloud.size(), 1u);
     EXPECT_NEAR(cloud[0].x, 1.0 + ahead, 1e-5);  // Not the stale 1.0.
@@ -918,8 +793,8 @@ TEST_F(FuseExactTimeTest, NotExactTimeUsesLatestTF)
 {
   auto p = perception_at(1.5);
   easynav::PointPerceptionsOpsView view(p);
-  rclcpp::Time stamp;
-  view.fuse("ext_odom", stamp, false);
+  std::int64_t stamp = 0;
+  view.fuse(tf_, "ext_odom", stamp, false);
   const auto cloud = view.as_points();
   ASSERT_EQ(cloud.size(), 1u);
   EXPECT_NEAR(cloud[0].x, 1.0, 1e-5);
@@ -945,7 +820,7 @@ TEST_F(FuseWithoutTfTest, UnknownFrameIsLeftOut)
 {
   auto p = in_frame("ext_ghost", 0.5, 0.3f);
   easynav::PointPerceptionsOpsView view(p);
-  view.fuse("ext_odom");
+  view.fuse(tf_, "ext_odom");
   EXPECT_TRUE(view.as_points().empty());
 }
 
@@ -955,7 +830,7 @@ TEST_F(FuseWithoutTfTest, MixedKeepsOnlyTransformed)
   auto ghost = std::make_shared<easynav::PointPerception>(in_frame("ext_ghost", 0.5, 7.0f));
   easynav::PointPerceptions perceptions {ok, ghost};
   easynav::PointPerceptionsOpsView view(perceptions);
-  const auto cloud = view.fuse("ext_odom").as_points();
+  const auto cloud = view.fuse(tf_, "ext_odom").as_points();
   ASSERT_EQ(cloud.size(), 1u);
   EXPECT_NEAR(cloud[0].x, 1.0, 1e-5);  // ext_sensor's latest TF: x = 1.0
 }
@@ -966,7 +841,7 @@ TEST_F(FuseWithoutTfTest, AlreadyInTargetFrameKeptAsIs)
   auto ghost = std::make_shared<easynav::PointPerception>(in_frame("ext_ghost", 0.5, 7.0f));
   easynav::PointPerceptions perceptions {in_target, ghost};
   easynav::PointPerceptionsOpsView view(perceptions);
-  const auto cloud = view.fuse("ext_odom").as_points();
+  const auto cloud = view.fuse(tf_, "ext_odom").as_points();
   ASSERT_EQ(cloud.size(), 1u);
   EXPECT_FLOAT_EQ(cloud[0].x, 2.5f);
 }
@@ -975,7 +850,7 @@ TEST_F(FuseWithoutTfTest, EagerFilterLeavesItOut)
 {
   auto p = in_frame("ext_ghost", 0.5, 0.3f);
   easynav::PointPerceptionsOpsView view(p);
-  view.fuse("ext_odom").filter({-10.0, NAN, NAN}, {10.0, NAN, NAN}, false);
+  view.fuse(tf_, "ext_odom").filter({-10.0, NAN, NAN}, {10.0, NAN, NAN}, false);
   EXPECT_TRUE(view.as_points().empty());
 }
 
@@ -983,7 +858,7 @@ TEST_F(FuseWithoutTfTest, LazyFilterLeavesItOut)
 {
   auto p = in_frame("ext_ghost", 0.5, 0.3f);
   easynav::PointPerceptionsOpsView view(p);
-  view.fuse("ext_odom").filter({-10.0, NAN, NAN}, {10.0, NAN, NAN});
+  view.fuse(tf_, "ext_odom").filter({-10.0, NAN, NAN}, {10.0, NAN, NAN});
   EXPECT_TRUE(view.as_points().empty());
 }
 
@@ -994,9 +869,9 @@ TEST_F(FuseWithoutTfTest, DoubleFuseLikeNavMapObstacleFilter)
   auto ghost = std::make_shared<easynav::PointPerception>(in_frame("ext_ghost", 0.5, 0.2f));
   easynav::PointPerceptions perceptions {ok, ghost};
   easynav::PointPerceptionsOpsView view(perceptions);
-  const auto cloud = view.fuse("ext_sensor")
+  const auto cloud = view.fuse(tf_, "ext_sensor")
     .filter({-3.0, -3.0, NAN}, {3.0, 3.0, 1.2}, false)
-    .fuse("ext_odom")
+    .fuse(tf_, "ext_odom")
     .as_points();
   ASSERT_EQ(cloud.size(), 1u);
   EXPECT_NEAR(cloud[0].x, 1.2, 1e-5);
@@ -1006,17 +881,12 @@ TEST_F(FuseWithoutTfTest, LaterFuseRecovers)
 {
   auto p = in_frame("ext_late", 0.5, 0.3f);
   easynav::PointPerceptionsOpsView view(p);
-  EXPECT_TRUE(view.fuse("ext_odom").as_points().empty());
+  EXPECT_TRUE(view.fuse(tf_, "ext_odom").as_points().empty());
 
-  geometry_msgs::msg::TransformStamped tf;
-  tf.header.stamp = at(0.5);
-  tf.header.frame_id = "ext_odom";
-  tf.child_frame_id = "ext_late";
-  tf.transform.translation.x = 2.0;
-  tf.transform.rotation.w = 1.0;
-  tf_ctx_.buffer()->setTransform(tf, "default_authority", true);
+  ASSERT_TRUE(
+    tf_.set_static("ext_odom", "ext_late", crom::Transform::from_translation(2.0, 0.0, 0.0)));
 
-  const auto cloud = view.fuse("ext_odom").as_points();
+  const auto cloud = view.fuse(tf_, "ext_odom").as_points();
   ASSERT_EQ(cloud.size(), 1u);
   EXPECT_NEAR(cloud[0].x, 2.3, 1e-5);
 }
@@ -1028,7 +898,7 @@ TEST_F(FuseWithoutTfTest, TooFarAheadIsLeftOut)
     SCOPED_TRACE(ahead);
     auto p = perception_at(1.0 + ahead);
     easynav::PointPerceptionsOpsView view(p);
-    view.fuse("ext_odom", true);
+    view.fuse(tf_, "ext_odom", true);
     EXPECT_TRUE(view.as_points().empty());
   }
 }
@@ -1039,8 +909,8 @@ TEST_F(FuseWithoutTfTest, MixedAheadKeepsOnlyUsable)
   auto late = std::make_shared<easynav::PointPerception>(perception_at(1.5));
   easynav::PointPerceptions perceptions {ok, late};
   easynav::PointPerceptionsOpsView view(perceptions);
-  rclcpp::Time stamp;
-  const auto cloud = view.fuse("ext_odom", stamp, true).as_points();
+  std::int64_t stamp = 0;
+  const auto cloud = view.fuse(tf_, "ext_odom", stamp, true).as_points();
   ASSERT_EQ(cloud.size(), 1u);
   EXPECT_NEAR(cloud[0].x, 1.02, 1e-5);
   EXPECT_EQ(stamp, at(1.02));
@@ -1051,7 +921,7 @@ TEST_F(FuseWithoutTfTest, AddAfterFuseKeepsItsPoints)
   // add() after fuse(): the new points are taken as they are, as before.
   auto p = in_frame("ext_ghost", 0.5, 0.3f);
   easynav::PointPerceptionsOpsView view(p);
-  view.fuse("ext_odom");
+  view.fuse(tf_, "ext_odom");
   pcl::PointCloud<pcl::PointXYZ> extra;
   extra.push_back(pcl::PointXYZ(4.0f, 0.0f, 0.0f));
   view.add(extra, "ext_odom", at(0.5));
@@ -1063,19 +933,15 @@ TEST_F(FuseWithoutTfTest, AddAfterFuseKeepsItsPoints)
 TEST_F(PerceptionsOpsTest, FilterPostFuse_Lazy_AppliesInTargetFrame)
 {
   TfTestContext tf_ctx;
-  auto node = tf_ctx.node();
-  auto tf_buffer = tf_ctx.buffer();
+  auto & tf = tf_ctx.tf;
 
-  rclcpp::Time stamp = node->now();
+  const std::int64_t stamp = tf_ctx.component.now_ns();
 
   // TF: odom -> sensor (x + 1.0)
-  geometry_msgs::msg::TransformStamped tf_msg;
-  tf_msg.header.stamp = stamp;
-  tf_msg.header.frame_id = "odom";
-  tf_msg.child_frame_id = "sensor";
-  tf_msg.transform.translation.x = 1.0;
-  tf_msg.transform.rotation.w = 1.0;
-  tf_buffer->setTransform(tf_msg, "default_authority", false);
+  ASSERT_TRUE(
+    tf.set(
+      "odom", "sensor", stamp,
+      crom::Transform::from_translation(1.0, 0.0, 0.0)));
 
   easynav::PointPerception p;
   p.valid = true;
@@ -1089,7 +955,7 @@ TEST_F(PerceptionsOpsTest, FilterPostFuse_Lazy_AppliesInTargetFrame)
 
   // fuse + lazy filter in odom: x >= 0.5
   auto cloud = view
-    .fuse("odom")
+    .fuse(tf, "odom")
     .filter({0.5, NAN, NAN}, {NAN, NAN, NAN})  // lazy_post_fuse by default = true
     .as_points();
 
@@ -1100,19 +966,15 @@ TEST_F(PerceptionsOpsTest, FilterPostFuse_Lazy_AppliesInTargetFrame)
 TEST_F(PerceptionsOpsTest, FilterPostFuse_Eager_AppliesInTargetFrame)
 {
   TfTestContext tf_ctx;
-  auto node = tf_ctx.node();
-  auto tf_buffer = tf_ctx.buffer();
+  auto & tf = tf_ctx.tf;
 
-  rclcpp::Time stamp = node->now();
+  const std::int64_t stamp = tf_ctx.component.now_ns();
 
   // TF: odom -> sensor (x + 1.0)
-  geometry_msgs::msg::TransformStamped tf_msg;
-  tf_msg.header.stamp = stamp;
-  tf_msg.header.frame_id = "odom";
-  tf_msg.child_frame_id = "sensor";
-  tf_msg.transform.translation.x = 1.0;
-  tf_msg.transform.rotation.w = 1.0;
-  tf_buffer->setTransform(tf_msg, "default_authority", false);
+  ASSERT_TRUE(
+    tf.set(
+      "odom", "sensor", stamp,
+      crom::Transform::from_translation(1.0, 0.0, 0.0)));
 
   easynav::PointPerception p;
   p.valid = true;
@@ -1124,7 +986,7 @@ TEST_F(PerceptionsOpsTest, FilterPostFuse_Eager_AppliesInTargetFrame)
   easynav::PointPerceptionsOpsView view(p);
 
   auto cloud = view
-    .fuse("odom")
+    .fuse(tf, "odom")
     .filter({0.5, NAN, NAN}, {NAN, NAN, NAN}, /*lazy_post_fuse=*/ false)
     .as_points();
 
@@ -1135,19 +997,15 @@ TEST_F(PerceptionsOpsTest, FilterPostFuse_Eager_AppliesInTargetFrame)
 TEST_F(PerceptionsOpsTest, Filter_PreAndPostFuse_EagerCombination)
 {
   TfTestContext tf_ctx;
-  auto node = tf_ctx.node();
-  auto tf_buffer = tf_ctx.buffer();
+  auto & tf = tf_ctx.tf;
 
-  rclcpp::Time stamp = node->now();
+  const std::int64_t stamp = tf_ctx.component.now_ns();
 
   // TF: odom -> sensor (x + 1.0)
-  geometry_msgs::msg::TransformStamped tf_msg;
-  tf_msg.header.stamp = stamp;
-  tf_msg.header.frame_id = "odom";
-  tf_msg.child_frame_id = "sensor";
-  tf_msg.transform.translation.x = 1.0;
-  tf_msg.transform.rotation.w = 1.0;
-  tf_buffer->setTransform(tf_msg, "default_authority", false);
+  ASSERT_TRUE(
+    tf.set(
+      "odom", "sensor", stamp,
+      crom::Transform::from_translation(1.0, 0.0, 0.0)));
 
   easynav::PointPerception p;
   p.valid = true;
@@ -1163,7 +1021,7 @@ TEST_F(PerceptionsOpsTest, Filter_PreAndPostFuse_EagerCombination)
     // pre-fuse filter in frame "sensor": x in [0, 1]
     .filter({0.0, NAN, NAN}, {1.0, NAN, NAN})
     // Fuse to "odom"
-    .fuse("odom")
+    .fuse(tf, "odom")
     // post-fuse eager filter: x >= 1.5 in odom
     .filter({1.5, NAN, NAN}, {NAN, NAN, NAN}, /*lazy_post_fuse=*/ false)
     .as_points();
@@ -1177,7 +1035,7 @@ TEST(PerceptionsOpsViewTests, CollapseLazy_DoesNotAffectIntermediateFilter)
   easynav::PointPerception p;
   p.valid = true;
   p.frame_id = "sensor";
-  p.stamp = rclcpp::Time(0, 0);
+  p.stamp = 0;
   p.data.emplace_back(1.0f, 2.0f, 0.9f);
   p.data.emplace_back(1.0f, 4.0f, 1.3f);
 

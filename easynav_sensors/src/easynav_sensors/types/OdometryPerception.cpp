@@ -13,13 +13,11 @@
 // limitations under the License.
 
 
+#include <stdexcept>
 #include <string>
 
 #include "nav_msgs/msg/odometry.hpp"
 
-#include "rclcpp/time.hpp"
-
-#include "easynav_common/Parameters.hpp"
 #include "easynav_sensors/types/OdometryPerception.hpp"
 
 namespace easynav
@@ -30,74 +28,54 @@ void OdometryPerceptionHandler::on_initialize()
   // Create the perception data instance
   perception_data_ = std::make_shared<OdometryPerception>();
 
-  // Get sensor parameters
-  auto node = get_node();
-  std::string topic, msg_type;
-
-  easynav::declare_parameter_if_absent(*node, get_sensor_name() + ".topic", std::string{});
-  easynav::declare_parameter_if_absent(*node, get_sensor_name() + ".type", std::string{});
-  easynav::declare_parameter_if_absent(
-    *node, get_sensor_name() + ".nav_state_key",
-    get_sensor_name());
-
-  node->get_parameter(get_sensor_name() + ".topic", topic);
-  node->get_parameter(get_sensor_name() + ".type", msg_type);
-  node->get_parameter(get_sensor_name() + ".nav_state_key", odom_ns_key_);
-
-  // Setup subscription
-  auto options = rclcpp::SubscriptionOptions();
-  options.callback_group = get_realtime_cbg();
-
-  const auto clock_type = node->get_clock()->get_clock_type();
+  const std::string topic = parameter("topic", "");
+  const std::string msg_type = parameter("type", "");
+  odom_ns_key_ = parameter("nav_state_key", get_sensor_name());
 
   if (msg_type != "nav_msgs/msg/Odometry") {
     throw std::runtime_error("Unsupported message type for OdometryPerceptionHandler: " + msg_type);
   }
+  if (topic.empty()) {
+    throw std::runtime_error("Sensor [" + get_sensor_name() + "] has no 'topic'");
+  }
 
-  perception_sub_ = node->create_subscription<nav_msgs::msg::Odometry>(
-    topic, rclcpp::QoS(1),
-    [this, clock_type](const nav_msgs::msg::Odometry::SharedPtr msg)
-    {
-      perception_data_->stamp = rclcpp::Time(msg->header.stamp, clock_type);
-      perception_data_->frame_id = msg->header.frame_id;
-      perception_data_->new_data = true;
-      perception_data_->data = *msg;
-      perception_data_->valid = true;
-    },
-    options);
+  // Read in the real-time cycle: nothing happens when a message arrives.
+  odom_in_.emplace(get_component().connect<nav_msgs::msg::Odometry>(topic));
 }
 
-bool OdometryPerceptionHandler::cycle_rt(std::shared_ptr<NavState> nav_state)
+void OdometryPerceptionHandler::cycle_rt(
+  [[maybe_unused]] crom::Cycle & cycle, NavState & nav_state)
 {
+  // What arrived since the last cycle, if anything: the latest one.
+  if (odom_in_->updated()) {
+    if (const auto * msg = odom_in_->get()) {
+      perception_data_->stamp = to_ns(msg->header.stamp);
+      perception_data_->frame_id = msg->header.frame_id;
+      perception_data_->data = *msg;
+      perception_data_->valid = true;
+    }
+  }
+  perception_data_->new_data = false;
+
   // Store the data in the NavState
   // NOTE: We store the actual Odometry message, not the Perception object.
   //       This is so this handler can be a replacement of the localizer plugin.
-  nav_state->set(odom_ns_key_, perception_data_->data);
-  // Check if there was new data to trigger process and reset new_data state
-  const bool should_trigger = perception_data_->new_data;
-  perception_data_->new_data = false;
-  return should_trigger;
+  nav_state.set(odom_ns_key_, perception_data_->data);
 }
 
-rclcpp::Time get_latest_odometry_perceptions_stamp(const OdometryPerceptions & perceptions)
+std::int64_t get_latest_odometry_perceptions_stamp(const OdometryPerceptions & perceptions)
 {
-  auto is_newer = [](const rclcpp::Time & a, const rclcpp::Time & b) {
-      if (a.get_clock_type() == b.get_clock_type()) {
-        return a > b;
-      }
-      return a.nanoseconds() > b.nanoseconds();
-    };
-
-  rclcpp::Time latest_stamp;
+  std::int64_t latest_stamp = 0;
   bool inited = false;
-
   for (const auto & perception : perceptions) {
-    if (!inited || is_newer(perception->stamp, latest_stamp)) {
+    if (!perception) {
+      continue;
+    }
+    if (!inited || perception->stamp > latest_stamp) {
       latest_stamp = perception->stamp;
       inited = true;
     }
   }
-
   return latest_stamp;
 }
 

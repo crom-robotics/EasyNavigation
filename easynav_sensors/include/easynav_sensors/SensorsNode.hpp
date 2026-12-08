@@ -13,181 +13,94 @@
 // limitations under the License.
 
 /// \file
-/// \brief Declaration of the SensorsNode class, a ROS 2 lifecycle node for sensor fusion tasks in
-/// Easy Navigation.
+/// \brief Declaration of the SensorsNode class, the node that reads the sensors.
 
 #ifndef EASYNAV_SENSORS__SENSORSNODE_HPP_
 #define EASYNAV_SENSORS__SENSORSNODE_HPP_
 
-#include <mutex>
-#include <unordered_map>
-#include <vector>
+#include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
-#include "rclcpp/rclcpp.hpp"
-#include "rclcpp/macros.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
-#include "sensor_msgs/msg/point_cloud2.hpp"
-#include "easynav_sensors/types/Perceptions.hpp"
-#include "easynav_common/types/NavState.hpp"
 #include "pluginlib/class_loader.hpp"
+
+#include "sensor_msgs/msg/point_cloud2.hpp"
+
+#include "easynav_common/types/NavState.hpp"
+#include "easynav_core/NodeBase.hpp"
+#include "easynav_sensors/types/Perceptions.hpp"
 
 namespace easynav
 {
 
 /**
  * @class SensorsNode
- * @brief ROS 2 lifecycle node that manages sensor fusion in Easy Navigation.
+ * @brief The node of EasyNav that reads the sensors: the component "sensors_node".
  *
- * Collects, transforms, and publishes fused perception data from multiple sources.
- * Sensor handlers are loaded at runtime as pluginlib plugins, allowing users to add
- * new sensor types without modifying this node.
+ * "sensors" lists them. Each one has a topic ("<sensor>.topic"), a type ("<sensor>.type") and
+ * a handler plugin ("<sensor>.plugin", or the one that goes with its type) that reads its
+ * input and keeps its perception in the NavState, under the name of the sensor and, if
+ * "<sensor>.group" says so, in a group.
  *
- * Every RT cycle, a perception older than "forget_time" seconds (ROS time) is invalidated, so
- * nothing uses it until new data arrives. Sensors without data, or with old data, are reported
- * as "diagnostics.sensors" (WARN), on changes only.
+ * There are no callbacks. In each real-time cycle of the node (its cycles "rt") every
+ * handler looks at what arrived on its input, and the node checks how old each perception
+ * is: one older than "forget_time" (s) is not valid any more, and nobody uses it until new
+ * data arrives ("diagnostics.sensors" tells which). In its main cycles the node publishes
+ * the points of every sensor together, on "sensors_node/perceptions", while somebody reads.
  */
-class SensorsNode : public rclcpp_lifecycle::LifecycleNode
+class SensorsNode : public NodeBase
 {
 public:
-  RCLCPP_SMART_PTR_DEFINITIONS(SensorsNode)
-  using CallbackReturnT = rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
+  explicit SensorsNode(const NodeArguments & arguments = std::nullopt);
+  ~SensorsNode() override;
 
-  /**
-   * @brief Constructor.
-   * @param options Node configuration options.
-   */
-  explicit SensorsNode(const rclcpp::NodeOptions & options = rclcpp::NodeOptions());
+  /// @brief One real-time cycle: every sensor is read, and how old its data is is checked.
+  void cycle_rt(crom::Cycle & cycle, NavState & nav_state);
 
-  /// @brief Destructor.
-  ~SensorsNode();
-
-  /**
-   * @brief Configure the node.
-   * @param state Lifecycle state.
-   * @return SUCCESS if configuration succeeded.
-   */
-  CallbackReturnT on_configure(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Activate the node.
-   * @param state Lifecycle state.
-   * @return SUCCESS if activation succeeded.
-   */
-  CallbackReturnT on_activate(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Deactivate the node.
-   * @param state Lifecycle state.
-   * @return SUCCESS if deactivation succeeded.
-   */
-  CallbackReturnT on_deactivate(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Cleanup the node.
-   * @param state Lifecycle state.
-   * @return SUCCESS if cleanup succeeded.
-   */
-  CallbackReturnT on_cleanup(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Shutdown the node.
-   * @param state Lifecycle state.
-   * @return SUCCESS if shutdown succeeded.
-   */
-  CallbackReturnT on_shutdown(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Handle lifecycle transition errors.
-   * @param state Lifecycle state.
-   * @return SUCCESS if error was handled.
-   */
-  CallbackReturnT on_error(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Get the callback group for real-time tasks.
-   * @return Shared pointer to the callback group.
-   */
-  rclcpp::CallbackGroup::SharedPtr get_real_time_cbg();
-
-  /**
-   * @brief Run one real-time sensor processing cycle.
-   * @param trigger Force execution regardless of frequency.
-   * @return True if cycle executed.
-   */
-  bool cycle_rt(std::shared_ptr<NavState> nav_state, bool trigger = false);
-
-  /**
-   * @brief Run one non-real-time processing cycle.
-   */
-  void cycle(std::shared_ptr<NavState> nav_state);
+  /// @brief One cycle that is not real-time: the groups of sensors, and the points of all
+  /// of them for whoever looks.
+  void cycle(crom::Cycle & cycle, NavState & nav_state);
 
 protected:
-  /// @brief Sensor groups (set as group of keys in the NavState)
+  bool on_configure() override;
+  bool on_cleanup() override;
+
   std::map<std::string, std::vector<std::string>> groups_;
-
-  /// @brief Pluginlib class loader for PerceptionHandler plugins.
-  ///
-  /// Declared before \ref handler_list_ so it is destroyed *after* it: members are
-  /// destroyed in reverse declaration order, and each handler instance's vtable/code
-  /// lives inside the shared library this loader dlopen()s. Destroying the loader
-  /// (and therefore dlclose()-ing the library) before the instances would make their
-  /// destructors call into unloaded code.
+  // Declared before the handlers so it is destroyed after them: their code lives in the
+  // libraries this loader keeps open.
   std::unique_ptr<pluginlib::ClassLoader<PerceptionHandler>> handler_loader_;
-
-  /// @brief vector of PerceptionHandler instances
   std::vector<std::shared_ptr<PerceptionHandler>> handler_list_;
-
-  /**
-   * @brief Guards \ref handler_list_ between the RT thread (cycle_rt) and
-   * the non-RT thread (on_cleanup), which run concurrently.
-   */
   std::mutex handler_list_mutex_;
 
 private:
-  /// @brief Drops the handlers and the sensor groups (cleanup, shutdown and error).
   void release_handlers();
 
-  /// @brief Freshness of a sensor's data.
+  /// @brief How recent the data of a sensor is.
   enum class DataState : uint8_t {FRESH, NO_DATA, STALE};
 
-  /// @brief Invalidates the perceptions older than "forget_time" and reports any change.
+  // Invalidates the perceptions older than "forget_time" and reports the changes.
   void check_data_age(
-    const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, NavState & nav_state);
-
-  /// @brief Writes "diagnostics.sensors" from data_states_.
+    const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, std::int64_t now_ns,
+    NavState & nav_state);
   void report_data_age(
     const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, NavState & nav_state);
 
-  /// @brief Per handler (same order), the state last reported; sized on configure.
   std::vector<DataState> data_states_;
   bool data_age_reported_ {false};
 
-  /// @brief Callback group for real-time operations.
-  rclcpp::CallbackGroup::SharedPtr realtime_cbg_;
+  // The points of every sensor, in the frame of the robot, for whoever looks.
+  crom::Out<sensor_msgs::msg::PointCloud2> percept_pub_;
+  // The transforms as its main cycles see them: what the fusion above asks.
+  crom::Tf tf_;
 
-  /// @brief Publisher for the fused perception point cloud.
-  rclcpp_lifecycle::LifecyclePublisher<sensor_msgs::msg::PointCloud2>::SharedPtr percept_pub_;
-
-  /// @brief Last fused perception message.
-  sensor_msgs::msg::PointCloud2 perecption_msg_;
-
-  /// @brief Maximum age (seconds) of a perception to be used.
   double forget_time_ {1.0};
-
-  /// @brief Target frame for perception fusion.
-  std::string tf_prefix_;
-
-  /// @brief A flag to initialize groups in the NavState just once
   bool groups_initialized = false;
 
-  /// @brief Map from ROS message type string to the built-in default plugin name.
-  /// Initialised once in the constructor with the five standard handlers.
-  /// An explicit 'plugin:' parameter on any sensor only affects that sensor;
-  /// it never modifies this table, so other sensors of the same type always
-  /// fall back to the built-in default when 'plugin:' is omitted.
   std::unordered_map<std::string, std::string> type_to_plugin_;
 };
 

@@ -24,12 +24,17 @@
 #ifndef EASYNAV_SENSORS__TYPES__ODOMETRYPERCEPTION_HPP_
 #define EASYNAV_SENSORS__TYPES__ODOMETRYPERCEPTION_HPP_
 
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <string>
 #include <string_view>
 #include <vector>
-#include <memory>
-#include <string>
 
 #include "nav_msgs/msg/odometry.hpp"
+
+#include "easynav_common/Time.hpp"
 #include "easynav_sensors/types/Perceptions.hpp"
 
 namespace easynav
@@ -61,7 +66,7 @@ public:
             std::ostringstream ret;
             const auto & pose = perception.data.pose.pose;
             const auto & twist = perception.data.twist.twist;
-            ret << "{ " << perception.stamp.seconds()
+            ret << "{ " << to_seconds(perception.stamp)
                 << " } OdometryPerception pose = ("
                 << pose.position.x << ", "
                 << pose.position.y << ", "
@@ -70,7 +75,7 @@ public:
                 << twist.linear.y << ", "
                 << twist.linear.z
                 << ") in frame [" << perception.frame_id
-                << "] with ts " << perception.stamp.seconds() << "\n";
+                << "] with ts " << to_seconds(perception.stamp) << "\n";
             return ret.str();
           });
         return true;
@@ -102,7 +107,7 @@ public:
   ///
   /// @param nav_state Pointer to the NavState to store the sensor data.
   /// @return True if new data was stored (to trigger processing).
-  bool cycle_rt([[maybe_unused]] std::shared_ptr<NavState> nav_state) override;
+  void cycle_rt(crom::Cycle & cycle, NavState & nav_state) override;
 
   /// \brief The perception this handler keeps up to date.
   std::shared_ptr<PerceptionBase> get_perception() const override {return perception_data_;}
@@ -112,7 +117,8 @@ private:
   std::shared_ptr<OdometryPerception> perception_data_ {nullptr};
 
   /// \brief pointer to the subscription object
-  rclcpp::SubscriptionBase::SharedPtr perception_sub_;
+  // Read in the real-time cycle: no callbacks.
+  std::optional<crom::In<nav_msgs::msg::Odometry>> odom_in_;
 
   /// \brief NavState key to store the odometry value (defaults to sensor name)
   std::string odom_ns_key_;
@@ -130,8 +136,8 @@ using OdometryPerceptions =
 /// @brief Retrieves the latest timestamp among a set of odometry perceptions.
 /// @param perceptions Container of odometry perceptions.
 /// @return The most recent timestamp found in \p perceptions, or a default-constructed
-/// \c rclcpp::Time if \p perceptions is empty.
-rclcpp::Time get_latest_odometry_perceptions_stamp(const OdometryPerceptions & perceptions);
+/// zero if \p perceptions is empty.
+std::int64_t get_latest_odometry_perceptions_stamp(const OdometryPerceptions & perceptions);
 
 }  // namespace easynav
 

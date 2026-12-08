@@ -12,143 +12,105 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <execinfo.h>
-#include <cxxabi.h>
-
-#include <cmath>
-#include <string>
-#include <vector>
-#include <optional>
-#include <cstdlib>
-#include <sstream>
+#include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <numeric>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
-#include "pcl_conversions/pcl_conversions.h"
 #include "pcl/point_cloud.h"
 #include "pcl/point_types.h"
-#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
+
 #include "sensor_msgs/msg/laser_scan.hpp"
 #include "sensor_msgs/msg/point_cloud2.hpp"
-#include "rclcpp/clock.hpp"
-#include "rclcpp/time.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
-#include "easynav_common/Parameters.hpp"
+#include "sensor_msgs/msg/point_field.hpp"
+
+#include "easynav_common/Cycles.hpp"
+#include "easynav_common/Transforms.hpp"
 #include "easynav_sensors/types/PointPerception.hpp"
-#include "easynav_common/RTTFBuffer.hpp"
 
 namespace easynav
 {
 
-std::string
-backtrace_to_string(std::size_t max_frames = 64, std::size_t skip = 0)
-{
-  std::ostringstream oss;
-
-  if (max_frames == 0) {
-    return {};
-  }
-
-  std::vector<void *> frames(max_frames);
-  const int count = ::backtrace(frames.data(), static_cast<int>(frames.size()));
-  if (count <= 0) {
-    return {};
-  }
-
-  char ** symbols = ::backtrace_symbols(frames.data(), count);
-  if (!symbols) {
-    return {};
-  }
-
-  const std::size_t start = std::min<std::size_t>(skip, static_cast<std::size_t>(count));
-  for (std::size_t i = start; i < static_cast<std::size_t>(count); ++i) {
-    // Try to demangle a function name if present in the symbol string.
-    // Typical format: <binary>(<mangled>+0x...)[0x...]
-    std::string line = symbols[i] ? symbols[i] : "";
-
-    const auto lparen = line.find('(');
-    const auto plus = line.find('+', lparen == std::string::npos ? 0 : lparen);
-    if (lparen != std::string::npos && plus != std::string::npos && lparen + 1 < plus) {
-      const std::string mangled = line.substr(lparen + 1, plus - (lparen + 1));
-
-      int status = 0;
-      char * demangled = abi::__cxa_demangle(mangled.c_str(), nullptr, nullptr, &status);
-      if (status == 0 && demangled) {
-        line.replace(lparen + 1, mangled.size(), demangled);
-      }
-      std::free(demangled);
-    }
-
-    oss << "  [" << (i - start) << "] " << line << "\n";
-  }
-
-  std::free(symbols);
-  return oss.str();
-}
+using namespace std::chrono_literals;
 
 void PointPerceptionHandler::on_initialize()
 {
   // Create the perception data instance
   perception_data_ = std::make_shared<PointPerception>();
 
-  // Get sensor parameters
-  auto node = get_node();
-  std::string topic, msg_type;
+  const std::string topic = parameter("topic", "");
+  const std::string msg_type = parameter("type", "");
+  if (topic.empty()) {
+    throw std::runtime_error("Sensor [" + get_sensor_name() + "] has no 'topic'");
+  }
 
-  easynav::declare_parameter_if_absent(*node, get_sensor_name() + ".topic", std::string{});
-  easynav::declare_parameter_if_absent(*node, get_sensor_name() + ".type", std::string{});
-
-  node->get_parameter(get_sensor_name() + ".topic", topic);
-  node->get_parameter(get_sensor_name() + ".type", msg_type);
-
-  // Setup subscription
-  auto options = rclcpp::SubscriptionOptions();
-  options.callback_group = get_realtime_cbg();
-
-  const auto clock_type = node->get_clock()->get_clock_type();
-
+  // The inputs are read in the real-time cycle: nothing happens when a message arrives.
   if (msg_type == "sensor_msgs/msg/PointCloud2") {
-    perception_sub_ = node->create_subscription<sensor_msgs::msg::PointCloud2>(
-      topic, rclcpp::QoS(1),
-      [this, clock_type](const sensor_msgs::msg::PointCloud2::SharedPtr msg)
-      {
-        pcl::PointCloud<pcl::PointXYZ> pending_cloud;
-        // An empty cloud (nothing seen) is a valid perception: pcl::fromROSMsg aborts on it.
-        if (static_cast<uint64_t>(msg->width) * msg->height > 0 && !msg->data.empty()) {
-          pcl::fromROSMsg(*msg, pending_cloud);
-        }
-        perception_data_->set_pending_cloud(
-          std::move(pending_cloud),
-          std::string(msg->header.frame_id),
-          rclcpp::Time(msg->header.stamp, clock_type));
-        perception_data_->integrate_pending_perceptions();
-      },
-      options);
+    const auto capacity = parameter("capacity", static_cast<std::int64_t>(kCloudCapacity));
+    if (capacity <= 0) {
+      throw std::runtime_error(
+              "Sensor [" + get_sensor_name() + "]: 'capacity' must be more than zero");
+    }
+    cloud_in_.emplace(
+      get_component().connect<sensor_msgs::msg::PointCloud2>(
+        topic, crom::Options::with_capacity(static_cast<std::size_t>(capacity))));
   } else if (msg_type == "sensor_msgs/msg/LaserScan") {
-    perception_sub_ = node->create_subscription<sensor_msgs::msg::LaserScan>(
-      topic, rclcpp::SensorDataQoS().reliable(),
-      [this, clock_type](const sensor_msgs::msg::LaserScan::SharedPtr msg)
-      {
-        pcl::PointCloud<pcl::PointXYZ> pending_cloud;
-        convert(*msg, pending_cloud);
-        perception_data_->set_pending_cloud(
-          std::move(pending_cloud),
-          std::string(msg->header.frame_id),
-          rclcpp::Time(msg->header.stamp, clock_type));
-        perception_data_->integrate_pending_perceptions();
-      },
-      options);
+    scan_in_.emplace(get_component().connect<sensor_msgs::msg::LaserScan>(topic));
   } else {
     throw std::runtime_error(
             "Unsupported message type for PointPerceptionHandler [" + msg_type + "]");
   }
+  tf_.emplace(get_component().tf(kRealTimeCycle));
 }
 
-bool PointPerceptionHandler::cycle_rt(std::shared_ptr<NavState> nav_state)
+void PointPerceptionHandler::cycle_rt(
+  [[maybe_unused]] crom::Cycle & cycle, NavState & nav_state)
 {
+  // What arrived since the last cycle, if anything: the latest one.
+  std::optional<pcl::PointCloud<pcl::PointXYZ>> cloud;
+  std::string frame;
+  std::int64_t stamp = 0;
+  try {
+    if (scan_in_ && scan_in_->updated()) {
+      if (const auto * msg = scan_in_->get()) {
+        convert(*msg, cloud.emplace());
+        frame = msg->header.frame_id;
+        stamp = to_ns(msg->header.stamp);
+      }
+    } else if (cloud_in_ && cloud_in_->updated()) {
+      if (const auto * msg = cloud_in_->get()) {
+        convert(*msg, cloud.emplace());
+        frame = msg->header.frame_id;
+        stamp = to_ns(msg->header.stamp);
+      }
+    }
+  } catch (const std::exception & e) {
+    // A message that cannot be read is not a perception; the last good one stays.
+    cloud.reset();
+    static crom::Throttle rarely(2s);
+    if (rarely()) {
+      get_component().warn(
+        "Sensor [%s]: a message could not be read: %s", get_sensor_name().c_str(), e.what());
+    }
+  }
+  if (cloud) {
+    perception_data_->set_pending_cloud(std::move(*cloud), std::move(frame), stamp);
+  }
+  // Also without a new message: one that waited for its transform may have it now.
+  perception_data_->integrate_pending_perceptions(*tf_);
+  perception_data_->consume_new_data();
+
   // Store the perception in the NavState
-  nav_state->set(get_sensor_name(), perception_data_);
-  // Check if there was new data to trigger process and reset new_data state
-  return perception_data_->consume_new_data();
+  nav_state.set(get_sensor_name(), perception_data_);
 }
 
 void
@@ -183,24 +145,117 @@ convert(const sensor_msgs::msg::LaserScan & scan, pcl::PointCloud<pcl::PointXYZ>
   }
 }
 
+void
+convert(const sensor_msgs::msg::PointCloud2 & msg, pcl::PointCloud<pcl::PointXYZ> & pc)
+{
+  using sensor_msgs::msg::PointField;
+  const std::size_t count = static_cast<std::size_t>(msg.width) * msg.height;
+  pc.header.frame_id = msg.header.frame_id;
+  pc.is_dense = msg.is_dense;
+  pc.points.clear();
+  pc.width = 0;
+  pc.height = 1;
+  // An empty cloud (nothing seen) is a valid perception.
+  if (count == 0 || msg.data.empty()) {
+    return;
+  }
+
+  // Where x, y and z are in each point.
+  std::optional<std::size_t> offsets[3];
+  for (const auto & field : msg.fields) {
+    for (int axis = 0; axis < 3; ++axis) {
+      if (field.name == std::string(1, static_cast<char>('x' + axis))) {
+        if (field.datatype != PointField::FLOAT32) {
+          throw std::runtime_error("field '" + field.name + "' of the cloud is not a float32");
+        }
+        offsets[axis] = field.offset;
+      }
+    }
+  }
+  if (!offsets[0] || !offsets[1] || !offsets[2]) {
+    throw std::runtime_error("the cloud has no x, y and z fields");
+  }
+  const std::uint64_t step = msg.point_step;
+  for (const auto & offset : offsets) {
+    if (*offset + sizeof(float) > step) {
+      throw std::runtime_error("a field of the cloud is outside its points");
+    }
+  }
+  if (msg.is_bigendian) {
+    throw std::runtime_error("big-endian clouds are not supported");
+  }
+  // Rows may be padded: a point is where its row and its column say. The sizes are
+  // checked so that no product of them is believed before it is known to fit.
+  const std::uint64_t row_bytes = static_cast<std::uint64_t>(msg.width) * step;
+  const std::uint64_t row_step = std::max<std::uint64_t>(msg.row_step, row_bytes);
+  const std::uint64_t size = msg.data.size();
+  if (row_bytes > size || (msg.height - 1) > (size - row_bytes) / row_step) {
+    throw std::runtime_error(
+            "the cloud says " + std::to_string(msg.width) + " x " + std::to_string(msg.height) +
+            " points of " + std::to_string(step) + " bytes and brings " + std::to_string(size) +
+            " bytes");
+  }
+
+  pc.points.resize(count);
+  const std::uint8_t * data = msg.data.data();
+  std::size_t i = 0;
+  for (std::size_t row = 0; row < msg.height; ++row) {
+    const std::uint8_t * point = data + row * row_step;
+    for (std::size_t column = 0; column < msg.width; ++column, point += step, ++i) {
+      auto & out = pc.points[i];
+      std::memcpy(&out.x, point + *offsets[0], sizeof(float));
+      std::memcpy(&out.y, point + *offsets[1], sizeof(float));
+      std::memcpy(&out.z, point + *offsets[2], sizeof(float));
+    }
+  }
+  pc.width = msg.width;
+  pc.height = msg.height;
+}
+
 sensor_msgs::msg::PointCloud2
 perception_to_rosmsg(const PointPerception & perception)
 {
-  sensor_msgs::msg::PointCloud2 msg;
-  pcl::toROSMsg(perception.data, msg);
+  sensor_msgs::msg::PointCloud2 msg = points_to_rosmsg(perception.data);
   msg.header.frame_id = perception.frame_id;
-  msg.header.stamp = perception.stamp;
+  msg.header.stamp = to_stamp(perception.stamp);
   return msg;
 }
 
 sensor_msgs::msg::PointCloud2
 points_to_rosmsg(const pcl::PointCloud<pcl::PointXYZ> & cloud)
 {
+  using sensor_msgs::msg::PointField;
+  // The layout PCL gives its XYZ points: three floats and one of padding.
+  constexpr std::uint32_t kPointStep = 16;
   sensor_msgs::msg::PointCloud2 msg;
-  pcl::toROSMsg(cloud, msg);
+  msg.header.frame_id = cloud.header.frame_id;
+  // An organized cloud keeps its shape; any other is one row.
+  const bool organized = cloud.height > 1 &&
+    static_cast<std::size_t>(cloud.width) * cloud.height == cloud.points.size();
+  msg.height = organized ? cloud.height : 1;
+  msg.width = organized ? cloud.width : static_cast<std::uint32_t>(cloud.points.size());
+  for (int axis = 0; axis < 3; ++axis) {
+    PointField field;
+    field.name = std::string(1, static_cast<char>('x' + axis));
+    field.offset = static_cast<std::uint32_t>(axis * sizeof(float));
+    field.datatype = PointField::FLOAT32;
+    field.count = 1;
+    msg.fields.push_back(field);
+  }
+  msg.is_bigendian = false;
+  msg.point_step = kPointStep;
+  msg.row_step = kPointStep * msg.width;
+  msg.is_dense = cloud.is_dense;
+  msg.data.assign(cloud.points.size() * kPointStep, 0);
+  std::uint8_t * out = msg.data.data();
+  for (const auto & point : cloud.points) {
+    std::memcpy(out, &point.x, sizeof(float));
+    std::memcpy(out + sizeof(float), &point.y, sizeof(float));
+    std::memcpy(out + 2 * sizeof(float), &point.z, sizeof(float));
+    out += kPointStep;
+  }
   return msg;
 }
-
 
 PointPerceptionsOpsView::PointPerceptionsOpsView(const PointPerceptions & perceptions)
 : owned_(std::nullopt),
@@ -344,8 +399,7 @@ PointPerceptionsOpsView::filter(
       double z = pt.z;
 
       if (apply_tf) {
-        tf2::Vector3 p(pt.x, pt.y, pt.z);
-        p = tf_transforms_[i] * p;
+        const Eigen::Vector3d p = tf_transforms_[i] * Eigen::Vector3d(pt.x, pt.y, pt.z);
         x = p.x();
         y = p.y();
         z = p.z();
@@ -441,10 +495,9 @@ PointPerceptionsOpsView::collapse(const std::vector<double> & collapse_dims, boo
   }
 
   if (!owned_.has_value()) {
-    RCLCPP_WARN(
-      rclcpp::get_logger("PointPerceptionsOpsView"),
-      "collapse(..., lazy=false) called on a non-owning view. "
-      "Operation ignored.");
+    std::fprintf(
+      stderr, "[WARN] [PointPerceptionsOpsView]: collapse(..., lazy=false) called on a "
+      "non-owning view. Operation ignored.\n");
     return *this;
   }
 
@@ -519,7 +572,7 @@ PointPerceptionsOpsView::as_points() const
       }
 
       const auto & src = cloud[idx];
-      tf2::Vector3 p(src.x, src.y, src.z);
+      Eigen::Vector3d p(src.x, src.y, src.z);
 
       if (apply_tf) {
         p = tf_transforms_[i] * p;
@@ -557,59 +610,21 @@ PointPerceptionsOpsView::as_points() const
 }
 
 PointPerceptionsOpsView &
-PointPerceptionsOpsView::fuse(const std::string & target_frame, bool exact_time)
+PointPerceptionsOpsView::fuse(crom::Tf & tf, const std::string & target_frame, bool exact_time)
 {
-  rclcpp::Time unused_stamp;
-  return fuse(target_frame, unused_stamp, exact_time);
+  std::int64_t unused_stamp = 0;
+  return fuse(tf, target_frame, unused_stamp, exact_time);
 }
 
 PointPerceptionsOpsView &
 PointPerceptionsOpsView::fuse(
-  const std::string & target_frame, rclcpp::Time & stamp,
-  bool exact_time)
+  crom::Tf & tf, const std::string & target_frame, std::int64_t & stamp, bool exact_time)
 {
-  auto update_latest_stamp = [&](const rclcpp::Time & candidate) {
-      if (candidate.nanoseconds() == 0) {
-        return;
-      }
-
-      if (stamp.nanoseconds() == 0) {
-        stamp = rclcpp::Time(candidate.nanoseconds(), candidate.get_clock_type());
-        return;
-      }
-
-      if (stamp.get_clock_type() == candidate.get_clock_type()) {
-        if (candidate > stamp) {
-          stamp = candidate;
-        }
-        return;
-      }
-
-      // Mixed clock types: avoid throwing. We cannot strictly order times from
-      // different time sources, but we still want a stable “latest” stamp output.
-      if (candidate.nanoseconds() > stamp.nanoseconds()) {
-        stamp = rclcpp::Time(candidate.nanoseconds(), stamp.get_clock_type());
-      }
-    };
-
-  auto allow_backtrace_now = []() {
-      static std::chrono::steady_clock::time_point last_bt =
-        std::chrono::steady_clock::time_point{};
-
-      const auto now = std::chrono::steady_clock::now();
-      constexpr auto min_period = std::chrono::seconds(5);
-
-      if (last_bt.time_since_epoch().count() == 0 || (now - last_bt) > min_period) {
-        last_bt = now;
-        return true;
-      }
-      return false;
-    };
-
   has_target_frame_ = true;
   target_frame_ = target_frame;
 
   const std::size_t n = perceptions_.size();
+
   if (tf_transforms_.size() != n) {
     tf_transforms_.resize(n);
   }
@@ -618,8 +633,6 @@ PointPerceptionsOpsView::fuse(
   }
   tf_failed_.assign(n, false);
 
-  auto tf_buffer = easynav::RTTFBuffer::getInstance();
-
   for (std::size_t i = 0; i < n; ++i) {
     auto & pptr = perceptions_[i];
     if (!pptr) {
@@ -627,7 +640,7 @@ PointPerceptionsOpsView::fuse(
       continue;
     }
 
-    pptr->integrate_pending_perceptions();
+    pptr->integrate_pending_perceptions(tf);
 
     if (!pptr->valid || pptr->data.empty()) {
       tf_valid_[i] = false;
@@ -639,42 +652,30 @@ PointPerceptionsOpsView::fuse(
       continue;
     }
 
-    try {
-      const auto query_time = exact_time ? tf2_ros::fromMsg(pptr->stamp) : tf2::TimePointZero;
-      // RTTFBuffer extrapolates a stamp slightly ahead of the latest TF; beyond that, drop it.
-      const auto tf_msg = tf_buffer->lookupTransform(target_frame_, pptr->frame_id, query_time);
-
-      if (exact_time) {
-        update_latest_stamp(pptr->stamp);
-      } else {
-        update_latest_stamp(rclcpp::Time(tf_msg.header.stamp, pptr->stamp.get_clock_type()));
-      }
-
-      tf2::fromMsg(tf_msg.transform, tf_transforms_[i]);
-      tf_valid_[i] = true;
-    } catch (const tf2::TransformException & ex) {
-      auto logger = rclcpp::get_logger("PointPerceptionsOpsView");
-      // Throttled: frequent at startup, before TFs are available.
-      static rclcpp::Clock steady_clock(RCL_STEADY_TIME);
-
-      if (allow_backtrace_now()) {
-        const std::string bt = backtrace_to_string(64, 1);
-        if (!bt.empty()) {
-          RCLCPP_WARN_THROTTLE(
-            logger, steady_clock, 2000,
-            "TF lookup failed in fuse(): %s\nBacktrace:\n%s",
-            ex.what(), bt.c_str());
-        } else {
-          RCLCPP_WARN_THROTTLE(
-            logger, steady_clock, 2000, "TF lookup failed in fuse(): %s", ex.what());
-        }
-      } else {
-        RCLCPP_WARN_THROTTLE(
-          logger, steady_clock, 2000, "TF lookup failed in fuse(): %s", ex.what());
+    // The transforms go on a little ahead of the latest one told (crom::Tf extrapolates);
+    // beyond that the perception is left out. A lookup never waits.
+    const auto found = exact_time ?
+      tf.at(target_frame_, pptr->frame_id, pptr->stamp) :
+      tf.latest(target_frame_, pptr->frame_id);
+    if (!found) {
+      // Frequent at startup, before the transforms are told.
+      static crom::Throttle rarely(2s);
+      if (rarely()) {
+        std::fprintf(
+          stderr, "[WARN] [PointPerceptionsOpsView]: TF lookup failed in fuse(): %s\n",
+          tf.why().c_str());
       }
       tf_valid_[i] = false;
       tf_failed_[i] = true;
+      continue;
     }
+    // The stamp of what is fused: the latest of the perceptions, or of the transforms.
+    const std::int64_t candidate = exact_time ? pptr->stamp : found->stamp_ns;
+    if (candidate != 0 && candidate > stamp) {
+      stamp = candidate;
+    }
+    tf_transforms_[i] = to_eigen(found->transform);
+    tf_valid_[i] = true;
   }
 
   return *this;
@@ -684,12 +685,12 @@ PointPerceptionsOpsView &
 PointPerceptionsOpsView::add(
   const pcl::PointCloud<pcl::PointXYZ> points,
   const std::string & frame,
-  rclcpp::Time stamp)
+  std::int64_t stamp)
 {
   if (!owned_.has_value()) {
-    RCLCPP_ERROR(
-      rclcpp::get_logger("PointPerceptionsOpsView"),
-      "add() called on a view that does not own the underlying container.");
+    std::fprintf(
+      stderr, "[ERROR] [PointPerceptionsOpsView]: add() called on a view that does not own "
+      "the underlying container.\n");
     return *this;
   }
 
@@ -708,28 +709,22 @@ PointPerceptionsOpsView::add(
   idx.resize(points.size());
   std::iota(idx.begin(), idx.end(), 0);
 
-  tf_transforms_.push_back(tf2::Transform::getIdentity());
+  tf_transforms_.push_back(Eigen::Isometry3d::Identity());
   tf_valid_.push_back(false);
   tf_failed_.push_back(false);
 
   return *this;
 }
 
-rclcpp::Time get_latest_point_perceptions_stamp(const PointPerceptions & perceptions)
+std::int64_t get_latest_point_perceptions_stamp(const PointPerceptions & perceptions)
 {
-  auto is_newer = [](const rclcpp::Time & a, const rclcpp::Time & b) {
-      if (a.get_clock_type() == b.get_clock_type()) {
-        return a > b;
-      }
-      // Fall back to raw nanoseconds ordering to avoid throwing when clocks differ.
-      return a.nanoseconds() > b.nanoseconds();
-    };
-
-  rclcpp::Time latest_stamp;
+  std::int64_t latest_stamp = 0;
   bool inited = false;
-
   for (const auto & perception : perceptions) {
-    if (!inited || is_newer(perception->stamp, latest_stamp)) {
+    if (!perception) {
+      continue;
+    }
+    if (!inited || perception->stamp > latest_stamp) {
       latest_stamp = perception->stamp;
       inited = true;
     }
@@ -737,7 +732,7 @@ rclcpp::Time get_latest_point_perceptions_stamp(const PointPerceptions & percept
   return latest_stamp;
 }
 
-rclcpp::Time
+std::int64_t
 PointPerceptionsOpsView::get_latest_stamp() const
 {
   return get_latest_point_perceptions_stamp(perceptions_);

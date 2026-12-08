@@ -29,6 +29,8 @@
 
 #include "crom/crom.hpp"
 
+#include "easynav_common/Cycles.hpp"
+
 namespace easynav
 {
 namespace testing
@@ -75,6 +77,20 @@ crom::RunReport in_cycles(crom::Component & component, Step && step, std::uint64
   auto schedule = crom::Schedule::every(std::chrono::milliseconds(1));
   schedule.max_cycles(cycles).handle_signals(false);
   return component.run(schedule, crom::Inputs(), step);
+}
+
+/// @brief Like in_cycles(), in the real-time cycles of a component (its cycles
+/// kRealTimeCycle): what keeps the transforms of `component.tf(kRealTimeCycle)`. They follow
+/// the life cycle of the component, so it is made active first if it is not.
+template<typename Step>
+crom::RunReport in_rt_cycles(crom::Component & component, Step && step, std::uint64_t cycles = 1)
+{
+  if (component.state() != crom::State::Active) {
+    in_cycles(component, [](crom::Cycle &) {});
+  }
+  auto schedule = crom::Schedule::every(std::chrono::milliseconds(1));
+  schedule.max_cycles(cycles).handle_signals(false);
+  return component.run_as(kRealTimeCycle, schedule, crom::Inputs(), step);
 }
 
 /// @brief The value of a parameter as a command line gives it.

@@ -25,13 +25,13 @@
 #ifndef EASYNAV_SENSORS__TYPES__PERCEPTIONS_HPP_
 #define EASYNAV_SENSORS__TYPES__PERCEPTIONS_HPP_
 
-#include <string>
+#include <cstdint>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
-#include "rclcpp/time.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
+#include "crom/crom.hpp"
 #include "easynav_common/types/NavState.hpp"
 
 namespace easynav
@@ -49,8 +49,8 @@ class PerceptionBase
 public:
   virtual ~PerceptionBase() = default;
 
-  /// \brief Timestamp of the perception (ROS time).
-  rclcpp::Time stamp;
+  /// \brief When the perception was taken: time of the domain, in nanoseconds (0: never).
+  std::int64_t stamp {0};
 
   /// \brief Coordinate frame associated with the perception.
   std::string frame_id;
@@ -118,38 +118,35 @@ class PerceptionHandler
 public:
   virtual ~PerceptionHandler() = default;
 
-  /// \brief Initializes the handler with the parent node and sensor name.
+  /// \brief Initializes the handler with the component of the sensors node and its name.
   ///
-  /// Must be called once before any other method. Stores the node and sensor name,
-  /// then delegates to \ref on_initialize for subclass-specific setup.
+  /// Must be called once before any other method. Delegates to \ref on_initialize for
+  /// subclass-specific setup.
   ///
-  /// \param parent_node Shared pointer to the lifecycle node managing this handler.
+  /// \param component The component of the sensors node. It outlives the handler.
   /// \param sensor_name Name of the sensor (used as parameter namespace prefix).
-  void initialize(
-    const std::shared_ptr<rclcpp_lifecycle::LifecycleNode> parent_node,
-    const rclcpp::CallbackGroup::SharedPtr realtime_cbg,
-    const std::string & sensor_name)
+  void initialize(crom::Component & component, const std::string & sensor_name)
   {
-    parent_node_ = parent_node;
-    realtime_cbg_ = realtime_cbg;
+    component_ = &component;
     sensor_name_ = sensor_name;
     on_initialize();
   }
 
   /// \brief Optional post-initialization hook for subclasses.
-  /// Here, the handler must reserve memory to store the perception data
-  /// and create any Subscription or similar objects to read the data.
+  /// Here, the handler must reserve memory to store the perception data and open the
+  /// input it reads the sensor from.
   virtual void on_initialize() {}
 
   /// @brief Run one real-time sensor processing cycle.
-  /// This method is called by the SensorsNode before executing its cycle_rt.
-  /// Here the handler should update the NavState with the sensor data.
-  /// If new data arrived before this call and the state is updated, it must return true.
+  /// Called by the SensorsNode in each of its real-time cycles. Here the handler reads its
+  /// input (there are no callbacks: what arrived is looked at now) and updates the NavState
+  /// with the sensor data.
   ///
-  /// @param nav_state Pointer to the NavState to store the sensor data.
-  /// @return True if new data was stored (to trigger processing).
-  virtual bool cycle_rt([[maybe_unused]] std::shared_ptr<NavState> nav_state) {return false;}
-
+  /// @param cycle The cycle it runs in.
+  /// @param nav_state The NavState to store the sensor data in.
+  virtual void cycle_rt([[maybe_unused]] crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state)
+  {
+  }
 
   /// \brief Returns the sensor name provided during \ref initialize.
   const std::string & get_sensor_name() const {return sensor_name_;}
@@ -159,17 +156,22 @@ public:
   virtual std::shared_ptr<PerceptionBase> get_perception() const {return nullptr;}
 
 protected:
-  /// \brief Returns the parent lifecycle node.
-  std::shared_ptr<rclcpp_lifecycle::LifecycleNode> get_node() const {return parent_node_.lock();}
+  /// \brief The component of the sensors node.
+  crom::Component & get_component() const {return *component_;}
 
-  /// \brief Returns the parent lifecycle node.
-  rclcpp::CallbackGroup::SharedPtr get_realtime_cbg() const {return realtime_cbg_;}
+  /// \brief Parameter "<sensor>.<name>" of the sensors node.
+  template<typename T>
+  T parameter(const std::string & name, const T & default_value)
+  {
+    return get_component().param(sensor_name_ + "." + name, default_value).get();
+  }
 
-  /// \brief Shared pointer to the parent lifecycle node.
-  std::weak_ptr<rclcpp_lifecycle::LifecycleNode> parent_node_;
+  std::string parameter(const std::string & name, const char * default_value)
+  {
+    return parameter<std::string>(name, default_value);
+  }
 
-  /// \brief Callback group for real-time operations.
-  rclcpp::CallbackGroup::SharedPtr realtime_cbg_;
+  crom::Component * component_ {nullptr};
 
   /// \brief Name of the sensor (used as YAML parameter namespace prefix).
   std::string sensor_name_;
