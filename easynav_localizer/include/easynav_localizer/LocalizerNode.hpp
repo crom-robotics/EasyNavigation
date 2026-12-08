@@ -23,7 +23,7 @@
 #include "nav_msgs/msg/odometry.hpp"
 
 #include "easynav_core/LocalizerMethodBase.hpp"
-#include "easynav_core/NodeBase.hpp"
+#include "easynav_core/Transitions.hpp"
 #include "easynav_core/PluginSwitcher.hpp"
 
 namespace easynav
@@ -37,11 +37,18 @@ namespace easynav
  * and runs its two updates, each in a stage of its own: the real-time one in the cycles "rt"
  * of the component, at "<name>.rt_freq", and the other in its main cycles, at "<name>.freq".
  */
-class LocalizerNode : public NodeBase
+class LocalizerNode : public crom::Component
 {
 public:
   explicit LocalizerNode(const NodeArguments & arguments = std::nullopt);
-  ~LocalizerNode() override;
+
+  LocalizerNode(const LocalizerNode &) = delete;
+  LocalizerNode & operator=(const LocalizerNode &) = delete;
+
+  /// @brief Its code for the transitions of EasyNav's life cycle, which it follows (the
+  /// system node leads it): CROM runs it in order, and never during a step.
+  bool on_transition(crom::Transition transition);
+  ~LocalizerNode();
 
   /// @brief How often its real-time update runs: "<localizer>.rt_freq" (Hz). Known from the
   /// parameters before the plugin is loaded: it is the rate of its real-time stage.
@@ -62,8 +69,8 @@ public:
   void give(const nav_msgs::msg::Odometry & pose, bool realtime);
 
 protected:
-  bool on_configure() override;
-  bool on_cleanup() override;
+  bool on_configure();
+  bool on_cleanup();
 
 private:
   PluginSwitcher<LocalizerMethodBase> localizer_;

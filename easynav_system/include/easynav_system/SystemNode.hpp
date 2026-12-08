@@ -28,7 +28,7 @@
 
 
 #include "easynav_controller/ControllerNode.hpp"
-#include "easynav_core/NodeBase.hpp"
+#include "easynav_core/Transitions.hpp"
 #include "easynav_core/SystemActions.hpp"
 #include "easynav_localizer/LocalizerNode.hpp"
 #include "easynav_maps_manager/MapsManagerNode.hpp"
@@ -46,9 +46,11 @@ namespace easynav
  * and the two loops that run them.
  *
  * **One life cycle.** EasyNav is configured, activated, deactivated and shut down as one:
- * the life cycle is the one of "system_node" (`crom lifecycle set /system_node ...`), and
- * the components of the other nodes follow it. This node runs the code for each transition:
- * it takes every node through it, in order, and if one of them cannot, none stays half way.
+ * every node is a CROM component, this one leads the group (`crom lifecycle set
+ * /system_node ...`) and the others follow it, each with its code for the transitions.
+ * CROM runs that code: going up this node first and then sensors, maps manager, localizer,
+ * planner, recovery and controller, all or none; going down in reverse order (the
+ * controller first, which leaves the robot stopped), once no step of EasyNav is running.
  *
  * **Two loops, with the schedule in sight.** run() builds two sequences of stages, each
  * stage a kind of cycles of one of the components, at its own rate. CROM keeps the rates
@@ -77,7 +79,7 @@ namespace easynav
  *
  * It is also what the recovery system asks things of (SystemActions).
  */
-class SystemNode : public NodeBase, public SystemActions
+class SystemNode : public crom::Component, public SystemActions
 {
 public:
   /// @brief The name of the cycles of this node that attend the goals.
@@ -100,6 +102,9 @@ public:
   explicit SystemNode(const NodeArguments & arguments = std::nullopt);
   ~SystemNode() override;
 
+  SystemNode(const SystemNode &) = delete;
+  SystemNode & operator=(const SystemNode &) = delete;
+
   /**
    * @brief Runs EasyNav: configures it, activates it and runs its two loops until it is
    * told to stop (SIGINT, SIGTERM, a shutdown of its life cycle, a request of the recovery
@@ -110,9 +115,9 @@ public:
   Result run(std::optional<std::uint64_t> max_cycles = std::nullopt);
 
   /**
-   * @brief The code of EasyNav for a transition of its life cycle: every node is taken
-   * through it, in order. Called by the life cycle of "system_node".
-   * @return Whether EasyNav made the transition; if not, it stays where it was.
+   * @brief The code of this node for a transition of EasyNav's life cycle; CROM runs the
+   * code of the other nodes after it (going up) or before it (going down).
+   * @return Whether it accepts the transition.
    */
   bool on_transition(crom::Transition transition);
 
@@ -140,16 +145,8 @@ public:
   SensorsNode & sensors_node() {return *sensors_node_;}
   RecoveryManagerNode & recovery_node() {return *recovery_node_;}
 
-protected:
-  bool on_configure() override;
-  bool on_activate() override;
-  bool on_deactivate() override;
-  bool on_cleanup() override;
-  void on_shutdown() override;
-
 private:
-  // The nodes, in the order they are taken through a transition.
-  std::vector<NodeBase *> nodes();
+  bool on_configure();
 
   // Reads "robot_geometry.*" and sets RobotGeometryRegistry.
   void configure_robot_geometry();

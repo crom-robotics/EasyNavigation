@@ -29,8 +29,8 @@ namespace easynav
 {
 
 PlannerNode::PlannerNode(const NodeArguments & arguments)
-: NodeBase("planner_node", arguments),
-  planner_(component(), "easynav_core", "easynav::PlannerMethodBase", "planner_types")
+: crom::Component(make_component("planner_node", arguments)),
+  planner_(*this, "easynav_core", "easynav::PlannerMethodBase", "planner_types")
 {
 }
 
@@ -40,13 +40,29 @@ PlannerNode::~PlannerNode()
 }
 
 bool
+PlannerNode::on_transition(crom::Transition transition)
+{
+  switch (transition) {
+    case crom::Transition::Configure:
+      return configure_or_undo([this] {return on_configure();}, [this] {on_cleanup();});
+    case crom::Transition::Activate: return true;
+    case crom::Transition::Deactivate: return true;
+    case crom::Transition::Cleanup: return on_cleanup();
+    case crom::Transition::Shutdown:
+      on_cleanup();
+      return true;
+  }
+  return false;
+}
+
+bool
 PlannerNode::on_configure()
 {
   if (!planner_.configure()) {return false;}
   diagnostics_.emplace(
-    component().connect_out<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics"));
+    connect_out<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics"));
   plan_.emplace(
-    component().connect_out<nav_msgs::msg::Path>("/plan",
+    connect_out<nav_msgs::msg::Path>("/plan",
       crom::Options::with_capacity(kPlanCapacity)));
   return true;
 }
@@ -89,7 +105,7 @@ PlannerNode::publish(const nav_msgs::msg::Path & path)
     // The previous path must not stay as if it were current: nothing to follow.
     static crom::Throttle rarely(std::chrono::seconds(1));
     if (rarely()) {
-      component().error(
+      error(
         "Path of %zu poses not published on /plan (%s): controllers stop", path.poses.size(),
           e.what());
     }
@@ -128,11 +144,11 @@ PlannerNode::check_path(nav_msgs::msg::Path & path)
   } else {
     status.level = DiagnosticStatus::ERROR;
     status.message = "The planner produced a non-finite path: discarded";
-    component().error(status.message);
+    error(status.message);
   }
   if (diagnostics_) {
     diagnostic_msgs::msg::DiagnosticArray array;
-    array.header.stamp = to_stamp(component().now_ns());
+    array.header.stamp = to_stamp(now_ns());
     array.status.push_back(status);
     diagnostics_->set(array);
   }

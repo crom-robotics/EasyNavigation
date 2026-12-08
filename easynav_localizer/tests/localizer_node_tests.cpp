@@ -30,7 +30,7 @@
 using easynav::LocalizerNode;
 using easynav::testing::in_cycles;
 using easynav::testing::Parameters;
-using State = easynav::NodeBase::State;
+using State = crom::State;
 
 class LocalizerNodeTest : public ::testing::Test
 {
@@ -48,19 +48,19 @@ protected:
 TEST_F(LocalizerNodeTest, ItIsTheComponentOfItsName)
 {
   LocalizerNode node(Parameters().arguments());
-  EXPECT_EQ(node.get_name(), "localizer_node");
-  EXPECT_EQ(node.get_state(), State::UNCONFIGURED);
+  EXPECT_EQ(node.name(), "localizer_node");
+  EXPECT_EQ(node.state(), State::Unconfigured);
 }
 
 TEST_F(LocalizerNodeTest, WithoutPluginsItConfiguresAndDoesNothing)
 {
   LocalizerNode node(Parameters().arguments());
-  EXPECT_TRUE(node.configure());
-  EXPECT_TRUE(node.activate());
+  EXPECT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  EXPECT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   crom::Component controller("controller_node", "/", Parameters().arguments());
   auto pose = controller.connect<nav_msgs::msg::Odometry>("/odometry/filtered");
   in_cycles(
-    node.component(), [&](crom::Cycle & cycle) {
+    node, [&](crom::Cycle & cycle) {
       node.cycle_rt(cycle);
       node.cycle(cycle);
     }, 3);
@@ -70,8 +70,8 @@ TEST_F(LocalizerNodeTest, WithoutPluginsItConfiguresAndDoesNothing)
 TEST_F(LocalizerNodeTest, ThePluginIsLoadedWhenItIsConfigured)
 {
   LocalizerNode node(with_plugin().arguments());
-  EXPECT_TRUE(node.configure());
-  EXPECT_EQ(node.get_state(), State::INACTIVE);
+  EXPECT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  EXPECT_EQ(node.state(), State::Inactive);
 }
 
 TEST_F(LocalizerNodeTest, MoreThanOnePluginIsRefused)
@@ -80,23 +80,23 @@ TEST_F(LocalizerNodeTest, MoreThanOnePluginIsRefused)
     Parameters().set("localizer_types", std::vector<std::string>{"p1", "p2"})
     .set("p1.plugin", "easynav_localizer/DummyLocalizer").set("p2.plugin",
     "easynav_localizer/DummyLocalizer").arguments());
-  EXPECT_FALSE(node.configure());
-  EXPECT_EQ(node.get_state(), State::UNCONFIGURED);
+  EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure));
+  EXPECT_EQ(node.state(), State::Unconfigured);
 }
 
 TEST_F(LocalizerNodeTest, APluginThatDoesNotExistRefusesTheConfiguration)
 {
   for (const char * plugin : {"easynav_localizer/NoSuchPlugin", "", "not even a class"}) {
     LocalizerNode node(with_plugin(plugin).arguments());
-    EXPECT_FALSE(node.configure()) << plugin;
-    EXPECT_EQ(node.get_state(), State::UNCONFIGURED) << plugin;
+    EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure)) << plugin;
+    EXPECT_EQ(node.state(), State::Unconfigured) << plugin;
     // Nothing is left half loaded: it does nothing, and can be tried again.
     in_cycles(
-      node.component(), [&](crom::Cycle & cycle) {
+      node, [&](crom::Cycle & cycle) {
         node.cycle_rt(cycle);
         node.cycle(cycle);
       });
-    EXPECT_FALSE(node.configure()) << plugin;
+    EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure)) << plugin;
   }
 }
 
@@ -104,7 +104,7 @@ TEST_F(LocalizerNodeTest, ARateThatIsNoneRefusesTheConfiguration)
 {
   for (const char * which : {"mine.freq", "mine.rt_freq"}) {
     LocalizerNode node(with_plugin().set(which, 0.0).arguments());
-    EXPECT_FALSE(node.configure()) << which;
+    EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure)) << which;
   }
 }
 
@@ -112,34 +112,34 @@ TEST_F(LocalizerNodeTest, EveryPathOfItsLifeCanBeRepeated)
 {
   LocalizerNode node(with_plugin().arguments());
   for (int i = 0; i < 3; ++i) {
-    ASSERT_TRUE(node.configure()) << "round " << i;
-    ASSERT_TRUE(node.activate()) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure)) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate)) << "round " << i;
     in_cycles(
-      node.component(), [&](crom::Cycle & cycle) {
+      node, [&](crom::Cycle & cycle) {
         node.cycle_rt(cycle);
         node.cycle(cycle);
       }, 2);
-    ASSERT_TRUE(node.deactivate()) << "round " << i;
-    ASSERT_TRUE(node.cleanup()) << "round " << i;
-    ASSERT_EQ(node.get_state(), State::UNCONFIGURED) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Deactivate)) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup)) << "round " << i;
+    ASSERT_EQ(node.state(), State::Unconfigured) << "round " << i;
   }
-  ASSERT_TRUE(node.configure());
-  ASSERT_TRUE(node.activate());
-  node.shutdown();
-  EXPECT_EQ(node.get_state(), State::FINALIZED);
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  easynav::make_transition(node, crom::Transition::Shutdown);
+  EXPECT_EQ(node.state(), State::Finalized);
 }
 
 TEST_F(LocalizerNodeTest, ShutdownFromAnyStateEndsIt)
 {
   for (int stage = 0; stage < 3; ++stage) {
     LocalizerNode node(with_plugin().arguments());
-    if (stage >= 1) {ASSERT_TRUE(node.configure());}
-    if (stage >= 2) {ASSERT_TRUE(node.activate());}
-    node.shutdown();
-    EXPECT_EQ(node.get_state(), State::FINALIZED) << stage;
-    EXPECT_FALSE(node.configure());
+    if (stage >= 1) {ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));}
+    if (stage >= 2) {ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));}
+    easynav::make_transition(node, crom::Transition::Shutdown);
+    EXPECT_EQ(node.state(), State::Finalized) << stage;
+    EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure));
     in_cycles(
-      node.component(), [&](crom::Cycle & cycle) {
+      node, [&](crom::Cycle & cycle) {
         node.cycle_rt(cycle);
         node.cycle(cycle);
       });
@@ -154,20 +154,20 @@ TEST_F(LocalizerNodeTest, EachOfItsUpdatesHasTheRateOfThePlugin)
   LocalizerNode node(with_plugin().set("mine.rt_freq", 50.0).set("mine.freq", 5.0).arguments());
   EXPECT_DOUBLE_EQ(node.get_rt_frequency(), 50.0);
   EXPECT_DOUBLE_EQ(node.get_frequency(), 5.0);
-  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   EXPECT_DOUBLE_EQ(node.get_rt_frequency(), 50.0);
 }
 
 TEST_F(LocalizerNodeTest, TheDummyLocalizerTellsWhereTheOdometryFrameIs)
 {
   LocalizerNode node(with_plugin().arguments());
-  ASSERT_TRUE(node.configure());
-  ASSERT_TRUE(node.activate());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   crom::Component asker("asker", "/", Parameters().arguments());
   auto tf = asker.tf();
   std::int64_t now_ns = 0;
   in_cycles(
-    node.component(), [&](crom::Cycle & cycle) {
+    node, [&](crom::Cycle & cycle) {
       now_ns = cycle.now_ns();
       node.cycle_rt(cycle);
     });
@@ -183,14 +183,14 @@ TEST_F(LocalizerNodeTest, EachUpdateTakesTheTimeItIsToldTo)
 {
   LocalizerNode node(
     with_plugin().set("mine.cycle_time_rt", 0.01).set("mine.cycle_time_nort", 0.03).arguments());
-  ASSERT_TRUE(node.configure());
-  ASSERT_TRUE(node.activate());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   auto report = in_cycles(
-    node.component(), [&](crom::Cycle & cycle) {node.cycle_rt(cycle);}, 2);
+    node, [&](crom::Cycle & cycle) {node.cycle_rt(cycle);}, 2);
   EXPECT_GE(report.max_step, std::chrono::milliseconds(10));
   EXPECT_LT(report.max_step, std::chrono::milliseconds(30));
   report = in_cycles(
-    node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
+    node, [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
   EXPECT_GE(report.max_step, std::chrono::milliseconds(30));
 }
 
@@ -273,10 +273,10 @@ TEST_F(LocalizerNodeTest, TheLastPoseOutlivesAConfigureAgain)
 {
   easynav::set_tf_info(easynav::TFInfo());
   LocalizerNode node(with_plugin().arguments());
-  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   node.give(pose_at(4.0, -1.0), true);
-  ASSERT_TRUE(node.cleanup());
-  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   // What a localizer that starts again finds, to go on from there.
   crom::Component later("later", "/", Parameters().arguments());
   auto robot_pose = later.connect<nav_msgs::msg::Odometry>("/odometry/filtered");

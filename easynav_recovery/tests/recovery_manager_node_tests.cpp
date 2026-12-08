@@ -26,7 +26,7 @@
 using easynav::RecoveryManagerNode;
 using easynav::testing::in_cycles;
 using easynav::testing::Parameters;
-using State = easynav::NodeBase::State;
+using State = crom::State;
 
 namespace
 {
@@ -60,7 +60,7 @@ protected:
 TEST_F(RecoveryManagerNodeTest, ItIsTheComponentRecoveryNode)
 {
   RecoveryManagerNode node(Parameters().arguments());
-  EXPECT_EQ(node.get_name(), "recovery_node");
+  EXPECT_EQ(node.name(), "recovery_node");
 }
 
 TEST_F(RecoveryManagerNodeTest, LoadsTheDummyRecoveryManagerUnlessConfigured)
@@ -68,11 +68,11 @@ TEST_F(RecoveryManagerNodeTest, LoadsTheDummyRecoveryManagerUnlessConfigured)
   RecoveryManagerNode node(Parameters().arguments());
   EXPECT_EQ(node.get_recovery_manager(), nullptr) << "nothing loaded before configure";
 
-  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_NE(dummy_manager(node), nullptr);
   EXPECT_EQ(node.get_recovery_manager()->get_plugin_name(), "recovery_manager");
 
-  ASSERT_TRUE(node.cleanup());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup));
   EXPECT_EQ(node.get_recovery_manager(), nullptr) << "released on cleanup";
 }
 
@@ -80,8 +80,8 @@ TEST_F(RecoveryManagerNodeTest, FailsToConfigureWithAnUnknownRecoveryManager)
 {
   for (const char * plugin : {"no_such_pkg/NoSuchRecoveryManager", "", "not a class"}) {
     RecoveryManagerNode node(Parameters().set("recovery_manager.plugin", plugin).arguments());
-    EXPECT_FALSE(node.configure()) << plugin;
-    EXPECT_EQ(node.get_state(), State::UNCONFIGURED) << plugin;
+    EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure)) << plugin;
+    EXPECT_EQ(node.state(), State::Unconfigured) << plugin;
     EXPECT_EQ(node.get_recovery_manager(), nullptr) << plugin;
   }
 }
@@ -92,20 +92,24 @@ TEST_F(RecoveryManagerNodeTest, ForwardsCyclesAndActivation)
 
   // Without a recovery system, the cycles do nothing.
   in_cycles(
-    node.component(), [&](crom::Cycle & cycle) {
+    node, [&](crom::Cycle & cycle) {
       node.cycle(cycle);
       EXPECT_FALSE(node.cycle_rt(cycle));
     });
+  // The cycles took its component to active (without its code): back where it was.
+  ASSERT_EQ(node.state(), crom::State::Active);
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Deactivate));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup));
 
-  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   auto manager = dummy_manager(node);
   ASSERT_NE(manager, nullptr);
   EXPECT_FALSE(manager->is_active());
 
-  ASSERT_TRUE(node.activate());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   EXPECT_TRUE(manager->is_active());
   in_cycles(
-    node.component(), [&](crom::Cycle & cycle) {
+    node, [&](crom::Cycle & cycle) {
       node.cycle(cycle);
       if (cycle.number() == 1) {
         EXPECT_FALSE(node.cycle_rt(cycle)) << "the dummy never commands the robot";
@@ -114,18 +118,18 @@ TEST_F(RecoveryManagerNodeTest, ForwardsCyclesAndActivation)
   EXPECT_EQ(manager->get_update_count(), 2u);
   EXPECT_EQ(manager->get_update_rt_count(), 1u);
 
-  ASSERT_TRUE(node.deactivate());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Deactivate));
   EXPECT_FALSE(manager->is_active());
 }
 
 TEST_F(RecoveryManagerNodeTest, ConfiguredAgainItIsANewInstance)
 {
   RecoveryManagerNode node(Parameters().arguments());
-  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   std::weak_ptr<easynav::RecoveryManagerBase> first = node.get_recovery_manager();
-  ASSERT_TRUE(node.cleanup());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup));
   EXPECT_TRUE(first.expired()) << "the old one is gone";
-  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_NE(dummy_manager(node), nullptr);
   EXPECT_EQ(dummy_manager(node)->get_update_count(), 0u);
 }
@@ -141,7 +145,8 @@ TEST_F(RecoveryManagerNodeTest, ItsRatesAreThoseOfTheRecoveryManager)
   EXPECT_DOUBLE_EQ(node.get_rt_frequency(), 50.0);
   EXPECT_DOUBLE_EQ(node.get_frequency(), 1.0);
   RecoveryManagerNode wrong(Parameters().set("recovery_manager.freq", -1.0).arguments());
-  EXPECT_FALSE(wrong.configure()) << "a rate that is none";
+  EXPECT_FALSE(easynav::make_transition(wrong,
+    crom::Transition::Configure)) << "a rate that is none";
 }
 
 TEST_F(RecoveryManagerNodeTest, ReleasingTheRecoveryManagerReleasesTheMissionHold)
@@ -151,16 +156,16 @@ TEST_F(RecoveryManagerNodeTest, ReleasingTheRecoveryManagerReleasesTheMissionHol
   node.set_system_actions(actions);
 
   // Nothing loaded yet: nothing to release.
-  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   EXPECT_TRUE(actions->holds.empty());
 
   // A recovery system that goes away cannot release a hold it may have left.
-  ASSERT_TRUE(node.cleanup());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup));
   EXPECT_EQ(actions->holds, std::vector<bool>({false}));
   EXPECT_TRUE(actions->aborted.empty());
   EXPECT_TRUE(actions->shutdowns.empty());
   // And so when the node is shut down with a recovery system loaded.
-  ASSERT_TRUE(node.configure());
-  node.shutdown();
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  easynav::make_transition(node, crom::Transition::Shutdown);
   EXPECT_EQ(actions->holds, std::vector<bool>({false, false}));
 }

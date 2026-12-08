@@ -24,7 +24,7 @@
 #include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "nav_msgs/msg/path.hpp"
 
-#include "easynav_core/NodeBase.hpp"
+#include "easynav_core/Transitions.hpp"
 #include "easynav_core/PlannerMethodBase.hpp"
 #include "easynav_core/PluginSwitcher.hpp"
 
@@ -40,11 +40,18 @@ namespace easynav
  * planner runs, the node checks what it left in "path": a path with values that are not
  * finite is discarded (controllers stop) and reported as "diagnostics.path".
  */
-class PlannerNode : public NodeBase
+class PlannerNode : public crom::Component
 {
 public:
   explicit PlannerNode(const NodeArguments & arguments = std::nullopt);
-  ~PlannerNode() override;
+
+  PlannerNode(const PlannerNode &) = delete;
+  PlannerNode & operator=(const PlannerNode &) = delete;
+
+  /// @brief Its code for the transitions of EasyNav's life cycle, which it follows (the
+  /// system node leads it): CROM runs it in order, and never during a step.
+  bool on_transition(crom::Transition transition);
+  ~PlannerNode();
 
   /// @brief How often it plans: the rate of its plugin, "<planner>.freq" (Hz). Known from
   /// the parameters before the plugin is loaded: it is the rate of its stage.
@@ -58,8 +65,8 @@ public:
   void give(nav_msgs::msg::Path path);
 
 protected:
-  bool on_configure() override;
-  bool on_cleanup() override;
+  bool on_configure();
+  bool on_cleanup();
 
 private:
   // Largest path "/plan" takes.

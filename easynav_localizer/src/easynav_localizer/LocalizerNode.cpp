@@ -26,16 +26,32 @@
 namespace easynav
 {
 LocalizerNode::LocalizerNode(const NodeArguments & arguments)
-: NodeBase("localizer_node", arguments),
-  localizer_(component(), "easynav_core", "easynav::LocalizerMethodBase", "localizer_types"),
-  pose_rt_out_(component().connect_out<nav_msgs::msg::Odometry>("/odometry/filtered")),
-  pose_out_(component().connect_out<nav_msgs::msg::Odometry>("/odometry/filtered"))
+: crom::Component(make_component("localizer_node", arguments)),
+  localizer_(*this, "easynav_core", "easynav::LocalizerMethodBase", "localizer_types"),
+  pose_rt_out_(connect_out<nav_msgs::msg::Odometry>("/odometry/filtered")),
+  pose_out_(connect_out<nav_msgs::msg::Odometry>("/odometry/filtered"))
 {
 }
 
 LocalizerNode::~LocalizerNode()
 {
   localizer_.release();
+}
+
+bool
+LocalizerNode::on_transition(crom::Transition transition)
+{
+  switch (transition) {
+    case crom::Transition::Configure:
+      return configure_or_undo([this] {return on_configure();}, [this] {on_cleanup();});
+    case crom::Transition::Activate: return true;
+    case crom::Transition::Deactivate: return true;
+    case crom::Transition::Cleanup: return on_cleanup();
+    case crom::Transition::Shutdown:
+      on_cleanup();
+      return true;
+  }
+  return false;
 }
 
 bool
@@ -84,7 +100,7 @@ LocalizerNode::give(const nav_msgs::msg::Odometry & pose, bool realtime)
     // a fresh one knows.
     static crom::Throttle rarely(std::chrono::seconds(1));
     if (rarely()) {
-      component().error(
+      error(
         "The localizer gave a pose that is not valid (frame '%s'): not published",
         pose.header.frame_id.c_str());
     }
@@ -94,7 +110,7 @@ LocalizerNode::give(const nav_msgs::msg::Odometry & pose, bool realtime)
     out.set(pose);
   } catch (const crom::Error & e) {
     static crom::Throttle rarely(std::chrono::seconds(1));
-    if (rarely()) {component().error("Pose not published on /odometry/filtered: %s", e.what());}
+    if (rarely()) {error("Pose not published on /odometry/filtered: %s", e.what());}
   }
 }
 }  // namespace easynav

@@ -27,7 +27,7 @@
 using easynav::MapsManagerNode;
 using easynav::testing::in_cycles;
 using easynav::testing::Parameters;
-using State = easynav::NodeBase::State;
+using State = crom::State;
 
 class MapsManagerNodeTest : public ::testing::Test
 {
@@ -46,19 +46,19 @@ protected:
 TEST_F(MapsManagerNodeTest, ItIsTheComponentOfItsName)
 {
   MapsManagerNode node(Parameters().arguments());
-  EXPECT_EQ(node.get_name(), "maps_manager_node");
-  EXPECT_EQ(node.get_state(), State::UNCONFIGURED);
+  EXPECT_EQ(node.name(), "maps_manager_node");
+  EXPECT_EQ(node.state(), State::Unconfigured);
 }
 
 TEST_F(MapsManagerNodeTest, WithoutPluginsItConfiguresAndDoesNothing)
 {
   MapsManagerNode node(Parameters().arguments());
-  EXPECT_TRUE(node.configure());
-  EXPECT_TRUE(node.activate());
+  EXPECT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  EXPECT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   crom::Component localizer("localizer_node", "/", Parameters().arguments());
   auto map = localizer.connect<nav_msgs::msg::OccupancyGrid>("/map");
   in_cycles(
-    node.component(), [&](crom::Cycle & cycle) {
+    node, [&](crom::Cycle & cycle) {
       node.cycle(cycle);
     }, 3);
   EXPECT_EQ(map.get(), nullptr) << "no map";
@@ -67,8 +67,8 @@ TEST_F(MapsManagerNodeTest, WithoutPluginsItConfiguresAndDoesNothing)
 TEST_F(MapsManagerNodeTest, ThePluginIsLoadedWhenItIsConfigured)
 {
   MapsManagerNode node(with_plugin().arguments());
-  EXPECT_TRUE(node.configure());
-  EXPECT_EQ(node.get_state(), State::INACTIVE);
+  EXPECT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  EXPECT_EQ(node.state(), State::Inactive);
 }
 
 TEST_F(MapsManagerNodeTest, SeveralPluginsRunInEveryCycleEachForItsTime)
@@ -79,10 +79,10 @@ TEST_F(MapsManagerNodeTest, SeveralPluginsRunInEveryCycleEachForItsTime)
     .set("p1.plugin", "easynav_maps_manager/DummyMapsManager").set("p1.cycle_time_nort", 0.01)
     .set("p2.plugin", "easynav_maps_manager/DummyMapsManager").set("p2.cycle_time_nort",
     0.02).arguments());
-  ASSERT_TRUE(node.configure());
-  ASSERT_TRUE(node.activate());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   const auto report = in_cycles(
-    node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
+    node, [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
   EXPECT_EQ(report.steps, 2u);
   EXPECT_GE(report.max_step, std::chrono::milliseconds(30));
   EXPECT_LT(report.max_step, std::chrono::milliseconds(300));
@@ -94,22 +94,22 @@ TEST_F(MapsManagerNodeTest, OnePluginThatCannotBeLoadedRefusesAllOfThem)
     Parameters().set("map_types", std::vector<std::string>{"good", "bad"})
     .set("good.plugin", "easynav_maps_manager/DummyMapsManager").set("bad.plugin",
     "easynav_maps_manager/NoSuchPlugin").arguments());
-  EXPECT_FALSE(node.configure());
-  EXPECT_EQ(node.get_state(), State::UNCONFIGURED);
+  EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure));
+  EXPECT_EQ(node.state(), State::Unconfigured);
 }
 
 TEST_F(MapsManagerNodeTest, APluginThatDoesNotExistRefusesTheConfiguration)
 {
   for (const char * plugin : {"easynav_maps_manager/NoSuchPlugin", "", "not even a class"}) {
     MapsManagerNode node(with_plugin(plugin).arguments());
-    EXPECT_FALSE(node.configure()) << plugin;
-    EXPECT_EQ(node.get_state(), State::UNCONFIGURED) << plugin;
+    EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure)) << plugin;
+    EXPECT_EQ(node.state(), State::Unconfigured) << plugin;
     // Nothing is left half loaded: it does nothing, and can be tried again.
     in_cycles(
-      node.component(), [&](crom::Cycle & cycle) {
+      node, [&](crom::Cycle & cycle) {
         node.cycle(cycle);
       });
-    EXPECT_FALSE(node.configure()) << plugin;
+    EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure)) << plugin;
   }
 }
 
@@ -117,7 +117,7 @@ TEST_F(MapsManagerNodeTest, ARateThatIsNoneRefusesTheConfiguration)
 {
   for (const char * which : {"mine.freq", "mine.rt_freq"}) {
     MapsManagerNode node(with_plugin().set(which, 0.0).arguments());
-    EXPECT_FALSE(node.configure()) << which;
+    EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure)) << which;
   }
 }
 
@@ -125,33 +125,33 @@ TEST_F(MapsManagerNodeTest, EveryPathOfItsLifeCanBeRepeated)
 {
   MapsManagerNode node(with_plugin().arguments());
   for (int i = 0; i < 3; ++i) {
-    ASSERT_TRUE(node.configure()) << "round " << i;
-    ASSERT_TRUE(node.activate()) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure)) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate)) << "round " << i;
     in_cycles(
-      node.component(), [&](crom::Cycle & cycle) {
+      node, [&](crom::Cycle & cycle) {
         node.cycle(cycle);
       }, 2);
-    ASSERT_TRUE(node.deactivate()) << "round " << i;
-    ASSERT_TRUE(node.cleanup()) << "round " << i;
-    ASSERT_EQ(node.get_state(), State::UNCONFIGURED) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Deactivate)) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup)) << "round " << i;
+    ASSERT_EQ(node.state(), State::Unconfigured) << "round " << i;
   }
-  ASSERT_TRUE(node.configure());
-  ASSERT_TRUE(node.activate());
-  node.shutdown();
-  EXPECT_EQ(node.get_state(), State::FINALIZED);
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  easynav::make_transition(node, crom::Transition::Shutdown);
+  EXPECT_EQ(node.state(), State::Finalized);
 }
 
 TEST_F(MapsManagerNodeTest, ShutdownFromAnyStateEndsIt)
 {
   for (int stage = 0; stage < 3; ++stage) {
     MapsManagerNode node(with_plugin().arguments());
-    if (stage >= 1) {ASSERT_TRUE(node.configure());}
-    if (stage >= 2) {ASSERT_TRUE(node.activate());}
-    node.shutdown();
-    EXPECT_EQ(node.get_state(), State::FINALIZED) << stage;
-    EXPECT_FALSE(node.configure());
+    if (stage >= 1) {ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));}
+    if (stage >= 2) {ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));}
+    easynav::make_transition(node, crom::Transition::Shutdown);
+    EXPECT_EQ(node.state(), State::Finalized) << stage;
+    EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure));
     in_cycles(
-      node.component(), [&](crom::Cycle & cycle) {
+      node, [&](crom::Cycle & cycle) {
         node.cycle(cycle);
       });
   }
@@ -167,6 +167,6 @@ TEST_F(MapsManagerNodeTest, ItsRateIsTheHighestOfItsPlugins)
     .set("fast.plugin", "easynav_maps_manager/DummyMapsManager").set("fast.freq",
     20.0).arguments());
   EXPECT_DOUBLE_EQ(node.get_frequency(), 20.0);
-  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   EXPECT_DOUBLE_EQ(node.get_frequency(), 20.0);
 }

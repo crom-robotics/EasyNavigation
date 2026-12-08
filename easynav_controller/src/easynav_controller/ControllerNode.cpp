@@ -79,9 +79,9 @@ bool is_finite(const geometry_msgs::msg::Twist & t)
 }  // namespace
 
 ControllerNode::ControllerNode(const NodeArguments & arguments)
-: NodeBase("controller_node", arguments),
-  pose_contract_(component().connect<nav_msgs::msg::Odometry>("/odometry/filtered")),
-  controller_(component(), "easynav_core", "easynav::ControllerMethodBase", "controller_types")
+: crom::Component(make_component("controller_node", arguments)),
+  pose_contract_(connect<nav_msgs::msg::Odometry>("/odometry/filtered")),
+  controller_(*this, "easynav_core", "easynav::ControllerMethodBase", "controller_types")
 {
   read_parameters();
 }
@@ -92,17 +92,33 @@ ControllerNode::~ControllerNode()
 }
 
 bool
+ControllerNode::on_transition(crom::Transition transition)
+{
+  switch (transition) {
+    case crom::Transition::Configure:
+      return configure_or_undo([this] {return on_configure();}, [this] {on_cleanup();});
+    case crom::Transition::Activate: return true;
+    case crom::Transition::Deactivate: return on_deactivate();
+    case crom::Transition::Cleanup: return on_cleanup();
+    case crom::Transition::Shutdown:
+      on_shutdown();
+      return true;
+  }
+  return false;
+}
+
+bool
 ControllerNode::on_configure()
 {
   // Limits first: plugins query them while initializing.
   read_parameters();
 
   if (!std::isfinite(cmd_timeout_) || cmd_timeout_ <= 0.0) {
-    component().error("Invalid parameter: cmd_timeout = %f (> 0)", cmd_timeout_);
+    error("Invalid parameter: cmd_timeout = %f (> 0)", cmd_timeout_);
     return false;
   }
   if (!std::isfinite(pose_max_age_) || pose_max_age_ <= 0.0) {
-    component().error("Invalid parameter: pose_max_age = %f (> 0)", pose_max_age_);
+    error("Invalid parameter: pose_max_age = %f (> 0)", pose_max_age_);
     return false;
   }
   pose_contract_.set_max_age(std::chrono::nanoseconds(from_seconds(pose_max_age_)));
@@ -113,17 +129,17 @@ ControllerNode::on_configure()
     vel_pub_stamped_.reset();
     if (use_cmd_vel_stamped_) {
       vel_pub_stamped_.emplace(
-        component().connect_out<geometry_msgs::msg::TwistStamped>("cmd_vel_stamped"));
+        connect_out<geometry_msgs::msg::TwistStamped>("cmd_vel_stamped"));
     } else {
-      vel_pub_.emplace(component().connect_out<geometry_msgs::msg::Twist>("cmd_vel"));
+      vel_pub_.emplace(connect_out<geometry_msgs::msg::Twist>("cmd_vel"));
     }
   }
   takeover_in_.emplace(
-    component().connect<geometry_msgs::msg::TwistStamped>(kTakeoverVelocityTopic));
+    connect<geometry_msgs::msg::TwistStamped>(kTakeoverVelocityTopic));
   override_in_.emplace(
-    component().connect<geometry_msgs::msg::TwistStamped>(kOverrideVelocityTopic));
+    connect<geometry_msgs::msg::TwistStamped>(kOverrideVelocityTopic));
   navigation_in_.emplace(
-    component().connect<easynav_interfaces::msg::NavigationState>("/navigation_state"));
+    connect<easynav_interfaces::msg::NavigationState>("/navigation_state"));
 
   // The robot was left stopped (see stop_robot()).
   smoother_.reset();
@@ -142,7 +158,7 @@ ControllerNode::on_configure()
   // After the plugin: it may apply deprecated limits of its own.
   const auto invalid = invalid_robot_limits(get_robot_limits());
   if (!invalid.empty()) {
-    component().error("Invalid robot limits: %s", invalid.c_str());
+    error("Invalid robot limits: %s", invalid.c_str());
     controller_.release();
     return false;
   }
@@ -223,7 +239,7 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
     paused = navigation != nullptr && navigation->paused;
   } catch (const crom::Error & e) {
     static crom::Throttle rarely(1s);
-    if (rarely()) {component().error("A velocity proposal could not be read: %s", e.what());}
+    if (rarely()) {error("A velocity proposal could not be read: %s", e.what());}
   }
   auto selection = mux_.select(paused);
 
@@ -231,7 +247,7 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
   if (!is_finite(selection.cmd.twist)) {
     static crom::Throttle rarely(1s);
     if (rarely()) {
-      component().error("A velocity command that is not finite was discarded: stopping");
+      error("A velocity command that is not finite was discarded: stopping");
     }
     selection.cmd.twist = geometry_msgs::msg::Twist();
     selection.smooth = true;
@@ -248,7 +264,7 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
   if (expired) {
     static crom::Throttle rarely(1s);
     if (rarely()) {
-      component().warn(
+      warn(
         "No velocity command for more than %.2f s: stopping the robot", cmd_timeout_);
     }
     selection.cmd.twist = geometry_msgs::msg::Twist();
@@ -314,18 +330,18 @@ ControllerNode::read_parameters()
   std::set<std::string> configured;
   for (const auto & [field, member] : limit_fields()) {
     const auto name = "robot_limits." + field;
-    limits.*member = component().param(name, defaults.*member).get();
+    limits.*member = param(name, defaults.*member).get();
     // Explicitly configured: in the parameters, or changed while running.
-    if (component().param_given(name) || limits.*member != defaults.*member) {
+    if (param_given(name) || limits.*member != defaults.*member) {
       configured.insert(field);
     }
   }
   default_lateral_limits(
     limits, [&configured](const std::string & field) {return configured.count(field) > 0;});
 
-  use_cmd_vel_stamped_ = component().param("use_cmd_vel_stamped", false).get();
-  cmd_timeout_ = component().param("cmd_timeout", 0.5).get();
-  pose_max_age_ = component().param("pose_max_age", 0.5).get();
+  use_cmd_vel_stamped_ = param("use_cmd_vel_stamped", false).get();
+  cmd_timeout_ = param("cmd_timeout", 0.5).get();
+  pose_max_age_ = param("pose_max_age", 0.5).get();
 
   {
     std::lock_guard<std::mutex> lock(robot_limits_mutex_);
@@ -368,7 +384,7 @@ ControllerNode::stop_robot()
     while (!smoother_.reached(geometry_msgs::msg::Twist()) &&
       std::chrono::steady_clock::now() < deadline)
     {
-      cmd.header.stamp = to_stamp(component().now_ns());
+      cmd.header.stamp = to_stamp(now_ns());
       cmd.twist = smoother_.step(geometry_msgs::msg::Twist(), kStopPeriod);
       publish(cmd);
       std::this_thread::sleep_for(std::chrono::duration<double>(kStopPeriod));
@@ -376,7 +392,7 @@ ControllerNode::stop_robot()
   }
 
   // ...and whatever happened, the last command sent is an exact zero.
-  cmd.header.stamp = to_stamp(component().now_ns());
+  cmd.header.stamp = to_stamp(now_ns());
   cmd.twist = geometry_msgs::msg::Twist();
   publish(cmd);
 

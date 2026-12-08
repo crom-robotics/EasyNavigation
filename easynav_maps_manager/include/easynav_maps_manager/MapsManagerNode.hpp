@@ -21,7 +21,7 @@
 #include <optional>
 
 #include "easynav_core/MapsManagerBase.hpp"
-#include "easynav_core/NodeBase.hpp"
+#include "easynav_core/Transitions.hpp"
 #include "easynav_core/PluginSwitcher.hpp"
 
 namespace easynav
@@ -35,11 +35,18 @@ namespace easynav
  * and runs every one of them, in that order, in each cycle of its stage. The rate of the
  * stage is the highest "<name>.freq" of them.
  */
-class MapsManagerNode : public NodeBase
+class MapsManagerNode : public crom::Component
 {
 public:
   explicit MapsManagerNode(const NodeArguments & arguments = std::nullopt);
-  ~MapsManagerNode() override;
+
+  MapsManagerNode(const MapsManagerNode &) = delete;
+  MapsManagerNode & operator=(const MapsManagerNode &) = delete;
+
+  /// @brief Its code for the transitions of EasyNav's life cycle, which it follows (the
+  /// system node leads it): CROM runs it in order, and never during a step.
+  bool on_transition(crom::Transition transition);
+  ~MapsManagerNode();
 
   /// @brief How often the maps are updated: the highest rate of its plugins, "<name>.freq"
   /// (Hz). Known from the parameters before the plugins are loaded: the rate of its stage.
@@ -49,8 +56,8 @@ public:
   void cycle(crom::Cycle & cycle);
 
 protected:
-  bool on_configure() override;
-  bool on_cleanup() override;
+  bool on_configure();
+  bool on_cleanup();
 
 private:
   PluginSwitcher<MapsManagerBase> maps_managers_;

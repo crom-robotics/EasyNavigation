@@ -50,10 +50,10 @@ crom::Options perceptions_options()
 }  // namespace
 
 SensorsNode::SensorsNode(const NodeArguments & arguments)
-: NodeBase("sensors_node", arguments),
-  percept_pub_(component().connect_out<sensor_msgs::msg::PointCloud2>(
+: crom::Component(make_component("sensors_node", arguments)),
+  percept_pub_(connect_out<sensor_msgs::msg::PointCloud2>(
       "sensors_node/perceptions", perceptions_options())),
-  tf_(component().tf())
+  tf_(tf())
 {
   handler_loader_ = std::make_unique<pluginlib::ClassLoader<PerceptionHandler>>(
     "easynav_sensors", "easynav::PerceptionHandler");
@@ -80,22 +80,38 @@ SensorsNode::release_handlers()
 }
 
 bool
+SensorsNode::on_transition(crom::Transition transition)
+{
+  switch (transition) {
+    case crom::Transition::Configure:
+      return configure_or_undo([this] {return on_configure();}, [this] {on_cleanup();});
+    case crom::Transition::Activate: return true;
+    case crom::Transition::Deactivate: return true;
+    case crom::Transition::Cleanup: return on_cleanup();
+    case crom::Transition::Shutdown:
+      on_cleanup();
+      return true;
+  }
+  return false;
+}
+
+bool
 SensorsNode::on_configure()
 {
   const std::vector<std::string> sensors =
-    component().param("sensors", std::vector<std::string>{}).get();
-  forget_time_ = component().param("forget_time", 1.0).get();
+    param("sensors", std::vector<std::string>{}).get();
+  forget_time_ = param("forget_time", 1.0).get();
 
   if (!std::isfinite(forget_time_) || forget_time_ <= 0.0) {
-    component().error("Invalid parameter: forget_time = %f (> 0)", forget_time_);
+    error("Invalid parameter: forget_time = %f (> 0)", forget_time_);
     return false;
   }
 
   std::vector<std::shared_ptr<PerceptionHandler>> handlers;
   for (const auto & sensor_id : sensors) {
-    const std::string topic = component().param(sensor_id + ".topic", std::string()).get();
-    const std::string msg_type = component().param(sensor_id + ".type", std::string()).get();
-    std::string plugin = component().param(sensor_id + ".plugin", std::string()).get();
+    const std::string topic = param(sensor_id + ".topic", std::string()).get();
+    const std::string msg_type = param(sensor_id + ".type", std::string()).get();
+    std::string plugin = param(sensor_id + ".plugin", std::string()).get();
 
     // Auto-detect plugin from the built-in type→plugin table when not explicitly given.
     // An explicit 'plugin:' on one sensor never changes the default for other sensors.
@@ -103,14 +119,14 @@ SensorsNode::on_configure()
       auto it = type_to_plugin_.find(msg_type);
       if (it != type_to_plugin_.end()) {
         plugin = it->second;
-        component().info(
+        info(
           "Auto-detected plugin [%s] for sensor [%s] from type [%s]", plugin.c_str(),
           sensor_id.c_str(), msg_type.c_str());
       }
     }
 
     if (plugin.empty()) {
-      component().error(
+      error(
         "Cannot configure sensor [%s]: no 'plugin' parameter and type [%s] is not recognized. "
         "Add 'plugin: <plugin_name>' to the sensor parameters.", sensor_id.c_str(),
         msg_type.c_str());
@@ -121,18 +137,18 @@ SensorsNode::on_configure()
     std::shared_ptr<PerceptionHandler> handler;
     try {
       handler = handler_loader_->createSharedInstance(plugin);
-      handler->initialize(component(), sensor_id);
+      handler->initialize(*this, sensor_id);
     } catch (const std::exception & ex) {
-      component().error(
+      error(
         "Failed to load perception handler plugin [%s] for sensor [%s]: %s", plugin.c_str(),
         sensor_id.c_str(), ex.what());
       return false;
     }
 
-    const std::string group = component().param(sensor_id + ".group", std::string()).get();
+    const std::string group = param(sensor_id + ".group", std::string()).get();
     handlers.push_back(handler);
 
-    component().info(
+    info(
       "Configured sensor [%s] with plugin [%s] on topic [%s] in group [%s]", sensor_id.c_str(),
       plugin.c_str(), topic.c_str(), group.c_str());
   }
@@ -145,7 +161,7 @@ SensorsNode::on_configure()
     data_states_.assign(handler_list_.size(), DataState::NO_DATA);
     data_age_reported_ = false;
     diagnostics_.emplace(
-      component().connect_out<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics"));
+      connect_out<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics"));
     // A writer of its own for each sensor of points, on the topic of its group.
     perception_outs_.clear();
     perception_outs_.resize(handler_list_.size());
@@ -156,9 +172,9 @@ SensorsNode::on_configure()
         continue;
       }
       const std::string group =
-        component().param(handler_list_[i]->get_sensor_name() + ".group", std::string()).get();
+        param(handler_list_[i]->get_sensor_name() + ".group", std::string()).get();
       perception_outs_[i].emplace(
-        component().connect_out<sensor_msgs::msg::PointCloud2>(
+        connect_out<sensor_msgs::msg::PointCloud2>(
           group.empty() ? std::string(kPointPerceptionsTopic) : "/perceptions/" + group,
           crom::Options::with_capacity(PointPerceptionHandler::kCloudCapacity)));
     }
@@ -172,7 +188,7 @@ SensorsNode::on_configure()
     std::lock_guard<std::mutex> lock(fused_readers_mutex_);
     fused_readers_.clear();
     for (const auto & topic : topics) {
-      fused_readers_.emplace_back(component(), topic);
+      fused_readers_.emplace_back(*this, topic);
     }
   }
 
@@ -245,7 +261,7 @@ SensorsNode::publish_perceptions(const std::vector<std::shared_ptr<PerceptionHan
       // More points than reserved: the consumers keep the last ones until the next fits.
       static crom::Throttle rarely(std::chrono::seconds(5));
       if (rarely()) {
-        component().error(
+        error(
           "The perception of [%s] could not be published: %s",
           handlers[i]->get_sensor_name().c_str(), e.what());
       }
@@ -307,7 +323,7 @@ SensorsNode::report_data_age(
 
   DiagnosticStatus status;
   status.name = "sensors";
-  status.hardware_id = get_name();
+  status.hardware_id = name();
   if (no_data.empty() && stale.empty()) {
     status.level = DiagnosticStatus::OK;
     status.message = "Sensor data up to date";
@@ -321,7 +337,7 @@ SensorsNode::report_data_age(
       status.message += (status.message.empty() ? "" : "; ") + std::string("No data yet from: ") +
         no_data;
     }
-    component().warn(status.message);
+    warn(status.message);
   }
   diagnostic_msgs::msg::KeyValue stale_kv;
   stale_kv.key = "stale";
@@ -334,7 +350,7 @@ SensorsNode::report_data_age(
 
   if (diagnostics_) {
     diagnostic_msgs::msg::DiagnosticArray array;
-    array.header.stamp = to_stamp(component().now_ns());
+    array.header.stamp = to_stamp(now_ns());
     array.status.push_back(status);
     diagnostics_->set(array);
   }
@@ -382,7 +398,7 @@ SensorsNode::cycle(crom::Cycle & cycle)
     // Too many points for what was reserved: said, and the sensors go on.
     static crom::Throttle rarely(5s);
     if (rarely()) {
-      component().warn("The perceptions could not be published: %s", e.what());
+      warn("The perceptions could not be published: %s", e.what());
     }
   }
 }

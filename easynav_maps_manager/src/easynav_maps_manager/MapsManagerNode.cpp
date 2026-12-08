@@ -18,14 +18,30 @@ namespace easynav
 {
 
 MapsManagerNode::MapsManagerNode(const NodeArguments & arguments)
-: NodeBase("maps_manager_node", arguments),
-  maps_managers_(component(), "easynav_core", "easynav::MapsManagerBase", "map_types", 0)
+: crom::Component(make_component("maps_manager_node", arguments)),
+  maps_managers_(*this, "easynav_core", "easynav::MapsManagerBase", "map_types", 0)
 {
 }
 
 MapsManagerNode::~MapsManagerNode()
 {
   maps_managers_.release();
+}
+
+bool
+MapsManagerNode::on_transition(crom::Transition transition)
+{
+  switch (transition) {
+    case crom::Transition::Configure:
+      return configure_or_undo([this] {return on_configure();}, [this] {on_cleanup();});
+    case crom::Transition::Activate: return true;
+    case crom::Transition::Deactivate: return true;
+    case crom::Transition::Cleanup: return on_cleanup();
+    case crom::Transition::Shutdown:
+      on_cleanup();
+      return true;
+  }
+  return false;
 }
 
 bool

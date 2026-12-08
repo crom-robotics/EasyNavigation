@@ -37,7 +37,7 @@ namespace easynav
 using namespace std::chrono_literals;
 
 SystemNode::SystemNode(const NodeArguments & arguments)
-: NodeBase("system_node", arguments)
+: crom::Component(make_component("system_node", arguments))
 {
   controller_node_ = std::make_unique<ControllerNode>(arguments);
   localizer_node_ = std::make_unique<LocalizerNode>(arguments);
@@ -46,10 +46,17 @@ SystemNode::SystemNode(const NodeArguments & arguments)
   sensors_node_ = std::make_unique<SensorsNode>(arguments);
   recovery_node_ = std::make_unique<RecoveryManagerNode>(arguments);
 
-  // EasyNav has one life cycle: this node's. The others follow it.
-  for (auto * node : nodes()) {
-    node->component().follow(component());
-  }
+  // EasyNav has one life cycle: this node's, which the others follow with their code for
+  // it. Going up in this order, going down in reverse: the controller stops the robot first.
+  const auto follow = [this](auto & node) {
+      node.follow(*this, [&node](crom::Transition t) {return node.on_transition(t);});
+    };
+  follow(*sensors_node_);
+  follow(*maps_manager_node_);
+  follow(*localizer_node_);
+  follow(*planner_node_);
+  follow(*recovery_node_);
+  follow(*controller_node_);
 
   // What the recovery system may ask of EasyNav is asked of this node, while it lives.
   actions_ = std::shared_ptr<SystemActions>(this, [](SystemActions *) {});
@@ -59,29 +66,25 @@ SystemNode::SystemNode(const NodeArguments & arguments)
 SystemNode::~SystemNode()
 {
   actions_.reset();
-  shutdown();
-}
-
-std::vector<NodeBase *>
-SystemNode::nodes()
-{
-  return {controller_node_.get(), localizer_node_.get(), maps_manager_node_.get(),
-    planner_node_.get(), recovery_node_.get(), sensors_node_.get()};
+  // The whole group, while its nodes still exist: the controller leaves the robot stopped.
+  try {
+    if (state() != crom::State::Finalized) {
+      make_transition(*this, crom::Transition::Shutdown);
+    }
+  } catch (const std::exception & e) {
+    error("EasyNav could not be shut down: %s", e.what());
+  } catch (...) {
+  }
 }
 
 bool
 SystemNode::on_transition(crom::Transition transition)
 {
-  switch (transition) {
-    case crom::Transition::Configure: return configure();
-    case crom::Transition::Activate: return activate();
-    case crom::Transition::Deactivate: return deactivate();
-    case crom::Transition::Cleanup: return cleanup();
-    case crom::Transition::Shutdown:
-      shutdown();
-      return true;
+  if (transition == crom::Transition::Configure) {
+    return configure_or_undo([this] {return on_configure();}, [] {});
   }
-  return false;
+  // The other nodes do their part; the goal manager is kept (see on_configure()).
+  return true;
 }
 
 bool
@@ -92,101 +95,32 @@ SystemNode::on_configure()
   }
 
   TFInfo tf_info;
-  tf_info.tf_prefix = component().param("tf_prefix", tf_info.tf_prefix).get();
-  tf_info.robot_frame = component().param("robot_frame", tf_info.robot_frame).get();
+  tf_info.tf_prefix = param("tf_prefix", tf_info.tf_prefix).get();
+  tf_info.robot_frame = param("robot_frame", tf_info.robot_frame).get();
   tf_info.robot_footprint_frame =
-    component().param("robot_footprint_frame", tf_info.robot_footprint_frame).get();
-  tf_info.odom_frame = component().param("odom_frame", tf_info.odom_frame).get();
-  tf_info.map_frame = component().param("map_frame", tf_info.map_frame).get();
-  tf_info.world_frame = component().param("world_frame", tf_info.world_frame).get();
+    param("robot_footprint_frame", tf_info.robot_footprint_frame).get();
+  tf_info.odom_frame = param("odom_frame", tf_info.odom_frame).get();
+  tf_info.map_frame = param("map_frame", tf_info.map_frame).get();
+  tf_info.world_frame = param("world_frame", tf_info.world_frame).get();
   set_tf_info(tf_info);
   tf_info = get_tf_info();
 
-  component().info(
+  info(
     "EasyNav configured with TFInfo: prefix='%s', map='%s', odom='%s', robot='%s', "
     "footprint='%s', world='%s'", tf_info.tf_prefix.c_str(), tf_info.map_frame.c_str(),
     tf_info.odom_frame.c_str(), tf_info.robot_frame.c_str(),
     tf_info.robot_footprint_frame.c_str(), tf_info.world_frame.c_str());
 
+  // Before the other nodes: their code for configure reads it.
   configure_robot_geometry();
-
-  // All of them, or none: one that cannot be configured leaves nobody half way.
-  std::vector<NodeBase *> configured;
-  for (auto * node : nodes()) {
-    component().info("Configuring [%s]", node->get_name().c_str());
-    if (!node->configure()) {
-      component().error("Unable to configure [%s]", node->get_name().c_str());
-      for (auto * done : configured) {
-        done->cleanup();
-      }
-      return false;
-    }
-    configured.push_back(node);
-  }
 
   // Kept across cleanup and configure: a reconfiguration does not lose the mission.
   if (!goal_manager_) {
-    goal_manager_ = std::make_unique<GoalManager>(component());
+    goal_manager_ = std::make_unique<GoalManager>(*this);
   } else {
     goal_manager_->read_parameters();
   }
   return true;
-}
-
-bool
-SystemNode::on_activate()
-{
-  std::vector<NodeBase *> activated;
-  for (auto * node : nodes()) {
-    component().info("Activating [%s]", node->get_name().c_str());
-    if (!node->activate()) {
-      component().error("Unable to activate [%s]", node->get_name().c_str());
-      for (auto * done : activated) {
-        done->deactivate();
-      }
-      return false;
-    }
-    activated.push_back(node);
-  }
-  return true;
-}
-
-bool
-SystemNode::on_deactivate()
-{
-  bool all = true;
-  for (auto * node : nodes()) {
-    component().info("Deactivating [%s]", node->get_name().c_str());
-    if (!node->deactivate()) {
-      component().error("Unable to deactivate [%s]", node->get_name().c_str());
-      all = false;
-    }
-  }
-  return all;
-}
-
-bool
-SystemNode::on_cleanup()
-{
-  bool all = true;
-  for (auto * node : nodes()) {
-    component().info("Cleaning up [%s]", node->get_name().c_str());
-    if (!node->cleanup()) {
-      component().error("Unable to clean up [%s]", node->get_name().c_str());
-      all = false;
-    }
-  }
-  // goal_manager_ is kept (see on_configure()).
-  return all;
-}
-
-void
-SystemNode::on_shutdown()
-{
-  // The controller first: it leaves the robot stopped.
-  for (auto * node : nodes()) {
-    node->shutdown();
-  }
 }
 
 void
@@ -201,15 +135,15 @@ SystemNode::configure_robot_geometry()
       {"height", &RobotGeometry::height}})
   {
     const auto name = "robot_geometry." + field;
-    geometry.*member = component().param(name, defaults.*member).get();
+    geometry.*member = param(name, defaults.*member).get();
     // Explicitly configured: in the parameters, or changed while running.
-    if (component().param_given(name) || geometry.*member != defaults.*member) {
+    if (param_given(name) || geometry.*member != defaults.*member) {
       configured.insert(field);
     }
   }
 
   const std::vector<double> footprint =
-    component().param("robot_geometry.footprint", std::vector<double>{}).get();
+    param("robot_geometry.footprint", std::vector<double>{}).get();
   for (size_t i = 0; i + 1 < footprint.size(); i += 2) {
     geometry.footprint.push_back({footprint[i], footprint[i + 1]});
   }
@@ -227,7 +161,7 @@ SystemNode::configure_robot_geometry()
   }
 
   RobotGeometryRegistry::getInstance()->set_geometry(geometry, configured);
-  component().info(
+  info(
     "Robot geometry: radius=%.3f, inscribed_radius=%.3f, height=%.3f, %s", geometry.radius,
     geometry.inscribed_radius, geometry.height,
     geometry.footprint.empty() ? "round" :
@@ -245,22 +179,22 @@ SystemNode::check_system_parameters()
       }
     };
 
-  rt_freq_ = component().param("rt_freq", 200.0).get();
-  freq_ = component().param("freq", 200.0).get();
+  rt_freq_ = param("rt_freq", 200.0).get();
+  freq_ = param("freq", 200.0).get();
   check("rt_freq", rt_freq_, rt_freq_ > 0.0, "> 0");
   check("freq", freq_, freq_ > 0.0, "> 0");
 
   const RobotGeometry defaults;
-  const double radius = component().param("robot_geometry.radius", defaults.radius).get();
+  const double radius = param("robot_geometry.radius", defaults.radius).get();
   const double inscribed =
-    component().param("robot_geometry.inscribed_radius", defaults.inscribed_radius).get();
-  const double height = component().param("robot_geometry.height", defaults.height).get();
+    param("robot_geometry.inscribed_radius", defaults.inscribed_radius).get();
+  const double height = param("robot_geometry.height", defaults.height).get();
   check("robot_geometry.radius", radius, radius >= 0.0, ">= 0");
   check("robot_geometry.inscribed_radius", inscribed, inscribed >= 0.0, ">= 0");
   check("robot_geometry.height", height, height >= 0.0, ">= 0");
 
   const std::vector<double> footprint =
-    component().param("robot_geometry.footprint", std::vector<double>{}).get();
+    param("robot_geometry.footprint", std::vector<double>{}).get();
   const bool finite = std::all_of(
     footprint.begin(), footprint.end(), [](double v) {return std::isfinite(v);});
   if (!finite || footprint.size() % 2 != 0 || (!footprint.empty() && footprint.size() < 6)) {
@@ -274,18 +208,18 @@ SystemNode::check_system_parameters()
     }
     // A smaller radius may be on purpose (planning margins), but whatever uses it may let
     // the corners touch: the footprint itself is exact.
-    const bool radius_given = component().param_given("robot_geometry.radius") ||
+    const bool radius_given = param_given("robot_geometry.radius") ||
       radius != defaults.radius;
     if (radius_given && radius < footprint_radius(polygon) - 1e-9) {
-      component().warn(
+      warn(
         "robot_geometry.radius = %.3f does not contain robot_geometry.footprint (%.3f): what "
         "uses the radius may let its corners touch obstacles", radius,
         footprint_radius(polygon));
     }
   }
 
-  for (const auto & error : errors) {
-    component().error("Invalid parameter: %s", error.c_str());
+  for (const auto & problem : errors) {
+    error("Invalid parameter: %s", problem.c_str());
   }
   return errors.empty();
 }
@@ -298,7 +232,7 @@ SystemNode::check_stage_rates()
       const double loop = realtime ? rt_freq_ : freq_;
       // (A rate that is no number at all is told by the plugin that reads it.)
       if (std::isfinite(rate) && rate > loop) {
-        component().error(
+        error(
           "Invalid parameter: %s runs its plugin at %s = %.1f Hz: above %s = %.1f Hz, the "
           "loop that runs it", node, which, rate, realtime ? "rt_freq" : "freq", loop);
         valid = false;
@@ -333,29 +267,29 @@ SystemNode::run_rt(bool realtime)
 
   crom::Sequence sequence;
   sequence.add(
-    sensors.component(), crom::Inputs(), [&](crom::Cycle & cycle) {
+    sensors, crom::Inputs(), [&](crom::Cycle & cycle) {
       if (stop_) {
         cycle.stop();
       }
       sensors.cycle_rt(cycle);
     }).cycle(kRealTimeCycle);
   sequence.add(
-    localizer.component(), crom::Inputs(), [&](crom::Cycle & cycle) {
+    localizer, crom::Inputs(), [&](crom::Cycle & cycle) {
       localizer.cycle_rt(cycle);
     }).cycle(kRealTimeCycle).hz(localizer.get_rt_frequency());
   // It computes only with a recent robot pose: its freshness contract.
   sequence.add(
-    controller.component(), crom::Inputs(controller.pose_contract()), [&](crom::Cycle & cycle) {
+    controller, crom::Inputs(controller.pose_contract()), [&](crom::Cycle & cycle) {
       controller.cycle_rt(cycle);
     }).cycle(kRealTimeCycle).hz(controller.get_rt_frequency());
   // The recovery system may take over or override the command before it is published.
   sequence.add(
-    recovery.component(), crom::Inputs(), [&](crom::Cycle & cycle) {
+    recovery, crom::Inputs(), [&](crom::Cycle & cycle) {
       recovery.cycle_rt(cycle);
     }).cycle(kRealTimeCycle).hz(recovery.get_rt_frequency());
   // Selected, smoothed within the robot limits, and published.
   sequence.add(
-    controller.component(), crom::Inputs(), [&](crom::Cycle & cycle) {
+    controller, crom::Inputs(), [&](crom::Cycle & cycle) {
       controller.publish_cmd_vel_rt(cycle);
     }).cycle(ControllerNode::kCommandCycle);
 
@@ -381,11 +315,32 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
     result.reason = "Invalid parameters";
     return result;
   }
-  const bool realtime = component().param("use_real_time", true).get();
+  const bool realtime = param("use_real_time", true).get();
 
-  // What a transition that cannot be made leaves to say, and what a loop threw.
+  // Why it ended otherwise, and what a loop threw.
   std::string failure;
   std::exception_ptr rt_exception, exception;
+
+  if (state() == crom::State::Finalized) {
+    result.ok = false;
+    result.reason = "EasyNav was shut down";
+    return result;
+  }
+  // Configured and activated before anything runs (from where it is): all of EasyNav, or
+  // it does not start.
+  const auto up = [this](crom::Transition transition, crom::State from) {
+      return state() != from || make_transition(*this, transition);
+    };
+  if (!up(crom::Transition::Configure, crom::State::Unconfigured) ||
+    !up(crom::Transition::Activate, crom::State::Inactive))
+  {
+    result.ok = false;
+    result.reason = state() == crom::State::Unconfigured ?
+      "Unable to configure EasyNav" : "Unable to activate EasyNav";
+    error(result.reason);
+    make_transition(*this, crom::Transition::Shutdown);
+    return result;
+  }
 
   std::thread rt_thread([&] {
       try {
@@ -399,50 +354,41 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
 
   try {
     crom::Sequence sequence;
+    // From here on the life cycle is asked from outside (`crom lifecycle set`).
     sequence.add(
-      component(), crom::Inputs(), [&](crom::Cycle & cycle) {supervise(cycle);},
+      *this, crom::Inputs(), [&](crom::Cycle & cycle) {supervise(cycle);},
       [&](crom::Transition transition) {
-        const bool made = on_transition(transition);
         if (transition == crom::Transition::Shutdown) {
           // Shut down from outside: there is nothing left to run.
           crom::request_shutdown();
-          return made;
         }
-        const bool starting = transition == crom::Transition::Configure ||
-        transition == crom::Transition::Activate;
-        if (!made && starting && get_state() != State::ACTIVE && failure.empty()) {
-          failure = transition == crom::Transition::Configure ?
-          "Unable to configure EasyNav" : "Unable to activate EasyNav";
-          component().error(failure);
-          crom::request_shutdown();
-        }
-        return made;
+        return on_transition(transition);
       });
     sequence.add(
-      sensors_node_->component(), crom::Inputs(), [&](crom::Cycle & cycle) {
+      *sensors_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
         sensors_node_->cycle(cycle);
       });
     sequence.add(
-      localizer_node_->component(), crom::Inputs(), [&](crom::Cycle & cycle) {
+      *localizer_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
         localizer_node_->cycle(cycle);
       }).hz(localizer_node_->get_frequency());
     sequence.add(
-      maps_manager_node_->component(), crom::Inputs(), [&](crom::Cycle & cycle) {
+      *maps_manager_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
         maps_manager_node_->cycle(cycle);
       }).hz(maps_manager_node_->get_frequency());
     sequence.add(
-      component(), crom::Inputs(), [&](crom::Cycle & cycle) {
+      *this, crom::Inputs(), [&](crom::Cycle & cycle) {
         if (goal_manager_) {
           goal_manager_->update(cycle);
         }
       }).cycle(kGoalsCycle);
     sequence.add(
-      planner_node_->component(), crom::Inputs(), [&](crom::Cycle & cycle) {
+      *planner_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
         planner_node_->cycle(cycle);
       }).hz(planner_node_->get_frequency());
     // Last: the recovery system diagnoses what the cycle above just produced.
     sequence.add(
-      recovery_node_->component(), crom::Inputs(), [&](crom::Cycle & cycle) {
+      *recovery_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
         recovery_node_->cycle(cycle);
       }).hz(recovery_node_->get_frequency());
 
@@ -461,12 +407,14 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
   crom::request_shutdown();
   rt_thread.join();
   crom::clear_shutdown();
-  shutdown();
+  if (state() != crom::State::Finalized) {
+    make_transition(*this, crom::Transition::Shutdown);
+  }
 
   if (result.rt.whole.realtime) {
-    component().info("The real-time loop ran with priority %d", *result.rt.whole.realtime);
+    info("The real-time loop ran with priority %d", *result.rt.whole.realtime);
   } else if (realtime && !rt_exception) {
-    component().warn(
+    warn(
       "The real-time loop ran without real-time scheduling: the system does not allow it "
       "(ulimit -r, ulimit -l)");
   }
@@ -502,7 +450,7 @@ void
 SystemNode::abort_mission(const std::string & reason)
 {
   if (goal_manager_ && goal_manager_->get_state() == GoalManager::State::ACTIVE) {
-    component().error("Mission aborted by recovery: %s", reason.c_str());
+    error("Mission aborted by recovery: %s", reason.c_str());
     goal_manager_->set_error(reason);
   }
 }
@@ -524,6 +472,6 @@ SystemNode::request_shutdown(const std::string & reason)
   }
   shutdown_reason_ = reason;
   shutdown_requested_ = true;
-  component().fatal("Shutdown requested: %s", reason.c_str());
+  fatal("Shutdown requested: %s", reason.c_str());
 }
 }  // namespace easynav

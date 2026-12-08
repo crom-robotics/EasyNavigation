@@ -33,7 +33,7 @@
 #include "easynav_controller/VelocityMux.hpp"
 #include "easynav_controller/VelocitySmoother.hpp"
 #include "easynav_core/ControllerMethodBase.hpp"
-#include "easynav_core/NodeBase.hpp"
+#include "easynav_core/Transitions.hpp"
 #include "easynav_core/PluginSwitcher.hpp"
 #include "easynav_core/RobotLimits.hpp"
 
@@ -63,14 +63,21 @@ namespace easynav
  * proposes a command for "cmd_timeout" seconds the robot is braked to a stop; and when EasyNav is deactivated or shut down it is braked within its deceleration
  * limits, and the last command published is an exact zero.
  */
-class ControllerNode : public NodeBase, public RobotLimitsProvider
+class ControllerNode : public crom::Component, public RobotLimitsProvider
 {
 public:
   /// @brief The name of the cycles that select, smooth and publish the command.
   static constexpr char kCommandCycle[] = "cmd_vel";
 
   explicit ControllerNode(const NodeArguments & arguments = std::nullopt);
-  ~ControllerNode() override;
+
+  ControllerNode(const ControllerNode &) = delete;
+  ControllerNode & operator=(const ControllerNode &) = delete;
+
+  /// @brief Its code for the transitions of EasyNav's life cycle, which it follows (the
+  /// system node leads it): CROM runs it in order, and never during a step.
+  bool on_transition(crom::Transition transition);
+  ~ControllerNode();
 
   /// @brief How often the controller computes: "<controller>.rt_freq" (Hz). Known from the
   /// parameters before the plugin is loaded: it is the rate of its stage.
@@ -118,10 +125,10 @@ public:
   void set_robot_limits(const RobotLimits & limits) override;
 
 protected:
-  bool on_configure() override;
-  bool on_deactivate() override;
-  bool on_cleanup() override;
-  void on_shutdown() override;
+  bool on_configure();
+  bool on_deactivate();
+  bool on_cleanup();
+  void on_shutdown();
 
 private:
   void read_parameters();

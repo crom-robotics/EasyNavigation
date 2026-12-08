@@ -24,7 +24,7 @@
 
 #include "pluginlib/class_loader.hpp"
 
-#include "easynav_core/NodeBase.hpp"
+#include "easynav_core/Transitions.hpp"
 #include "easynav_core/RecoveryManagerBase.hpp"
 #include "easynav_core/SystemActions.hpp"
 
@@ -41,14 +41,21 @@ namespace easynav
  * right before the velocity command is published, and the other in its main cycles, at
  * "recovery_manager.freq", after the rest of EasyNav has run.
  */
-class RecoveryManagerNode : public NodeBase
+class RecoveryManagerNode : public crom::Component
 {
 public:
   static constexpr char kManagerName[] = "recovery_manager";
   static constexpr char kDefaultManager[] = "easynav_recovery/DummyRecoveryManager";
 
   explicit RecoveryManagerNode(const NodeArguments & arguments = std::nullopt);
-  ~RecoveryManagerNode() override;
+
+  RecoveryManagerNode(const RecoveryManagerNode &) = delete;
+  RecoveryManagerNode & operator=(const RecoveryManagerNode &) = delete;
+
+  /// @brief Its code for the transitions of EasyNav's life cycle, which it follows (the
+  /// system node leads it): CROM runs it in order, and never during a step.
+  bool on_transition(crom::Transition transition);
+  ~RecoveryManagerNode();
 
   /// @brief How often its real-time update runs: "recovery_manager.rt_freq" (Hz).
   [[nodiscard]] double get_rt_frequency();
@@ -70,10 +77,10 @@ public:
   [[nodiscard]] std::shared_ptr<RecoveryManagerBase> get_recovery_manager() const;
 
 protected:
-  bool on_configure() override;
-  bool on_activate() override;
-  bool on_deactivate() override;
-  bool on_cleanup() override;
+  bool on_configure();
+  bool on_activate();
+  bool on_deactivate();
+  bool on_cleanup();
 
 private:
   void set_manager(std::shared_ptr<RecoveryManagerBase> manager);

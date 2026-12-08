@@ -41,7 +41,7 @@ using easynav::testing::in_rt_cycles;
 using easynav::testing::Parameters;
 using geometry_msgs::msg::Twist;
 using geometry_msgs::msg::TwistStamped;
-using State = easynav::NodeBase::State;
+using State = crom::State;
 using namespace std::chrono_literals;
 using easynav_interfaces::msg::NavigationState;
 
@@ -77,8 +77,8 @@ protected:
   std::unique_ptr<ControllerNode> active(const Parameters & parameters)
   {
     auto node = std::make_unique<ControllerNode>(parameters.arguments());
-    EXPECT_TRUE(node->configure());
-    EXPECT_TRUE(node->activate());
+    EXPECT_TRUE(easynav::make_transition(*node, crom::Transition::Configure));
+    EXPECT_TRUE(easynav::make_transition(*node, crom::Transition::Activate));
     return node;
   }
 
@@ -90,7 +90,7 @@ protected:
   {
     std::vector<std::optional<Twist>> published;
     in_rt_cycles(
-      node.component(), [&](crom::Cycle & cycle) {
+      node, [&](crom::Cycle & cycle) {
         propose(cycle);
         node.publish_cmd_vel_rt(cycle);
         const bool news = cmd_vel_.updated();
@@ -109,24 +109,25 @@ protected:
 TEST_F(ControllerNodeTest, ItIsTheComponentControllerNode)
 {
   ControllerNode node(Parameters().arguments());
-  EXPECT_EQ(node.get_name(), "controller_node");
+  EXPECT_EQ(node.name(), "controller_node");
   EXPECT_EQ(node.get_loaded_controller(), "");
-  EXPECT_TRUE(node.configure()) << "without a controller it does nothing";
+  EXPECT_TRUE(easynav::make_transition(node,
+    crom::Transition::Configure)) << "without a controller it does nothing";
 }
 
 TEST_F(ControllerNodeTest, ItLoadsOneControllerAndRunsItAtItsRate)
 {
   ControllerNode node(with_controller().set("dummy.rt_freq", 30.0).arguments());
   EXPECT_DOUBLE_EQ(node.get_rt_frequency(), 30.0);
-  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   EXPECT_EQ(node.get_loaded_controller(), "dummy");
   ControllerNode two(
     with_controller().set("controller_types", std::vector<std::string>{"dummy", "other"})
     .set("other.plugin", "easynav_controller/DummyController").arguments());
-  EXPECT_FALSE(two.configure());
+  EXPECT_FALSE(easynav::make_transition(two, crom::Transition::Configure));
   ControllerNode missing(with_controller().set("dummy.plugin", "no/Such").arguments());
-  EXPECT_FALSE(missing.configure());
-  EXPECT_EQ(missing.get_state(), State::UNCONFIGURED);
+  EXPECT_FALSE(easynav::make_transition(missing, crom::Transition::Configure));
+  EXPECT_EQ(missing.state(), State::Unconfigured);
 }
 
 TEST_F(ControllerNodeTest, TheRobotLimitsAreItsParameters)
@@ -154,8 +155,9 @@ TEST_F(ControllerNodeTest, LimitsThatMakeNoSenseRefuseTheConfiguration)
     {"pose_max_age", -0.5}, {"pose_max_age", std::numeric_limits<double>::infinity()}})
   {
     ControllerNode node(with_controller().set(name, value).arguments());
-    EXPECT_FALSE(node.configure()) << name << " = " << value;
-    EXPECT_EQ(node.get_state(), State::UNCONFIGURED);
+    EXPECT_FALSE(easynav::make_transition(node,
+      crom::Transition::Configure)) << name << " = " << value;
+    EXPECT_EQ(node.state(), State::Unconfigured);
     EXPECT_EQ(node.get_loaded_controller(), "") << "nothing is left loaded";
   }
 }
@@ -166,7 +168,7 @@ TEST_F(ControllerNodeTest, AControllerThatGivesNoCommandProposesNothing)
   // The dummy controller gives no command: nothing to publish.
   std::size_t said = 0;
   in_rt_cycles(
-    node->component(), [&](crom::Cycle & cycle) {
+    *node, [&](crom::Cycle & cycle) {
       EXPECT_FALSE(node->cycle_rt(cycle).has_value());
       node->publish_cmd_vel_rt(cycle);
       said += cmd_vel_.updated() ? 1 : 0;
@@ -276,7 +278,7 @@ TEST_F(ControllerNodeTest, PausedTheRobotBrakesWhateverTheControllerSaysAndThenG
   std::vector<double> speeds;
   const auto drive = [&](int cycles) {
       in_rt_cycles(
-        node->component(), [&](crom::Cycle & cycle) {
+        *node, [&](crom::Cycle & cycle) {
           node->propose(VelocitySource::CONTROLLER, command(1.0));
           node->publish_cmd_vel_rt(cycle);
           if (const auto * twist = cmd_vel_.get()) {
@@ -427,11 +429,11 @@ TEST_F(ControllerNodeTest, DeactivatedOrShutDownTheRobotIsBrakedAndTheLastWordIs
     // Its decelerations are gentle: half a metre per second takes half a second to stop.
     ControllerNode node(
       with_controller().set("robot_limits.max_linear_acc", 1000.0).arguments());
-    ASSERT_TRUE(node.configure());
-    ASSERT_TRUE(node.activate());
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
     auto cmd_vel = robot.connect<Twist>("cmd_vel");
     in_rt_cycles(
-      node.component(), [&](crom::Cycle & cycle) {
+      node, [&](crom::Cycle & cycle) {
         node.propose(VelocitySource::CONTROLLER, command(0.5));
         node.publish_cmd_vel_rt(cycle);
       }, 20);
@@ -440,10 +442,10 @@ TEST_F(ControllerNodeTest, DeactivatedOrShutDownTheRobotIsBrakedAndTheLastWordIs
 
     const auto start = std::chrono::steady_clock::now();
     if (shut_down) {
-      node.shutdown();
-      EXPECT_EQ(node.get_state(), State::FINALIZED);
+      easynav::make_transition(node, crom::Transition::Shutdown);
+      EXPECT_EQ(node.state(), State::Finalized);
     } else {
-      ASSERT_TRUE(node.deactivate());
+      ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Deactivate));
     }
     const auto took = std::chrono::steady_clock::now() - start;
     EXPECT_GE(took, 400ms) << "it does not stop dead";
@@ -460,7 +462,7 @@ TEST_F(ControllerNodeTest, WithStampedCommandsTheTimeOfTheCycleGoesWithThem)
     with_controller().set("use_cmd_vel_stamped", true).set("robot_limits.max_linear_acc", 1000.0));
   std::int64_t now = 0;
   in_rt_cycles(
-    node->component(), [&](crom::Cycle & cycle) {
+    *node, [&](crom::Cycle & cycle) {
       now = cycle.now_ns();
       auto cmd = command(0.4);
       cmd.header.frame_id = "base_link";
@@ -482,7 +484,7 @@ TEST_F(ControllerNodeTest, WithoutARecentRobotPoseTheControllerStageIsHeld)
   EXPECT_EQ(node->pose_contract().max_age(), std::chrono::milliseconds(50));
   auto pose = robot_.connect_out<nav_msgs::msg::Odometry>("/odometry/filtered");
   // Both active, as the system leaves them before its sequences run.
-  for (auto * component : {&robot_, &node->component()}) {
+  for (crom::Component * component : {&robot_, static_cast<crom::Component *>(node.get())}) {
     easynav::testing::in_cycles(*component, [](crom::Cycle &) {});
   }
   int ran = 0;
@@ -498,7 +500,7 @@ TEST_F(ControllerNodeTest, WithoutARecentRobotPoseTheControllerStageIsHeld)
           }
         });
       sequence.add(
-        node->component(), crom::Inputs(node->pose_contract()), [&](crom::Cycle & cycle) {
+        *node, crom::Inputs(node->pose_contract()), [&](crom::Cycle & cycle) {
           ++ran;
           (void)node->cycle_rt(cycle);
         }).cycle("rt");
@@ -531,19 +533,19 @@ TEST_F(ControllerNodeTest, EveryPathOfItsLifeCanBeRepeated)
 {
   ControllerNode node(with_controller().arguments());
   for (int i = 0; i < 3; ++i) {
-    ASSERT_TRUE(node.configure()) << "round " << i;
-    ASSERT_TRUE(node.activate()) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure)) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate)) << "round " << i;
     in_rt_cycles(
-      node.component(), [&](crom::Cycle & cycle) {
+      node, [&](crom::Cycle & cycle) {
         node.cycle_rt(cycle);
         node.publish_cmd_vel_rt(cycle);
       }, 3);
-    ASSERT_TRUE(node.deactivate()) << "round " << i;
-    ASSERT_TRUE(node.cleanup()) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Deactivate)) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup)) << "round " << i;
     EXPECT_EQ(node.get_loaded_controller(), "");
   }
   // Never configured, a node that is shut down commands nothing.
   ControllerNode never(with_controller().arguments());
-  never.shutdown();
+  easynav::make_transition(never, crom::Transition::Shutdown);
   EXPECT_EQ(cmd_vel_.get(), nullptr);
 }

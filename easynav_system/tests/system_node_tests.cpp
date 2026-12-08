@@ -33,7 +33,7 @@
 
 using easynav::SystemNode;
 using easynav::testing::Parameters;
-using State = easynav::NodeBase::State;
+using State = crom::State;
 using namespace std::chrono_literals;
 
 class SystemNodeTest : public ::testing::Test
@@ -77,61 +77,63 @@ protected:
 TEST_F(SystemNodeTest, ItIsSevenComponentsWithOneLifeCycle)
 {
   SystemNode system(arguments());
-  EXPECT_EQ(system.get_name(), "system_node");
-  EXPECT_EQ(system.controller_node().get_name(), "controller_node");
-  EXPECT_EQ(system.recovery_node().get_name(), "recovery_node");
+  EXPECT_EQ(system.name(), "system_node");
+  EXPECT_EQ(system.controller_node().name(), "controller_node");
+  EXPECT_EQ(system.recovery_node().name(), "recovery_node");
   // Each one already follows the system.
-  EXPECT_THROW(system.sensors_node().component().follow(system.component()), crom::Error);
-  EXPECT_EQ(system.planner_node().component().state(), crom::State::Unconfigured);
+  EXPECT_THROW(system.sensors_node().follow(system), crom::Error);
+  EXPECT_EQ(system.planner_node().state(), crom::State::Unconfigured);
 }
 
 TEST_F(SystemNodeTest, EveryNodeIsTakenThroughEachTransitionAndBack)
 {
   SystemNode system(arguments());
   const auto states = [&] {
-      return std::vector<State>{system.get_state(), system.controller_node().get_state(),
-      system.localizer_node().get_state(), system.maps_manager_node().get_state(),
-      system.planner_node().get_state(), system.recovery_node().get_state(),
-      system.sensors_node().get_state()};
+      return std::vector<State>{system.state(), system.controller_node().state(),
+      system.localizer_node().state(), system.maps_manager_node().state(),
+      system.planner_node().state(), system.recovery_node().state(),
+      system.sensors_node().state()};
     };
   const auto all = [](State state) {return std::vector<State>(7, state);};
   for (int round = 0; round < 2; ++round) {
-    EXPECT_TRUE(system.on_transition(crom::Transition::Configure));
-    EXPECT_EQ(states(), all(State::INACTIVE));
+    EXPECT_TRUE(easynav::make_transition(system, crom::Transition::Configure));
+    EXPECT_EQ(states(), all(State::Inactive));
     EXPECT_NE(system.recovery_node().get_recovery_manager(), nullptr);
     EXPECT_EQ(system.controller_node().get_loaded_controller(), "dummy");
-    EXPECT_TRUE(system.on_transition(crom::Transition::Activate));
-    EXPECT_EQ(states(), all(State::ACTIVE));
+    EXPECT_TRUE(easynav::make_transition(system, crom::Transition::Activate));
+    EXPECT_EQ(states(), all(State::Active));
     // Out of order: nothing moves.
-    EXPECT_FALSE(system.on_transition(crom::Transition::Configure));
-    EXPECT_FALSE(system.on_transition(crom::Transition::Cleanup));
-    EXPECT_EQ(states(), all(State::ACTIVE));
-    EXPECT_TRUE(system.on_transition(crom::Transition::Deactivate));
-    EXPECT_EQ(states(), all(State::INACTIVE));
-    EXPECT_TRUE(system.on_transition(crom::Transition::Cleanup));
-    EXPECT_EQ(states(), all(State::UNCONFIGURED));
+    EXPECT_FALSE(easynav::make_transition(system, crom::Transition::Configure));
+    EXPECT_FALSE(easynav::make_transition(system, crom::Transition::Cleanup));
+    EXPECT_EQ(states(), all(State::Active));
+    EXPECT_TRUE(easynav::make_transition(system, crom::Transition::Deactivate));
+    EXPECT_EQ(states(), all(State::Inactive));
+    EXPECT_TRUE(easynav::make_transition(system, crom::Transition::Cleanup));
+    EXPECT_EQ(states(), all(State::Unconfigured));
     EXPECT_EQ(system.controller_node().get_loaded_controller(), "");
   }
-  EXPECT_TRUE(system.on_transition(crom::Transition::Shutdown));
-  EXPECT_EQ(states(), all(State::FINALIZED));
+  EXPECT_TRUE(easynav::make_transition(system, crom::Transition::Shutdown));
+  EXPECT_EQ(states(), all(State::Finalized));
 }
 
 TEST_F(SystemNodeTest, OneNodeThatCannotBeConfiguredLeavesNobodyHalfWay)
 {
-  // The planner is the fourth to be configured: three were already.
+  // The planner is the fourth to be configured (sensors, maps manager and localizer were
+  // already); the controller, after it, is never asked.
   auto with_broken_planner = arguments();
   with_broken_planner.push_back("-p");
   with_broken_planner.push_back("planner_node:dummy.plugin:=easynav_planner/NoSuchPlanner");
   SystemNode system(with_broken_planner);
   easynav::testing::LogCapture log;
-  EXPECT_FALSE(system.on_transition(crom::Transition::Configure));
-  EXPECT_EQ(system.get_state(), State::UNCONFIGURED);
-  EXPECT_EQ(system.controller_node().get_state(), State::UNCONFIGURED);
-  EXPECT_EQ(system.localizer_node().get_state(), State::UNCONFIGURED);
-  EXPECT_EQ(system.maps_manager_node().get_state(), State::UNCONFIGURED);
+  EXPECT_FALSE(easynav::make_transition(system, crom::Transition::Configure));
+  EXPECT_EQ(system.state(), State::Unconfigured);
+  EXPECT_EQ(system.controller_node().state(), State::Unconfigured);
+  EXPECT_EQ(system.localizer_node().state(), State::Unconfigured);
+  EXPECT_EQ(system.maps_manager_node().state(), State::Unconfigured);
+  EXPECT_EQ(system.sensors_node().state(), State::Unconfigured);
   EXPECT_EQ(system.controller_node().get_loaded_controller(), "");
-  EXPECT_EQ(log.count({"Unable to configure [planner_node]"}, "ERROR"), 1u);
-  EXPECT_FALSE(system.on_transition(crom::Transition::Activate));
+  EXPECT_EQ(log.count({"/planner_node refused to configure", "nobody made it"}, "ERROR"), 1u);
+  EXPECT_FALSE(easynav::make_transition(system, crom::Transition::Activate));
 }
 
 TEST_F(SystemNodeTest, TheFramesAndTheGeometryOfTheRobotAreSetWhenItIsConfigured)
@@ -140,7 +142,7 @@ TEST_F(SystemNodeTest, TheFramesAndTheGeometryOfTheRobotAreSetWhenItIsConfigured
     arguments(
       dummies().set("tf_prefix", "r1").set("robot_frame", "base").set("map_frame", "world_map")
       .set("robot_geometry.radius", 0.4).set("robot_geometry.height", 1.1)));
-  ASSERT_TRUE(system.on_transition(crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(system, crom::Transition::Configure));
   const auto frames = easynav::get_tf_info();
   EXPECT_EQ(frames.robot_frame, "r1/base");
   EXPECT_EQ(frames.map_frame, "r1/world_map");
@@ -157,7 +159,7 @@ TEST_F(SystemNodeTest, AFootprintGivesTheRadiiUnlessTheyAreGiven)
 {
   const std::vector<double> rectangle {0.4, 0.2, -0.4, 0.2, -0.4, -0.2, 0.4, -0.2};
   SystemNode system(arguments(dummies().set("robot_geometry.footprint", rectangle)));
-  ASSERT_TRUE(system.on_transition(crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(system, crom::Transition::Configure));
   const auto geometry = easynav::RobotGeometryRegistry::getInstance()->get_geometry();
   ASSERT_EQ(geometry.footprint.size(), 4u);
   EXPECT_NEAR(geometry.radius, std::hypot(0.4, 0.2), 1e-12);
@@ -255,8 +257,8 @@ TEST_F(SystemNodeTest, ItRunsItsTwoLoopsWithEveryStageAtItsRate)
   EXPECT_FALSE(result.rt.whole.realtime.has_value()) << "it was not asked for";
 
   // And when it ends, EasyNav is over.
-  EXPECT_EQ(system.get_state(), State::FINALIZED);
-  EXPECT_EQ(system.controller_node().get_state(), State::FINALIZED);
+  EXPECT_EQ(system.state(), State::Finalized);
+  EXPECT_EQ(system.controller_node().state(), State::Finalized);
   EXPECT_FALSE(crom::shutdown_requested()) << "what it asked of its loops is not left behind";
 }
 
@@ -275,7 +277,7 @@ TEST_F(SystemNodeTest, TheControllerComputesOnlyWhileTheRobotPoseIsRecent)
   std::thread giving([&] {
       // A pose every few milliseconds for 400 ms once EasyNav works, and then none.
       const auto deadline = std::chrono::steady_clock::now() + 10s;
-      while (system.get_state() != State::ACTIVE && std::chrono::steady_clock::now() < deadline) {
+      while (system.state() != State::Active && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(1ms);
       }
       const auto until = std::chrono::steady_clock::now() + 400ms;
@@ -320,7 +322,7 @@ TEST_F(SystemNodeTest, AShutdownRequestedByTheRecoverySystemEndsItWithItsReason)
   std::thread recovery([&] {
       // Once EasyNav works, something unrecoverable is found.
       const auto deadline = std::chrono::steady_clock::now() + 10s;
-      while (system.get_state() != State::ACTIVE && std::chrono::steady_clock::now() < deadline) {
+      while (system.state() != State::Active && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(2ms);
       }
       std::this_thread::sleep_for(50ms);
@@ -333,7 +335,7 @@ TEST_F(SystemNodeTest, AShutdownRequestedByTheRecoverySystemEndsItWithItsReason)
   EXPECT_EQ(result.reason, "the map is gone") << "the first reason is the one kept";
   EXPECT_TRUE(system.is_shutdown_requested());
   EXPECT_GT(result.nort.stages[0].steps, 2u);
-  EXPECT_EQ(system.get_state(), State::FINALIZED);
+  EXPECT_EQ(system.state(), State::Finalized);
 }
 
 TEST_F(SystemNodeTest, WhenItEndsTheRobotIsLeftStopped)
@@ -351,7 +353,7 @@ TEST_F(SystemNodeTest, WhenItEndsTheRobotIsLeftStopped)
   std::thread driver([&] {
       // Something keeps commanding the robot, as a recovery behaviour would.
       const auto deadline = std::chrono::steady_clock::now() + 10s;
-      while (system.get_state() != State::FINALIZED &&
+      while (system.state() != State::Finalized &&
       std::chrono::steady_clock::now() < deadline)
       {
         geometry_msgs::msg::TwistStamped cmd;
@@ -374,16 +376,16 @@ TEST_F(SystemNodeTest, WhenItEndsTheRobotIsLeftStopped)
 TEST_F(SystemNodeTest, TheRecoverySystemWorksInBothLoopsAndAsksThingsOfTheSystem)
 {
   SystemNode system(arguments());
-  ASSERT_TRUE(system.on_transition(crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(system, crom::Transition::Configure));
   auto manager = std::dynamic_pointer_cast<easynav::DummyRecoveryManager>(
     system.recovery_node().get_recovery_manager());
   ASSERT_NE(manager, nullptr);
-  ASSERT_TRUE(system.on_transition(crom::Transition::Activate));
+  ASSERT_TRUE(easynav::make_transition(system, crom::Transition::Activate));
   EXPECT_TRUE(manager->is_active());
   // Without a mission there is nothing to abort, and nothing breaks.
   EXPECT_NO_THROW(system.abort_mission("nothing to abort"));
   EXPECT_NO_THROW(system.hold_mission_progress(true));
   EXPECT_NO_THROW(system.hold_mission_progress(false));
-  ASSERT_TRUE(system.on_transition(crom::Transition::Deactivate));
+  ASSERT_TRUE(easynav::make_transition(system, crom::Transition::Deactivate));
   EXPECT_FALSE(manager->is_active());
 }

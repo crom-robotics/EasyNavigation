@@ -32,7 +32,7 @@
 #include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "sensor_msgs/msg/point_cloud2.hpp"
 
-#include "easynav_core/NodeBase.hpp"
+#include "easynav_core/Transitions.hpp"
 #include "easynav_sensors/PointPerceptionsReader.hpp"
 #include "easynav_sensors/types/Perceptions.hpp"
 
@@ -54,11 +54,18 @@ namespace easynav
  * data arrives ("/diagnostics" tells which). In its main cycles the node publishes
  * the points of every sensor together, on "sensors_node/perceptions", while somebody reads.
  */
-class SensorsNode : public NodeBase
+class SensorsNode : public crom::Component
 {
 public:
   explicit SensorsNode(const NodeArguments & arguments = std::nullopt);
-  ~SensorsNode() override;
+
+  SensorsNode(const SensorsNode &) = delete;
+  SensorsNode & operator=(const SensorsNode &) = delete;
+
+  /// @brief Its code for the transitions of EasyNav's life cycle, which it follows (the
+  /// system node leads it): CROM runs it in order, and never during a step.
+  bool on_transition(crom::Transition transition);
+  ~SensorsNode();
 
   /// @brief One real-time cycle: every sensor is read, and how old its data is is checked.
   void cycle_rt(crom::Cycle & cycle);
@@ -72,8 +79,8 @@ public:
   [[nodiscard]] std::shared_ptr<PerceptionBase> get_perception(const std::string & sensor);
 
 protected:
-  bool on_configure() override;
-  bool on_cleanup() override;
+  bool on_configure();
+  bool on_cleanup();
 
   // Declared before the handlers so it is destroyed after them: their code lives in the
   // libraries this loader keeps open.

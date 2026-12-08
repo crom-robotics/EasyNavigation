@@ -46,8 +46,8 @@ protected:
     node_ = std::make_unique<easynav::PlannerNode>(
       Parameters().set("planner_types", std::vector<std::string>{"dummy"})
       .set("dummy.plugin", "easynav_planner/DummyPlanner").arguments());
-    ASSERT_TRUE(node_->configure());
-    ASSERT_TRUE(node_->activate());
+    ASSERT_TRUE(easynav::make_transition(*node_, crom::Transition::Configure));
+    ASSERT_TRUE(easynav::make_transition(*node_, crom::Transition::Activate));
   }
 
   static nav_msgs::msg::Path make_path(const std::vector<double> & xs)
@@ -189,7 +189,7 @@ TEST_F(PlannerPathCheckTest, APathThatDoesNotFitGoesOutEmptyNotStale)
 TEST_F(PlannerPathCheckTest, AMethodThatGivesNoPathPublishesNothing)
 {
   easynav::testing::in_cycles(
-    node_->component(), [&](crom::Cycle & cycle) {node_->cycle(cycle);}, 3);
+    *node_, [&](crom::Cycle & cycle) {node_->cycle(cycle);}, 3);
   EXPECT_FALSE(plan()) << "the Dummy planner gives nothing";
 }
 
@@ -197,8 +197,8 @@ TEST_F(PlannerPathCheckTest, NotConfiguredOrCleanedUpNothingIsPublished)
 {
   give({0.0, 1.0});
   ASSERT_EQ(plan()->poses.size(), 2u);
-  ASSERT_TRUE(node_->deactivate());
-  ASSERT_TRUE(node_->cleanup());
+  ASSERT_TRUE(easynav::make_transition(*node_, crom::Transition::Deactivate));
+  ASSERT_TRUE(easynav::make_transition(*node_, crom::Transition::Cleanup));
   give({0.0});
   EXPECT_EQ(plan()->poses.size(), 2u) << "/plan is closed after cleanup";
 

@@ -23,7 +23,7 @@ namespace easynav
 {
 
 RecoveryManagerNode::RecoveryManagerNode(const NodeArguments & arguments)
-: NodeBase("recovery_node", arguments)
+: crom::Component(make_component("recovery_node", arguments))
 {
   loader_ = std::make_unique<pluginlib::ClassLoader<RecoveryManagerBase>>(
     "easynav_core", "easynav::RecoveryManagerBase");
@@ -37,35 +37,51 @@ RecoveryManagerNode::~RecoveryManagerNode()
 double
 RecoveryManagerNode::get_rt_frequency()
 {
-  return component().param(std::string(kManagerName) + ".rt_freq", 10.0).get();
+  return param(std::string(kManagerName) + ".rt_freq", 10.0).get();
 }
 
 double
 RecoveryManagerNode::get_frequency()
 {
-  return component().param(std::string(kManagerName) + ".freq", 10.0).get();
+  return param(std::string(kManagerName) + ".freq", 10.0).get();
+}
+
+bool
+RecoveryManagerNode::on_transition(crom::Transition transition)
+{
+  switch (transition) {
+    case crom::Transition::Configure:
+      return configure_or_undo([this] {return on_configure();}, [this] {on_cleanup();});
+    case crom::Transition::Activate: return on_activate();
+    case crom::Transition::Deactivate: return on_deactivate();
+    case crom::Transition::Cleanup: return on_cleanup();
+    case crom::Transition::Shutdown:
+      on_cleanup();
+      return true;
+  }
+  return false;
 }
 
 bool
 RecoveryManagerNode::on_configure()
 {
   const std::string plugin =
-    component().param(std::string(kManagerName) + ".plugin", std::string(kDefaultManager)).get();
+    param(std::string(kManagerName) + ".plugin", std::string(kDefaultManager)).get();
 
-  component().info("Loading recovery manager [%s]", plugin.c_str());
+  info("Loading recovery manager [%s]", plugin.c_str());
 
   std::shared_ptr<RecoveryManagerBase> manager;
   try {
     manager = loader_->createSharedInstance(plugin);
     manager->set_system_actions(system_actions_);
-    manager->initialize(component(), kManagerName);
+    manager->initialize(*this, kManagerName);
   } catch (const std::exception & e) {
-    component().error("Unable to load recovery manager [%s]: %s", plugin.c_str(), e.what());
+    error("Unable to load recovery manager [%s]: %s", plugin.c_str(), e.what());
     return false;
   }
 
   set_manager(manager);
-  component().info("Loaded recovery manager [%s]", plugin.c_str());
+  info("Loaded recovery manager [%s]", plugin.c_str());
   return true;
 }
 

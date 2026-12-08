@@ -44,7 +44,7 @@ using easynav::SensorsNode;
 using easynav::testing::in_cycles;
 using easynav::testing::in_rt_cycles;
 using easynav::testing::Parameters;
-using State = easynav::NodeBase::State;
+using State = crom::State;
 using namespace std::chrono_literals;
 
 namespace
@@ -83,7 +83,7 @@ protected:
     node_ = &node;
     std::int64_t now = 0;
     in_rt_cycles(
-      node.component(), [&](crom::Cycle & cycle) {
+      node, [&](crom::Cycle & cycle) {
         now = cycle.now_ns();
         node.cycle_rt(cycle);
       });
@@ -121,27 +121,27 @@ protected:
 TEST_F(SensorsNodeTest, ItIsTheComponentSensorsNode)
 {
   SensorsNode node(Parameters().arguments());
-  EXPECT_EQ(node.get_name(), "sensors_node");
-  EXPECT_EQ(node.get_state(), State::UNCONFIGURED);
+  EXPECT_EQ(node.name(), "sensors_node");
+  EXPECT_EQ(node.state(), State::Unconfigured);
 }
 
 TEST_F(SensorsNodeTest, WithoutSensorsItConfiguresAndReportsThatAllIsUpToDate)
 {
   SensorsNode node(Parameters().arguments());
-  ASSERT_TRUE(node.configure());
-  ASSERT_TRUE(node.activate());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   cycle_rt(node);
   ASSERT_TRUE(diagnostic());
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
-  in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
+  in_cycles(node, [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
 }
 
 TEST_F(SensorsNodeTest, AForgetTimeThatIsNoneRefusesTheConfiguration)
 {
   for (const double bad : {0.0, -1.0}) {
     SensorsNode node(with_laser().set("forget_time", bad).arguments());
-    EXPECT_FALSE(node.configure()) << bad;
-    EXPECT_EQ(node.get_state(), State::UNCONFIGURED);
+    EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure)) << bad;
+    EXPECT_EQ(node.state(), State::Unconfigured);
   }
 }
 
@@ -167,8 +167,8 @@ TEST_F(SensorsNodeTest, ASensorThatCannotBeReadRefusesTheConfiguration)
   };
   for (std::size_t i = 0; i < wrong.size(); ++i) {
     SensorsNode node(wrong[i].arguments());
-    EXPECT_FALSE(node.configure()) << "case " << i;
-    EXPECT_EQ(node.get_state(), State::UNCONFIGURED) << "case " << i;
+    EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure)) << "case " << i;
+    EXPECT_EQ(node.state(), State::Unconfigured) << "case " << i;
   }
 }
 
@@ -177,7 +177,7 @@ TEST_F(SensorsNodeTest, OneSensorThatFailsLeavesNoneConfigured)
   SensorsNode node(
     with_laser().set("sensors", std::vector<std::string>{"laser1", "broken"})
     .set("broken.topic", "t").set("broken.type", "no/such/Type").arguments());
-  EXPECT_FALSE(node.configure());
+  EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure));
   // Nothing of the good one is left: a cycle reads nothing.
   cycle_rt(node);
   EXPECT_EQ(laser(), nullptr);
@@ -186,8 +186,8 @@ TEST_F(SensorsNodeTest, OneSensorThatFailsLeavesNoneConfigured)
 TEST_F(SensorsNodeTest, AScanIsReadInTheCycleAfterItArrives)
 {
   SensorsNode node(with_laser().arguments());
-  ASSERT_TRUE(node.configure());
-  ASSERT_TRUE(node.activate());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
 
   // Nothing arrived: the perception is there, with nothing in it.
@@ -225,8 +225,8 @@ TEST_F(SensorsNodeTest, DataOlderThanTheForgetTimeIsNotValidUntilNewDataArrives)
 {
   easynav::testing::LogCapture log;
   SensorsNode node(with_laser().set("forget_time", 0.05).arguments());
-  ASSERT_TRUE(node.configure());
-  ASSERT_TRUE(node.activate());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
 
   scans.set(scan_at(driver_.now_ns()));
@@ -268,8 +268,8 @@ TEST_F(SensorsNodeTest, OdometryIsKeptAsItIs)
   SensorsNode node(
     Parameters().set("sensors", std::vector<std::string>{"wheels"})
     .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry").arguments());
-  ASSERT_TRUE(node.configure());
-  ASSERT_TRUE(node.activate());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   auto odometry = driver_.connect_out<nav_msgs::msg::Odometry>("odom");
   const auto wheels = std::dynamic_pointer_cast<easynav::OdometryPerception>(
     node.get_perception("wheels"));
@@ -303,8 +303,8 @@ TEST_F(SensorsNodeTest, SensorsOfAGroupPublishOnTheTopicOfTheGroup)
     .set("laser2.topic", "scan2").set("laser2.type", "sensor_msgs/msg/LaserScan")
     .set("laser3.topic", "scan3").set("laser3.type", "sensor_msgs/msg/LaserScan")
     .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry").arguments());
-  ASSERT_TRUE(node.configure());
-  ASSERT_TRUE(node.activate());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   easynav::PointPerceptionsReader front(driver_, "/perceptions/front");
   easynav::PointPerceptionsReader others(driver_);
   auto scan1 = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
@@ -323,8 +323,8 @@ TEST_F(SensorsNodeTest, SensorsOfAGroupPublishOnTheTopicOfTheGroup)
 TEST_F(SensorsNodeTest, ThePointsOfEverySensorArePublishedWhileSomebodyLooks)
 {
   SensorsNode node(with_laser().arguments());
-  ASSERT_TRUE(node.configure());
-  ASSERT_TRUE(node.activate());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
   auto told = driver_.tf_broadcaster();
   const std::int64_t taken = driver_.now_ns();
@@ -334,13 +334,13 @@ TEST_F(SensorsNodeTest, ThePointsOfEverySensorArePublishedWhileSomebodyLooks)
   cycle_rt(node);
 
   // Nobody looks: nothing is computed nor published.
-  in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
+  in_cycles(node, [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
   crom::Component viewer("viewer", "/", Parameters().arguments());
   auto perceptions = viewer.connect<sensor_msgs::msg::PointCloud2>(
     "sensors_node/perceptions", crom::Options::with_capacity(8 * 1024 * 1024));
   EXPECT_EQ(perceptions.get(), nullptr);
 
-  in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
+  in_cycles(node, [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
   const auto * cloud = perceptions.get();
   ASSERT_NE(cloud, nullptr);
   EXPECT_EQ(cloud->header.frame_id, "base_footprint");
@@ -358,19 +358,19 @@ TEST_F(SensorsNodeTest, EveryPathOfItsLifeCanBeRepeated)
   SensorsNode node(with_laser().arguments());
   auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
   for (int i = 0; i < 3; ++i) {
-    ASSERT_TRUE(node.configure()) << "round " << i;
-    ASSERT_TRUE(node.activate()) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure)) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate)) << "round " << i;
     scans.set(scan_at(driver_.now_ns(), 2 + i));
     cycle_rt(node);
     EXPECT_EQ(laser()->data.size(), 2u + i) << "round " << i;
-    ASSERT_TRUE(node.deactivate()) << "round " << i;
-    ASSERT_TRUE(node.cleanup()) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Deactivate)) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup)) << "round " << i;
   }
-  ASSERT_TRUE(node.configure());
-  node.shutdown();
-  EXPECT_EQ(node.get_state(), State::FINALIZED);
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  easynav::make_transition(node, crom::Transition::Shutdown);
+  EXPECT_EQ(node.state(), State::Finalized);
   // Over: a cycle reads nothing, and no sensor is left.
-  in_rt_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle_rt(cycle);});
+  in_rt_cycles(node, [&](crom::Cycle & cycle) {node.cycle_rt(cycle);});
   EXPECT_EQ(node.get_perception("laser1"), nullptr);
 }
 
@@ -381,8 +381,8 @@ TEST_F(SensorsNodeTest, EachSensorPublishesItsPerceptionAndReadersKeepTheLatestO
   SensorsNode node(
     with_laser().set("sensors", std::vector<std::string>{"laser1", "laser2"})
     .set("laser2.topic", "scan2").set("laser2.type", "sensor_msgs/msg/LaserScan").arguments());
-  ASSERT_TRUE(node.configure());
-  ASSERT_TRUE(node.activate());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   crom::Component consumer("consumer", "/", Parameters().arguments());
   easynav::PointPerceptionsReader reader(consumer);
   auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
@@ -477,8 +477,8 @@ TEST_F(SensorsNodeTest, AReaderLeavesOutThePerceptionsOfAWriterThatFellSilent)
 TEST_F(SensorsNodeTest, APerceptionThatGrowsOldGoesOutEmptyOnceAndBackWithNewData)
 {
   SensorsNode node(with_laser().set("forget_time", 0.05).arguments());
-  ASSERT_TRUE(node.configure());
-  ASSERT_TRUE(node.activate());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   crom::Component consumer("consumer", "/", Parameters().arguments());
   auto raw = consumer.connect<sensor_msgs::msg::PointCloud2>("/perceptions/points");
   easynav::PointPerceptionsReader reader(consumer);
@@ -513,8 +513,8 @@ TEST_F(SensorsNodeTest, APerceptionThatGrowsOldGoesOutEmptyOnceAndBackWithNewDat
 TEST_F(SensorsNodeTest, ASensorOfAGroupPublishesOnTheTopicOfItsGroup)
 {
   SensorsNode node(with_laser().set("laser1.group", "low").arguments());
-  ASSERT_TRUE(node.configure());
-  ASSERT_TRUE(node.activate());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   crom::Component consumer("consumer", "/", Parameters().arguments());
   easynav::PointPerceptionsReader ungrouped(consumer);
   easynav::PointPerceptionsReader low(consumer, "/perceptions/low");
@@ -529,8 +529,8 @@ TEST_F(SensorsNodeTest, ASensorOfAGroupPublishesOnTheTopicOfItsGroup)
 TEST_F(SensorsNodeTest, AReaderMadeLaterGetsWhatTheSensorsLastSaid)
 {
   SensorsNode node(with_laser().arguments());
-  ASSERT_TRUE(node.configure());
-  ASSERT_TRUE(node.activate());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
   scans.set(scan_at(driver_.now_ns()));
   cycle_rt(node);
