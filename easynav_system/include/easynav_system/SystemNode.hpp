@@ -36,6 +36,7 @@
 #include "easynav_recovery/RecoveryManagerNode.hpp"
 #include "easynav_sensors/SensorsNode.hpp"
 #include "easynav_system/GoalManager.hpp"
+#include "easynav_system/StringViews.hpp"
 
 namespace easynav
 {
@@ -84,6 +85,10 @@ class SystemNode : public crom::Component, public SystemActions
 public:
   /// @brief The name of the cycles of this node that attend the goals.
   static constexpr char kGoalsCycle[] = "goals";
+
+  /// @brief The name of the cycles of this node that write the text of what EasyNav knows,
+  /// "<topic>/stringview", "stringview_freq" times per second (0: never).
+  static constexpr char kViewsCycle[] = "views";
 
   /// @brief How a run of EasyNav ended.
   struct Result
@@ -174,11 +179,15 @@ private:
   // Kept across cleanup and configure: the mission is not lost.
   std::unique_ptr<GoalManager> goal_manager_;
 
+  // The text of each topic, for people; from configure to cleanup.
+  std::unique_ptr<StringViews> views_;
+
   // What the recovery system asks things of: this node, for as long as it lives.
   std::shared_ptr<SystemActions> actions_;
 
   double rt_freq_ {200.0};
   double freq_ {200.0};
+  double stringview_freq_ {5.0};
 
   // Set by request_shutdown(): the loops end, and the reason is told.
   std::atomic<bool> shutdown_requested_ {false};

@@ -20,7 +20,7 @@ from rclpy.executors import ExternalShutdownException
 from ros2cli.node.strategy import add_arguments
 from ros2cli.verb import VerbExtension
 
-from ..controller.ros_controllers import LogReader
+from ..controller.ros_controllers import TraceStats
 
 
 class TimeStatsVerb(VerbExtension):
@@ -30,24 +30,26 @@ class TimeStatsVerb(VerbExtension):
         add_arguments(parser)
         parser.add_argument('--duration', type=float, default=5000.0, help='Seconds to run')
         parser.add_argument(
-            '--namespace', type=str, default=None,
-            help='ROS namespace of the EasyNav instance to read stats from (e.g. '
-                 '"robot_1"). Defaults to auto-discovering the most recently modified '
-                 '/tmp/easynav*.log; only needed when more than one EasyNav instance '
-                 'is running on this host.')
+            '--namespace', type=str, default='/',
+            help='Namespace of the EasyNav instance to show (e.g. "/robot_1"); by default, '
+                 'every component of the domain.')
+        parser.add_argument(
+            '--window', type=float, default=2.0,
+            help='Seconds of the trace each figure is made of')
 
     def main(self, *, args):
         try:
-            log_reader = LogReader(namespace=args.namespace)
+            # What CROM traced of every step and span (crom trace stats).
+            stats = TraceStats(namespace=args.namespace, window=args.window)
 
             t_end = time.time() + args.duration
             while time.time() < t_end:
-                rows = log_reader.poll_time_stats_log()
+                rows = stats.poll()
                 sys.stdout.write('\033[1;1H\033[J')
-                sys.stdout.write('EasyNav Navigation Control Info:\n\n')
-                sys.stdout.write(LogReader.rows2text(rows))
+                sys.stdout.write('EasyNav Time stats:\n\n')
+                sys.stdout.write(TraceStats.rows2text(rows, stats.error))
                 sys.stdout.flush()
-                time.sleep(0.5)
+                time.sleep(1.0)
 
         except (KeyboardInterrupt, ExternalShutdownException):
             pass

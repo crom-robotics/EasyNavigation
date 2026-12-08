@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -21,6 +22,7 @@
 #include "gtest/gtest.h"
 
 #include "easynav_interfaces/msg/navigation_state.hpp"
+#include "std_msgs/msg/string.hpp"
 
 #include "geometry_msgs/msg/twist.hpp"
 #include "nav_msgs/msg/odometry.hpp"
@@ -85,6 +87,54 @@ TEST_F(SystemNodeTest, ItIsSevenComponentsWithOneLifeCycle)
   // Each one already follows the system.
   EXPECT_THROW(system.sensors_node().follow(system), crom::Error);
   EXPECT_EQ(system.planner_node().state(), crom::State::Unconfigured);
+}
+
+TEST_F(SystemNodeTest, TheViewsForPeopleGoAtTheirRateOrNotAtAll)
+{
+  // None: one stage less, and nobody writes a view.
+  auto without = arguments();
+  without.insert(without.end(), {"-p", "system_node:stringview_freq:=0.0"});
+  {
+    SystemNode system(without);
+    crom::Component outside("outside", "/", Parameters().arguments());
+    auto view = outside.connect<std_msgs::msg::String>("/navigation_state/stringview");
+    const auto result = system.run(10);
+    ASSERT_TRUE(result.ok) << result.reason;
+    EXPECT_EQ(result.nort.stages.size(), 7u);
+    EXPECT_EQ(view.get(), nullptr);
+  }
+  // By default: the state of the navigation, as text, for whoever reads it (and looks at it
+  // while EasyNav runs, as the TUI does).
+  {
+    SystemNode system(arguments());
+    crom::Component outside("outside", "/", Parameters().arguments());
+    auto view = outside.connect<std_msgs::msg::String>("/navigation_state/stringview");
+    std::atomic<bool> running{true};
+    std::string seen;
+    std::thread reader([&] {
+        while (running) {
+          if (const auto * text = view.get()) {
+            seen = text->data;
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+      });
+    const auto result = system.run(50);
+    running = false;
+    reader.join();
+    ASSERT_TRUE(result.ok) << result.reason;
+    EXPECT_NE(seen.find("State IDLE"), std::string::npos) << seen;
+  }
+  // Faster than its loop, or a rate that is none: refused before anything runs.
+  for (const std::string rate : {"500.0", "-1.0"}) {
+    auto wrong = arguments();
+    wrong.insert(wrong.end(), {"-p", "system_node:stringview_freq:=" + rate});
+    SystemNode system(wrong);
+    easynav::testing::LogCapture log;
+    const auto result = system.run(5);
+    EXPECT_FALSE(result.ok) << rate;
+    EXPECT_EQ(log.count({"stringview_freq"}, "ERROR"), 1u) << rate;
+  }
 }
 
 TEST_F(SystemNodeTest, LaunchedInANamespaceAllOfItGoesThere)
@@ -249,8 +299,9 @@ TEST_F(SystemNodeTest, ItRunsItsTwoLoopsWithEveryStageAtItsRate)
   EXPECT_TRUE(result.ok) << result.reason;
   EXPECT_EQ(result.reason, "");
 
-  // The loop that is not real-time: system, sensors, localizer, maps, goals, planner, recovery.
-  ASSERT_EQ(result.nort.stages.size(), 7u);
+  // The loop that is not real-time: system, sensors, localizer, maps, goals, planner,
+  // recovery, and the text of each topic for people (views, 5 Hz by default).
+  ASSERT_EQ(result.nort.stages.size(), 8u);
   EXPECT_EQ(result.nort.whole.steps, 100u);
   const auto & nort = result.nort.stages;
   // The first cycle is the one that configures and activates: the system runs in all of
@@ -262,6 +313,7 @@ TEST_F(SystemNodeTest, ItRunsItsTwoLoopsWithEveryStageAtItsRate)
   EXPECT_NEAR(static_cast<double>(nort[4].steps), 100.0, 2.0);
   EXPECT_NEAR(static_cast<double>(nort[5].steps), 10.0, 3.0);
   EXPECT_NEAR(static_cast<double>(nort[6].steps), 10.0, 3.0);
+  EXPECT_NEAR(static_cast<double>(nort[7].steps), 5.0, 2.0);
 
   // The real-time loop ran next to it for the same second: sensors, localizer, controller,
   // recovery, command.

@@ -26,15 +26,16 @@ from rclpy.executors import ExternalShutdownException
 from rich.text import Text
 
 from textual.app import App, ComposeResult
-from textual.containers import Container, Horizontal, Vertical
+from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.widgets import Footer, Label, RichLog, Static, Switch, Tab, Tabs
 
 from ..controller.ros_controllers import (
     DiagnosticsProcessor,
     EasyNavControlProcessor,
     GoalManagerInfoProcessor,
-    LogReader,
     MitigationProcessor,
+    StringViewsProcessor,
+    TraceStats,
     TwistProcessor,
     TwistStampedProcessor,
 )
@@ -141,6 +142,13 @@ class EasyNavTabbedApp(App):
         height: 100%;
         overflow: auto;
     }
+
+    #page_navstate {
+        border: round;
+        padding: 1 2;
+        width: 100%;
+        height: 100%;
+    }
     """
 
     BINDINGS = [
@@ -148,6 +156,7 @@ class EasyNavTabbedApp(App):
         ('ctrl+c', 'quit', 'Salir'),
         ('1', 'show_status', 'Tab Status'),
         ('2', 'show_commanding', 'Tab Commanding'),
+        ('3', 'show_navstate', 'Tab NavState'),
     ]
 
     def __init__(self, **kwargs):
@@ -189,15 +198,19 @@ class EasyNavTabbedApp(App):
         self._last_twist_text = '—'
         self._last_twiststamped_text = '—'
 
-        # self.node's namespace already reflects any "-r __ns:=..." remap the
-        # TUI was launched with, so the trace log for that same EasyNav
-        # instance is found without a separate --namespace flag.
-        self.log_reader = LogReader(namespace=self.node.get_namespace())
+        # What CROM traced of each step and span; self.node's namespace already reflects any
+        # "-r __ns:=..." the TUI was launched with: only that EasyNav's spans are shown.
+        self.trace_stats = TraceStats(namespace=self.node.get_namespace())
+
+        # What was the NavState: every "<topic>/stringview", in the order of the topics.
+        self.page_navstate: Static | None = None
+        self.stringviews = StringViewsProcessor(self.node, self._update_navstate)
 
     def compose(self) -> ComposeResult:
         yield Tabs(
             Tab('Status', id='tab_status'),
             Tab('Commanding', id='tab_commanding'),
+            Tab('NavState', id='tab_navstate'),
             id='tabs',
         )
 
@@ -282,6 +295,11 @@ class EasyNavTabbedApp(App):
             )
             yield self.page_commanding
 
+            # NavState page: the text of every topic of what was the NavState
+            with VerticalScroll(id='page_navstate'):
+                self.page_navstate = Static(StringViewsProcessor.render({}), markup=True)
+                yield self.page_navstate
+
         yield Footer()
 
     def on_mount(self) -> None:
@@ -296,8 +314,12 @@ class EasyNavTabbedApp(App):
         if self.query_one('#sw_mitigation', Switch).value:
             self.subs['mitigation'] = MitigationProcessor(
                 self.node, self.mitigation_callback)
-        # Time stats: poll the log periodically (10 Hz is overkill; use ~2 Hz)
-        self.set_interval(0.5, self._poll_time_stats_log)
+        # Time stats: from `crom trace stats`, asked in a thread of its own once a second
+        self.trace_stats.start()
+        self.set_interval(1.0, self._poll_time_stats_log)
+        # NavState: new "<topic>/stringview" topics are looked for once a second
+        self.stringviews.discover()
+        self.set_interval(1.0, self.stringviews.discover)
 
     # ---------- Tabs <-> Pages ----------
     def on_tabs_tab_activated(self, event: Tabs.TabActivated) -> None:
@@ -305,6 +327,8 @@ class EasyNavTabbedApp(App):
             self._show_page('status')
         elif event.tab.id == 'tab_commanding':
             self._show_page('commanding')
+        elif event.tab.id == 'tab_navstate':
+            self._show_page('navstate')
 
     def action_show_status(self) -> None:
         self.query_one(Tabs).active = 'tab_status'
@@ -314,15 +338,18 @@ class EasyNavTabbedApp(App):
         self.query_one(Tabs).active = 'tab_commanding'
         self._show_page('commanding')
 
+    def action_show_navstate(self) -> None:
+        self.query_one(Tabs).active = 'tab_navstate'
+        self._show_page('navstate')
+
     def _show_page(self, which: str) -> None:
-        page_status = self.query_one('#page_status', Container)
-        page_command = self.query_one('#page_commanding', Static)
-        if which == 'status':
-            page_status.display = True
-            page_command.display = False
-        else:
-            page_status.display = False
-            page_command.display = True
+        self.query_one('#page_status', Container).display = which == 'status'
+        self.query_one('#page_commanding', Static).display = which == 'commanding'
+        self.query_one('#page_navstate', VerticalScroll).display = which == 'navstate'
+
+    def _update_navstate(self) -> None:
+        if self.page_navstate is not None:
+            self.page_navstate.update(StringViewsProcessor.render(self.stringviews.texts))
 
     # ---------- Switch handling ----------
     def on_switch_changed(self, event: Switch.Changed) -> None:
@@ -380,7 +407,7 @@ class EasyNavTabbedApp(App):
             pass
 
     def set_time_stats_rows(self, rows) -> None:
-        table = self._render_time_stats_table(rows)
+        table = self._render_time_stats_table(rows, self.trace_stats.error)
         self._last_timestats_text = table
         if self.st_timestats is not None:
             if self.timestats_enabled:
@@ -391,36 +418,8 @@ class EasyNavTabbedApp(App):
     # ---------- Formatting helpers ----------
 
     @staticmethod
-    def _render_time_stats_table(rows) -> Text:
-        headers = [
-            'function name',
-            'execution time (ms)',
-            'elapsed (ms)',
-            'frequency (Hz)',
-        ]
-        data = []
-        for name, exec_t, elapsed, freq in rows:
-            e_mean, e_std = exec_t      # ms
-            l_mean, l_std = elapsed     # ms
-            f_mean, f_std = freq        # Hz
-            data.append([
-                f'{name}',
-                f'{e_mean:.3f} ± {e_std:.3f}',
-                f'{l_mean:.3f} ± {l_std:.3f}',
-                f'{f_mean:.2f} ± {f_std:.2f}',
-            ])
-        cols = list(zip(*([headers] + data))) if data else [headers]
-        widths = [max(len(str(x)) for x in col) for col in cols]
-
-        def fmt_row(cells):
-            return ' | '.join(str(c).ljust(w) for c, w in zip(cells, widths))
-
-        sep = '-+-'.join('-' * w for w in widths)
-        lines = [fmt_row(headers), sep]
-        for row in data:
-            lines.append(fmt_row(row))
-        table_str = '\n'.join(lines)
-        return Text(table_str, no_wrap=True)
+    def _render_time_stats_table(rows, error=None) -> Text:
+        return Text(TraceStats.rows2text(rows, error), no_wrap=True)
 
     @staticmethod
     def _quat_to_yaw(q) -> float:
@@ -479,12 +478,13 @@ class EasyNavTabbedApp(App):
         self.box_twist.update('\n\n'.join(parts) if parts else 'Esperando Twist/TwistStamped…')
 
     def _poll_time_stats_log(self) -> None:
-        """Read new lines from the log and update the Time stats table."""
-        rows = self.log_reader.poll_time_stats_log()
-        if rows is not None:
-            self.set_time_stats_rows(rows)
+        """Show what `crom trace stats` said last."""
+        rows = self.trace_stats.latest()
+        if rows is not None or self.trace_stats.error:
+            self.set_time_stats_rows(rows or [])
 
     def _ros_shutdown(self) -> None:
+        self.trace_stats.stop()
         if rclpy.ok():
             try:
                 self.node.destroy_node()

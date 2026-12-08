@@ -12,10 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import glob
+import json
 import math
 import os
-import re
+import shutil
+import subprocess
+import threading
 
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 
@@ -24,8 +26,11 @@ from geometry_msgs.msg import Twist, TwistStamped
 
 from rcl_interfaces.msg import Log
 
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+
 from rich.markup import escape
 
+from std_msgs.msg import String
 
 
 class TwistProcessor():
@@ -310,241 +315,169 @@ class MitigationProcessor():
         self.node.destroy_subscription(self.mitigation_sub)
 
 
-# ---------- Time stats config ----------
-# Each EasyNav process writes its own /tmp/easynav_<ns>.log, keyed by ROS
-# namespace rather than PID (a single shared /tmp/easynav.log broke with
-# multiple concurrent instances on the same host; a PID-keyed name made the
-# file unfindable without knowing the PID -- see easynav::YTSession).
-_LOG_GLOB = '/tmp/easynav*.log'
-_LOG_RE = re.compile(r'^(?P<name>\S+)\s+(?P<start>\d+)\s+(?P<end>\d+)\s*$')
+# ---------- Time stats, from the trace CROM keeps of every step and span ----------
+
+def _crom_program() -> str | None:
+    """Find the `crom` command: in the PATH, or next to the packages of the environment."""
+    found = shutil.which('crom')
+    if found:
+        return found
+    for prefix in os.environ.get('AMENT_PREFIX_PATH', '').split(os.pathsep):
+        candidate = os.path.join(prefix, 'bin', 'crom')
+        if prefix and os.access(candidate, os.X_OK):
+            return candidate
+    return None
 
 
-def _namespace_to_log_path(namespace: str) -> str:
-    """Mirror easynav::YTSession::log_path()'s namespace -> filename mapping."""
-    ns = namespace.strip('/')
-    if not ns:
-        return '/tmp/easynav.log'
-    return f'/tmp/easynav_{ns.replace("/", "_")}.log'
-
-
-def _discover_log_path(namespace: str | None = None) -> str | None:
+class TraceStats:
     """
-    Resolve the trace-log path for a running EasyNav instance.
+    Tell what each step and span of EasyNav took, as `crom trace stats --json` says.
 
-    With an explicit namespace, targets that instance directly. Otherwise,
-    auto-discovers among currently-present /tmp/easynav*.log files, picking
-    the most recently modified one if more than one EasyNav instance is
-    running. Returns None if no namespace was given and no log file exists
-    yet (e.g. EasyNav hasn't started).
+    CROM traces every step of every component and the spans inside them (each plugin's
+    update, each costmap filter). Asked in a thread of its own, once a second, over the
+    last `window` seconds, so the screen never waits for it. Only the spans of the
+    components in `namespace` (all of them for '/').
     """
-    if namespace is not None:
-        return _namespace_to_log_path(namespace)
 
-    dated_candidates = []
-    for path in glob.glob(_LOG_GLOB):
+    def __init__(self, namespace: str = '/', window: float = 2.0, period: float = 1.0):
+        self.namespace = namespace.rstrip('/') if namespace not in ('', '/') else ''
+        self.window = window
+        self.period = period
+        self.program = _crom_program()
+        self.error: str | None = (
+            None if self.program else 'crom not found: source the workspace of CROM')
+        self._rows = None
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = None
+
+    def start(self) -> None:
+        if self._thread is None and self.program:
+            self._thread = threading.Thread(target=self._loop, name='trace_stats', daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            rows = self.poll()
+            with self._lock:
+                self._rows = rows
+            self._stop.wait(self.period)
+
+    def latest(self):
+        """Return the last rows read; None before the first answer."""
+        with self._lock:
+            return self._rows
+
+    def poll(self):
+        """Ask `crom` now (it does not wait: it reads what the components kept)."""
+        if not self.program:
+            return []
         try:
-            dated_candidates.append((os.path.getmtime(path), path))
-        except FileNotFoundError:
-            # Deleted/rotated between glob() and getmtime(); skip it.
-            continue
-    if not dated_candidates:
-        return None
-    return max(dated_candidates)[1]
-
-
-# -------- Running stats (Welford) --------
-class RunningStats:
-
-    def __init__(self) -> None:
-        self.n = 0
-        self.mean = 0.0
-        self.M2 = 0.0
-
-    def update(self, x: float) -> None:
-        self.n += 1
-        delta = x - self.mean
-        self.mean += delta / self.n
-        delta2 = x - self.mean
-        self.M2 += delta * delta2
-
-    def as_tuple(self) -> tuple[float, float]:
-        if self.n < 2:
-            return (self.mean, 0.0)
-        return (self.mean, (self.M2 / (self.n - 1)) ** 0.5)
-
-
-def _shorten_name(full: str) -> str:
-    # drop 'easynav::' prefix if present
-    if full.startswith('easynav::'):
-        return full[len('easynav::'):]
-    return full
-
-
-def _sort_key_suffix(full: str) -> tuple[str, str]:
-    # sort by suffix after last '::', then by full short name
-    short = _shorten_name(full)
-    parts = short.split('::')
-    suffix = parts[-1] if parts else short
-    return (suffix, short)
-
-
-class LogReader:
-
-    def __init__(self, namespace: str | None = None):
-        # ---- Time stats state (tailing the log) ----
-        self._log_path = _discover_log_path(namespace)
-        self._log_fh = None
-        self._log_inode = None
-        self._log_pos = 0
-        self._ts_stats: dict[str, dict] = {}
-
-    def _open_log_if_needed(self) -> None:
-        """Open the log file if available, preserving position; handle rotation/truncation."""
-        if self._log_path is None:
-            # No pid was given and no instance was running yet at construction time;
-            # keep looking in case one has started since.
-            self._log_path = _discover_log_path()
-            if self._log_path is None:
-                return
-
+            done = subprocess.run(
+                [self.program, 'trace', 'stats', '--json', '--seconds', str(self.window)],
+                capture_output=True, text=True, timeout=5.0)
+        except (OSError, subprocess.SubprocessError) as e:
+            self.error = f'crom trace stats: {e}'
+            return []
+        if done.returncode != 0:
+            self.error = (done.stderr or done.stdout).strip() or 'crom trace stats failed'
+            return []
         try:
-            st = os.stat(self._log_path)
-        except FileNotFoundError:
-            # file missing: close if we had it
-            if self._log_fh:
-                try:
-                    self._log_fh.close()
-                except Exception:
-                    pass
-            self._log_fh = None
-            self._log_inode = None
-            self._log_pos = 0
-            return
-
-        if self._log_fh is None:
-            # first open: read from start to accumulate history
-            self._log_fh = open(self._log_path, 'r', encoding='utf-8', errors='ignore')
-            self._log_inode = st.st_ino
-            self._log_pos = 0
-            return
-
-        # if inode changed or file shrank: reopen and start from 0
-        try:
-            same_inode = (self._log_inode == st.st_ino)
-            curr_size = st.st_size
-            if (not same_inode) or (curr_size < self._log_pos):
-                try:
-                    self._log_fh.close()
-                except Exception:
-                    pass
-                self._log_fh = open(self._log_path, 'r', encoding='utf-8', errors='ignore')
-                self._log_inode = st.st_ino
-                self._log_pos = 0
-        except Exception:
-            pass
-
-    def _accum_sample(self, name: str, start_ns: int, end_ns: int) -> None:
-        d = self._ts_stats.get(name)
-        if d is None:
-            d = {
-                'exec': RunningStats(),     # ms
-                'elapsed': RunningStats(),  # ms
-                'freq': RunningStats(),     # Hz
-                'last_start': None,         # ns
-            }
-            self._ts_stats[name] = d
-
-        # Execution time in ms (ns -> ms)
-        exec_ns = max(0, end_ns - start_ns)
-        exec_ms = exec_ns / 1_000_000.0
-        d['exec'].update(exec_ms)
-
-        last_start = d['last_start']
-        d['last_start'] = start_ns
-
-        # Elapsed between consecutive starts (period) in ms; frequency in Hz
-        if last_start is not None:
-            elapsed_ns = max(0, start_ns - last_start)
-            elapsed_ms = elapsed_ns / 1_000_000.0
-            d['elapsed'].update(elapsed_ms)
-            if elapsed_ns > 0:
-                freq_hz = 1_000_000_000.0 / elapsed_ns
-                d['freq'].update(freq_hz)
-
-    def poll_time_stats_log(self):
-        """Read new lines from the log and update the Time stats table."""
-        self._open_log_if_needed()
-        if self._log_fh is None:
-            # No file; render empty (or keep previous). Here we keep previous.
-            return
-
-        # seek to last known position and read what’s new
-        try:
-            self._log_fh.seek(self._log_pos)
-            for line in self._log_fh:
-                m = _LOG_RE.match(line)
-                if not m:
-                    continue
-                name = m.group('name')
-                start_ns = int(m.group('start'))
-                end_ns = int(m.group('end'))
-                self._accum_sample(name, start_ns, end_ns)
-            self._log_pos = self._log_fh.tell()
-        except Exception:
-            # On any IO/parsing error, do not crash the UI
-            return
-
-        # Build rows from accumulators
-        rows = []
-        for full_name, d in sorted(self._ts_stats.items(), key=lambda kv: _sort_key_suffix(kv[0])):
-            short = _shorten_name(full_name)
-            exec_mean, exec_std = d['exec'].as_tuple()            # ms
-            elap_mean, elap_std = d['elapsed'].as_tuple()         # ms
-            freq_mean, freq_std = d['freq'].as_tuple()            # Hz
-            rows.append((short, (exec_mean, exec_std),
-                         (elap_mean, elap_std), (freq_mean, freq_std)))
-
-        return rows
+            spans = json.loads(done.stdout)
+        except ValueError as e:
+            self.error = f'crom trace stats: not JSON ({e})'
+            return []
+        self.error = None
+        return self.of_namespace(spans, self.namespace)
 
     @staticmethod
-    def rows2text(rows) -> str:
-        """Build a plain-text table."""
-        headers = [
-            'function name',
-            'execution time (ms)',
-            'elapsed (ms)',
-            'frequency (Hz)',
-        ]
+    def of_namespace(spans, namespace: str):
+        """Return the spans of the components in `namespace` ('' for all), by name."""
+        mine = [s for s in spans if not namespace or s['span'].startswith(namespace + '/')]
+        return sorted(mine, key=lambda s: s['span'])
 
-        # Normalize input (handle None)
-        rows = rows or []
+    @staticmethod
+    def rows2text(rows, error: str | None = None) -> str:
+        """Make a table of the spans: rate, time taken, shortest-longest period, lateness."""
+        def ms(value):
+            return '-' if value is None else f'{value / 1e6:.3f}'
 
-        # Format data rows
+        headers = ['span', 'Hz', 'time avg (ms)', 'max', 'p99', 'period (ms)', 'late max (ms)']
         data = []
-        for name, exec_t, elapsed, freq in rows:
-            e_mean, e_std = exec_t      # ms
-            l_mean, l_std = elapsed     # ms
-            f_mean, f_std = freq        # Hz
+        for r in rows or []:
+            low, high = r.get('period_min_ns'), r.get('period_max_ns')
+            period = '-' if low is None or high is None else f'{ms(low)}-{ms(high)}'
             data.append([
-                f'{name}',
-                f'{e_mean:.3f} ± {e_std:.3f}',
-                f'{l_mean:.3f} ± {l_std:.3f}',
-                f'{f_mean:.2f} ± {f_std:.2f}',
+                r['span'],
+                '-' if r.get('hz') is None else f"{r['hz']:.1f}",
+                ms(r.get('time_avg_ns')), ms(r.get('time_max_ns')), ms(r.get('time_p99_ns')),
+                period, ms(r.get('late_max_ns')),
             ])
-
-        # Compute column widths based on headers + data
-        matrix = [headers] + data if data else [headers]
-        cols = list(zip(*matrix))
-        widths = [max(len(str(cell)) for cell in col) for col in cols]
+        widths = [max(len(str(c)) for c in col) for col in zip(*([headers] + data))]
 
         def fmt_row(cells):
             return ' | '.join(str(c).ljust(w) for c, w in zip(cells, widths))
 
-        sep = '-+-'.join('-' * w for w in widths)
-
-        lines = [fmt_row(headers), sep]
-        for row in data:
-            lines.append(fmt_row(row))
-
-        # If there is no data, still return header and separator
+        lines = [fmt_row(headers), '-+-'.join('-' * w for w in widths)]
+        lines += [fmt_row(row) for row in data]
+        if error:
+            lines.append(error)
+        elif not data:
+            lines.append('Nothing traced yet')
         return '\n'.join(lines)
+
+
+# ---------- What was the NavState: every "<topic>/stringview" ----------
+
+STRINGVIEW_SUFFIX = '/stringview'
+
+
+class StringViewsProcessor:
+    """
+    Show the text of what EasyNav knows: every topic that ends in "/stringview".
+
+    EasyNav writes on "<topic>/stringview" what each of its topics says (what the NavState
+    printers said), latched and only while somebody reads it. They are found as they appear
+    and shown in the order of their names.
+    """
+
+    def __init__(self, node, callback=None):
+        self.node = node
+        self.callback = callback
+        self.texts: dict[str, str] = {}
+        self.subs = {}
+        self.qos = QoSProfile(
+            depth=1, reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL)
+
+    def discover(self) -> None:
+        """Subscribe to the views that appeared since the last call."""
+        for name, types in self.node.get_topic_names_and_types():
+            if name.endswith(STRINGVIEW_SUFFIX) and name not in self.subs and \
+                    'std_msgs/msg/String' in types:
+                self.subs[name] = self.node.create_subscription(
+                    String, name, lambda msg, topic=name: self._on_text(topic, msg), self.qos)
+
+    def _on_text(self, topic: str, msg: String) -> None:
+        self.texts[topic] = msg.data
+        if self.callback:
+            self.callback()
+
+    @staticmethod
+    def render(texts: dict) -> str:
+        """Render every view, in the order of the names of their topics."""
+        if not texts:
+            return 'Waiting for "<topic>/stringview" topics…'
+        blocks = []
+        for topic in sorted(texts):
+            blocks.append(f'[b]{escape(topic[:-len(STRINGVIEW_SUFFIX)])}[/b]\n'
+                          f'{escape(texts[topic])}')
+        return '\n\n'.join(blocks)
+
+    def destroy(self) -> None:
+        for sub in self.subs.values():
+            self.node.destroy_subscription(sub)
+        self.subs.clear()

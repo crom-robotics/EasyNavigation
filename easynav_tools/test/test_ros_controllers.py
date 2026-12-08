@@ -14,6 +14,7 @@
 
 """Unit tests for easynav_tools utility functions (no ROS node required)."""
 
+import json
 import math
 
 from builtin_interfaces.msg import Duration
@@ -23,12 +24,10 @@ from easynav_tools.controller.ros_controllers import (
     _fmt_duration,
     _fmt_pose,
     _quat_to_yaw,
-    _shorten_name,
-    _sort_key_suffix,
     EasyNavControlProcessor,
     GoalManagerInfoProcessor,
-    LogReader,
-    RunningStats,
+    StringViewsProcessor,
+    TraceStats,
     TwistProcessor,
     TwistStampedProcessor,
 )
@@ -364,141 +363,95 @@ def test_fmt_pose_fallback_on_bad_input():
 
 
 # ─────────────────────────────────────────────────────────────────────
-# _shorten_name
+# TraceStats: what CROM traced of every step and span
 # ─────────────────────────────────────────────────────────────────────
 
-def test_shorten_name_removes_easynav_prefix():
-    assert _shorten_name('easynav::MyClass::method') == 'MyClass::method'
+SPANS = [
+    {'span': '/robot1/planner_node:astar.update', 'count': 9, 'hz': 3.0,
+     'time_avg_ns': 623600, 'time_max_ns': 754600, 'time_p99_ns': 754600,
+     'period_avg_ns': 332850000, 'period_min_ns': 325690000, 'period_max_ns': 338940000,
+     'late_max_ns': None},
+    {'span': '/robot1/controller_node:rt', 'count': 90, 'hz': 30.0,
+     'time_avg_ns': 25700, 'time_max_ns': 77400, 'time_p99_ns': 61100,
+     'period_avg_ns': 33320000, 'period_min_ns': 29650000, 'period_max_ns': 35580000,
+     'late_max_ns': 258600},
+    {'span': '/robot2/controller_node:rt', 'count': 1, 'hz': None,
+     'time_avg_ns': 1000, 'time_max_ns': 1000, 'time_p99_ns': 1000,
+     'period_avg_ns': None, 'period_min_ns': None, 'period_max_ns': None,
+     'late_max_ns': None},
+]
 
 
-def test_shorten_name_no_prefix_unchanged():
-    assert _shorten_name('OtherNamespace::func') == 'OtherNamespace::func'
-
-
-def test_shorten_name_plain_string():
-    assert _shorten_name('plain') == 'plain'
-
-
-def test_shorten_name_only_prefix():
-    assert _shorten_name('easynav::') == ''
-
-
-# ─────────────────────────────────────────────────────────────────────
-# _sort_key_suffix
-# ─────────────────────────────────────────────────────────────────────
-
-def test_sort_key_suffix_with_easynav_prefix():
-    key = _sort_key_suffix('easynav::NS::MyCls')
-    assert key == ('MyCls', 'NS::MyCls')
-
-
-def test_sort_key_suffix_no_prefix():
-    key = _sort_key_suffix('NS::Func')
-    assert key == ('Func', 'NS::Func')
-
-
-def test_sort_key_suffix_plain():
-    key = _sort_key_suffix('plain')
-    assert key == ('plain', 'plain')
-
-
-def test_sort_key_suffix_ordering():
-    names = ['easynav::B::Zeta', 'easynav::A::Alpha', 'easynav::C::Zeta']
-    sorted_names = sorted(names, key=_sort_key_suffix)
-    # Primary sort by suffix: Alpha < Zeta; within same suffix sort by short name
-    assert sorted_names[0] == 'easynav::A::Alpha'
-    assert sorted_names[1] in ('easynav::B::Zeta', 'easynav::C::Zeta')
-
-
-# ─────────────────────────────────────────────────────────────────────
-# RunningStats (Welford online algorithm)
-# ─────────────────────────────────────────────────────────────────────
-
-def test_running_stats_empty_returns_zero():
-    rs = RunningStats()
-    mean, std = rs.as_tuple()
-    assert mean == 0.0
-    assert std == 0.0
-
-
-def test_running_stats_single_sample():
-    rs = RunningStats()
-    rs.update(5.0)
-    mean, std = rs.as_tuple()
-    assert mean == 5.0
-    assert std == 0.0
-
-
-def test_running_stats_two_samples():
-    rs = RunningStats()
-    rs.update(2.0)
-    rs.update(4.0)
-    mean, std = rs.as_tuple()
-    assert abs(mean - 3.0) < 1e-9
-    assert abs(std - math.sqrt(2.0)) < 1e-6
-
-
-def test_running_stats_five_samples():
-    rs = RunningStats()
-    values = [1.0, 2.0, 3.0, 4.0, 5.0]
-    for v in values:
-        rs.update(v)
-    mean, std = rs.as_tuple()
-    expected_mean = 3.0
-    expected_std = math.sqrt(2.5)  # sample std: sqrt(10/4)
-    assert abs(mean - expected_mean) < 1e-9
-    assert abs(std - expected_std) < 1e-6
-
-
-def test_running_stats_constant_sequence():
-    rs = RunningStats()
-    for _ in range(5):
-        rs.update(7.0)
-    mean, std = rs.as_tuple()
-    assert abs(mean - 7.0) < 1e-9
-    assert abs(std) < 1e-9
-
-
-# ─────────────────────────────────────────────────────────────────────
-# LogReader.rows2text
-# ─────────────────────────────────────────────────────────────────────
-
-def test_logReader_rows2text_empty_list():
-    text = LogReader.rows2text([])
-    assert 'function name' in text
-    assert 'execution time' in text
-
-
-def test_logReader_rows2text_none_input():
-    text = LogReader.rows2text(None)
-    assert 'function name' in text
-
-
-def test_logReader_rows2text_contains_data():
-    rows = [
-        ('my_func', (1.234, 0.012), (100.0, 5.0), (10.0, 0.5)),
-        ('other',   (0.5,   0.01),  (50.0,  1.0), (20.0, 0.1)),
-    ]
-    text = LogReader.rows2text(rows)
-    assert 'my_func' in text
-    assert 'other' in text
-    assert '±' in text
-
-
-def test_logReader_rows2text_separator_present():
-    rows = [('func', (1.0, 0.1), (10.0, 1.0), (5.0, 0.5))]
-    text = LogReader.rows2text(rows)
-    # Should contain separator line
-    assert '-' in text
-
-
-def test_logReader_rows2text_column_widths_align():
-    rows = [
-        ('short', (0.1, 0.01), (1.0, 0.1), (100.0, 5.0)),
-        ('a_very_long_function_name', (0.1, 0.01), (1.0, 0.1), (100.0, 5.0)),
-    ]
-    text = LogReader.rows2text(rows)
+def test_trace_stats_table_in_milliseconds_with_dashes_where_there_is_none():
+    text = TraceStats.rows2text(SPANS)
     lines = text.split('\n')
-    # All lines should have the same length (padded columns)
-    lengths = [len(line) for line in lines]
-    assert len(set(lengths)) == 1
+    assert lines[0].split(' | ')[0].strip() == 'span'
+    assert 'time avg (ms)' in lines[0] and 'late max (ms)' in lines[0]
+    rt = next(line for line in lines if line.startswith('/robot1/controller_node:rt'))
+    cells = [c.strip() for c in rt.split(' | ')]
+    assert cells[1:] == ['30.0', '0.026', '0.077', '0.061', '29.650-35.580', '0.259']
+    once = next(line for line in lines if line.startswith('/robot2'))
+    assert [c.strip() for c in once.split(' | ')][1] == '-'
+    assert [c.strip() for c in once.split(' | ')][5] == '-', 'seen once: no period'
+    # Every line as wide as the others: columns that align.
+    assert len({len(line) for line in lines}) == 1
+
+
+def test_trace_stats_table_says_why_it_is_empty():
+    assert TraceStats.rows2text([]).endswith('Nothing traced yet')
+    assert TraceStats.rows2text(None).endswith('Nothing traced yet')
+    assert TraceStats.rows2text([], 'crom not found').endswith('crom not found')
+
+
+def test_trace_stats_only_the_spans_of_its_namespace_in_order():
+    mine = TraceStats.of_namespace(SPANS, '/robot1')
+    assert [s['span'] for s in mine] == [
+        '/robot1/controller_node:rt', '/robot1/planner_node:astar.update']
+    assert len(TraceStats.of_namespace(SPANS, '')) == 3
+    assert TraceStats('/').namespace == '' and TraceStats('/robot1/').namespace == '/robot1'
+
+
+def _fake_crom(tmp_path, body):
+    program = tmp_path / 'crom'
+    program.write_text('#!/bin/sh\n' + body + '\n')
+    program.chmod(0o755)
+    return str(program)
+
+
+def test_trace_stats_asks_crom_and_tells_when_it_cannot(tmp_path):
+    stats = TraceStats('/robot1')
+    stats.program = _fake_crom(tmp_path, "echo '" + json.dumps(SPANS) + "'")
+    assert [s['span'] for s in stats.poll()] == [
+        '/robot1/controller_node:rt', '/robot1/planner_node:astar.update']
+    assert stats.error is None
+    stats.program = _fake_crom(tmp_path, 'echo "no domain" >&2; exit 1')
+    assert stats.poll() == [] and stats.error == 'no domain'
+    stats.program = _fake_crom(tmp_path, 'echo not json')
+    assert stats.poll() == [] and 'not JSON' in stats.error
+    stats.program = None
+    assert stats.poll() == []
+
+
+# ─────────────────────────────────────────────────────────────────────
+# StringViewsProcessor: what was the NavState
+# ─────────────────────────────────────────────────────────────────────
+
+def test_stringviews_in_the_order_of_their_topics():
+    text = StringViewsProcessor.render({
+        '/plan/stringview': 'Path with 3 poses',
+        '/goals/stringview': 'Goals 1 with :',
+        '/odometry/filtered/stringview': 'Odometry with pose: (x: 1.000)',
+    })
+    order = [text.index(name) for name in (
+        '[b]/goals[/b]', '[b]/odometry/filtered[/b]', '[b]/plan[/b]')]
+    assert order == sorted(order)
+    assert 'Path with 3 poses' in text
+
+
+def test_stringviews_text_is_not_taken_as_markup():
+    text = StringViewsProcessor.render({'/x/stringview': 'in frame [map]'})
+    assert 'in frame \\[map]' in text
+
+
+def test_stringviews_says_it_waits_when_there_are_none():
+    assert 'stringview' in StringViewsProcessor.render({})

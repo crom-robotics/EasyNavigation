@@ -81,7 +81,10 @@ bool
 SystemNode::on_transition(crom::Transition transition)
 {
   if (transition == crom::Transition::Configure) {
-    return configure_or_undo([this] {return on_configure();}, [] {});
+    return configure_or_undo([this] {return on_configure();}, [this] {views_.reset();});
+  }
+  if (transition == crom::Transition::Cleanup || transition == crom::Transition::Shutdown) {
+    views_.reset();
   }
   // The other nodes do their part; the goal manager is kept (see on_configure()).
   return true;
@@ -113,6 +116,11 @@ SystemNode::on_configure()
 
   // Before the other nodes: their code for configure reads it.
   configure_robot_geometry();
+
+  if (stringview_freq_ > 0.0) {
+    views_ = std::make_unique<StringViews>(
+      *this, controller_node_->param("use_cmd_vel_stamped", false).get());
+  }
 
   // Kept across cleanup and configure: a reconfiguration does not lose the mission.
   if (!goal_manager_) {
@@ -183,6 +191,8 @@ SystemNode::check_system_parameters()
   freq_ = param("freq", 200.0).get();
   check("rt_freq", rt_freq_, rt_freq_ > 0.0, "> 0");
   check("freq", freq_, freq_ > 0.0, "> 0");
+  stringview_freq_ = param("stringview_freq", 5.0).get();
+  check("stringview_freq", stringview_freq_, stringview_freq_ >= 0.0, ">= 0, 0: none");
 
   const RobotGeometry defaults;
   const double radius = param("robot_geometry.radius", defaults.radius).get();
@@ -245,6 +255,7 @@ SystemNode::check_stage_rates()
   check("maps_manager_node", "freq", maps_manager_node_->get_frequency(), false);
   check("planner_node", "freq", planner_node_->get_frequency(), false);
   check("recovery_node", "freq", recovery_node_->get_frequency(), false);
+  check("system_node", "stringview_freq", stringview_freq_, false);
   return valid;
 }
 
@@ -391,6 +402,15 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
       *recovery_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
         recovery_node_->cycle(cycle);
       }).hz(recovery_node_->get_frequency());
+    // For people, after everything: what each topic says, as text.
+    if (stringview_freq_ > 0.0) {
+      sequence.add(
+        *this, crom::Inputs(), [&](crom::Cycle & cycle) {
+          if (views_) {
+            views_->update(cycle);
+          }
+        }).cycle(kViewsCycle).hz(stringview_freq_);
+    }
 
     auto schedule = crom::Schedule::hz(freq_);
     if (max_cycles) {
