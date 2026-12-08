@@ -43,7 +43,7 @@ namespace easynav
  * It is the server side of the navigation control protocol ("easynav_control"): update(),
  * called in every cycle of the system, attends the control messages and the goal poses
  * ("goal_pose") that arrived since the last one, follows the progress of the mission against
- * the robot pose on "/odometry/filtered", and tells about it: feedback and the end of the mission on
+ * the robot pose on "odometry/filtered", and tells about it: feedback and the end of the mission on
  * "easynav_control", and a summary on "easynav_manager_info".
  */
 class GoalManager
@@ -238,26 +238,26 @@ private:
   /// @brief Atomic: also released from a transition (recovery system unloaded).
   std::atomic<bool> progress_held_ {false};
 
-  /// @brief What the rest of the navigation is told: "/navigation_state", on any change.
+  /// @brief What the rest of the navigation is told: "navigation_state", on any change.
   crom::Out<easynav_interfaces::msg::NavigationState> navigation_state_out_;
 
-  /// @brief What was last published on "/navigation_state"; nothing yet at first.
+  /// @brief What was last published on "navigation_state"; nothing yet at first.
   std::optional<easynav_interfaces::msg::NavigationState> published_navigation_state_;
 
-  /// @brief Publishes state, pause and tolerances on "/navigation_state" if they changed.
+  /// @brief Publishes state, pause and tolerances on "navigation_state" if they changed.
   void publish_navigation_state(std::int64_t now_ns);
 
 
-  /// @brief The goals, for the planner: "/goals", published whenever they change.
+  /// @brief The goals, for the planner: "goals", published whenever they change.
   crom::Out<nav_msgs::msg::Goals> goals_out_;
 
-  /// @brief Where the robot is: "/odometry/filtered".
+  /// @brief Where the robot is: "odometry/filtered".
   crom::In<nav_msgs::msg::Odometry> robot_pose_in_;
 
-  /// @brief Revision of goals_ last published on "/goals"; none yet at first.
+  /// @brief Revision of goals_ last published on "goals"; none yet at first.
   std::optional<uint64_t> published_goals_revision_;
 
-  /// @brief Publishes goals_ on "/goals" if they changed since they were last published.
+  /// @brief Publishes goals_ on "goals" if they changed since they were last published.
   void publish_goals();
 
   /// @brief What update() does before the goals are published.

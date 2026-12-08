@@ -46,12 +46,12 @@ namespace easynav
  * "sensors" lists them. Each one has a topic ("<sensor>.topic"), a type ("<sensor>.type") and
  * a handler plugin ("<sensor>.plugin", or the one that goes with its type) that reads its
  * input and keeps its perception. A sensor of points publishes it, with a writer of its own,
- * on "/perceptions/points", or on "/perceptions/<group>" if "<sensor>.group" says so.
+ * on "perceptions/points", or on "/perceptions/<group>" if "<sensor>.group" says so.
  *
  * There are no callbacks. In each real-time cycle of the node (its cycles "rt") every
  * handler looks at what arrived on its input, and the node checks how old each perception
  * is: one older than "forget_time" (s) is not valid any more, and nobody uses it until new
- * data arrives ("/diagnostics" tells which). In its main cycles the node publishes
+ * data arrives ("diagnostics" tells which). In its main cycles the node publishes
  * the points of every sensor together, on "sensors_node/perceptions", while somebody reads.
  */
 class SensorsNode : public crom::Component
@@ -103,7 +103,7 @@ private:
   std::vector<DataState> data_states_;
   // Whether some data is stamped hours away from now: another clock.
   bool other_clock_ {false};
-  // How up to date the sensors are, when it changes: "/diagnostics".
+  // How up to date the sensors are, when it changes: "diagnostics".
   std::optional<crom::Out<diagnostic_msgs::msg::DiagnosticArray>> diagnostics_;
   bool data_age_reported_ {false};
 
@@ -113,7 +113,7 @@ private:
   std::vector<PointPerceptionsReader> fused_readers_;
   std::mutex fused_readers_mutex_;
 
-  // The perception of each sensor of points, on "/perceptions/points" (or "/perceptions/<group>"),
+  // The perception of each sensor of points, on "perceptions/points" (or "/perceptions/<group>"),
   // one writer per sensor; by the index of its handler, none for the others. Published from the
   // real-time cycle when there is a new one, and empty once when it grows old.
   void publish_perceptions(const std::vector<std::shared_ptr<PerceptionHandler>> & handlers);

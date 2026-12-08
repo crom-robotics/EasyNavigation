@@ -29,7 +29,7 @@ namespace easynav
 /**
  * @class PlannerMethodBase
  * @brief Base class for path planning methods: in each cycle they give the path to the goals
- * (set_path()), which their node checks and publishes on "/plan", at "<plugin>.freq".
+ * (set_path()), which their node checks and publishes on "plan", at "<plugin>.freq".
  */
 class PlannerMethodBase : public MethodBase
 {
@@ -45,7 +45,7 @@ public:
   [[nodiscard]] std::optional<nav_msgs::msg::Path> take_path();
 
 protected:
-  /// @brief The path to the goals: what the node publishes on "/plan" after this update.
+  /// @brief The path to the goals: what the node publishes on "plan" after this update.
   /// An empty path means there is nothing to follow.
   void set_path(const nav_msgs::msg::Path & path) {path_ = path;}
 

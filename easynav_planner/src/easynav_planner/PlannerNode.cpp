@@ -60,9 +60,9 @@ PlannerNode::on_configure()
 {
   if (!planner_.configure()) {return false;}
   diagnostics_.emplace(
-    connect_out<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics"));
+    connect_out<diagnostic_msgs::msg::DiagnosticArray>("diagnostics"));
   plan_.emplace(
-    connect_out<nav_msgs::msg::Path>("/plan",
+    connect_out<nav_msgs::msg::Path>("plan",
       crom::Options::with_capacity(kPlanCapacity)));
   return true;
 }

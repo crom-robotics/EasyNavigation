@@ -28,8 +28,8 @@ namespace easynav
 LocalizerNode::LocalizerNode(const NodeArguments & arguments)
 : crom::Component(make_component("localizer_node", arguments)),
   localizer_(*this, "easynav_core", "easynav::LocalizerMethodBase", "localizer_types"),
-  pose_rt_out_(connect_out<nav_msgs::msg::Odometry>("/odometry/filtered")),
-  pose_out_(connect_out<nav_msgs::msg::Odometry>("/odometry/filtered"))
+  pose_rt_out_(connect_out<nav_msgs::msg::Odometry>("odometry/filtered")),
+  pose_out_(connect_out<nav_msgs::msg::Odometry>("odometry/filtered"))
 {
 }
 

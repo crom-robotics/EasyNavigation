@@ -26,7 +26,7 @@ namespace easynav
 /**
  * @class MapsManagerBase
  * @brief Base class for map management methods: they keep and publish the maps the other
- * components use (e.g. "/map" and "/global_costmap/costmap_raw"), at "<plugin>.freq".
+ * components use (e.g. "map" and "global_costmap/costmap_raw"), at "<plugin>.freq".
  */
 class MapsManagerBase : public MethodBase
 {

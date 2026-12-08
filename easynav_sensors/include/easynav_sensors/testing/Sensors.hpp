@@ -36,7 +36,7 @@ namespace testing
 {
 
 /// What a sensors node does: the perception of each sensor (by its name) on
-/// "/perceptions/points", one writer per sensor; one that is not valid goes out empty.
+/// "perceptions/points", one writer per sensor; one that is not valid goes out empty.
 class Sensors
 {
 public:

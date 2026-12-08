@@ -64,7 +64,7 @@ public:
   void cycle(crom::Cycle & cycle);
 
   /// @brief What cycle_rt() (`realtime`) and cycle() do with the pose their method gives:
-  /// a valid one (LocalizerMethodBase::is_valid_pose) is published on "/odometry/filtered";
+  /// a valid one (LocalizerMethodBase::is_valid_pose) is published on "odometry/filtered";
   /// one that is not is reported, and not published.
   void give(const nav_msgs::msg::Odometry & pose, bool realtime);
 

@@ -61,7 +61,7 @@ public:
   void cycle(crom::Cycle & cycle);
 
   /// @brief What cycle() does with the path its method gives: checks it (a path that is not
-  /// finite is emptied, and reported) and publishes it on "/plan".
+  /// finite is emptied, and reported) and publishes it on "plan".
   void give(nav_msgs::msg::Path path);
 
 protected:
@@ -69,17 +69,17 @@ protected:
   bool on_cleanup();
 
 private:
-  // Largest path "/plan" takes.
+  // Largest path "plan" takes.
   static constexpr std::size_t kPlanCapacity = 4 * 1024 * 1024;
 
   // Empties a path that is not finite, and reports it ("diagnostics.path").
   void check_path(nav_msgs::msg::Path & path);
 
-  // Publishes on "/plan"; a path that cannot be published is replaced by an empty one.
+  // Publishes on "plan"; a path that cannot be published is replaced by an empty one.
   void publish(const nav_msgs::msg::Path & path);
 
   std::optional<crom::Out<nav_msgs::msg::Path>> plan_;
-  // What goes wrong, for whoever looks: "/diagnostics".
+  // What goes wrong, for whoever looks: "diagnostics".
   std::optional<crom::Out<diagnostic_msgs::msg::DiagnosticArray>> diagnostics_;
 
   // Nothing until the first path that is not finite.

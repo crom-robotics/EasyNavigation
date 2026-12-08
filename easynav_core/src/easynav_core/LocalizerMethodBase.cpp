@@ -68,7 +68,7 @@ void
 LocalizerMethodBase::initialize(crom::Component & component, const std::string & plugin_name)
 {
   // Connecting takes the component, which a cycle of it may hold: so not from an update.
-  last_pose_in_.emplace(component.connect<nav_msgs::msg::Odometry>("/odometry/filtered"));
+  last_pose_in_.emplace(component.connect<nav_msgs::msg::Odometry>("odometry/filtered"));
   MethodBase::initialize(component, plugin_name);
 }
 

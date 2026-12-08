@@ -34,7 +34,7 @@ namespace easynav
 {
 
 /// The topic of the point perceptions of the sensors in no group.
-constexpr char kPointPerceptionsTopic[] = "/perceptions/points";
+constexpr char kPointPerceptionsTopic[] = "perceptions/points";
 
 /**
  * @class PointPerceptionsReader

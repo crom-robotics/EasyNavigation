@@ -100,10 +100,10 @@ GoalManager::GoalManager(crom::Component & component)
   goal_pose_in_(component.connect<geometry_msgs::msg::PoseStamped>("goal_pose")),
   info_out_(component.connect_out<easynav_interfaces::msg::GoalManagerInfo>(
       "easynav_manager_info")),
-  goals_out_(component.connect_out<nav_msgs::msg::Goals>("/goals")),
-  robot_pose_in_(component.connect<nav_msgs::msg::Odometry>("/odometry/filtered")),
+  goals_out_(component.connect_out<nav_msgs::msg::Goals>("goals")),
+  robot_pose_in_(component.connect<nav_msgs::msg::Odometry>("odometry/filtered")),
   navigation_state_out_(component.connect_out<easynav_interfaces::msg::NavigationState>(
-      "/navigation_state"))
+      "navigation_state"))
 {
   // No goals yet: what a previous instance left on /goals is not followed any more.
   publish_goals();

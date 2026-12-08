@@ -20,6 +20,8 @@
 
 #include "gtest/gtest.h"
 
+#include "easynav_interfaces/msg/navigation_state.hpp"
+
 #include "geometry_msgs/msg/twist.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 
@@ -83,6 +85,27 @@ TEST_F(SystemNodeTest, ItIsSevenComponentsWithOneLifeCycle)
   // Each one already follows the system.
   EXPECT_THROW(system.sensors_node().follow(system), crom::Error);
   EXPECT_EQ(system.planner_node().state(), crom::State::Unconfigured);
+}
+
+TEST_F(SystemNodeTest, LaunchedInANamespaceAllOfItGoesThere)
+{
+  // As a launch file with a namespace does: every component, and every topic it uses.
+  auto in_robot1 = arguments();
+  in_robot1.insert(in_robot1.end(), {"-r", "__ns:=/robot1"});
+  SystemNode system(in_robot1);
+  for (crom::Component * node : std::initializer_list<crom::Component *>{&system,
+      &system.controller_node(), &system.localizer_node(), &system.maps_manager_node(),
+      &system.planner_node(), &system.recovery_node(), &system.sensors_node()})
+  {
+    EXPECT_EQ(node->node_namespace(), "/robot1") << node->name();
+  }
+  crom::Component outside("outside", "/", Parameters().arguments());
+  auto mine = outside.connect<easynav_interfaces::msg::NavigationState>("/robot1/navigation_state");
+  auto root = outside.connect<easynav_interfaces::msg::NavigationState>("/navigation_state");
+  const auto result = system.run(5);
+  ASSERT_TRUE(result.ok) << result.reason;
+  EXPECT_NE(mine.get(), nullptr) << "its state, in its namespace";
+  EXPECT_EQ(root.get(), nullptr) << "nothing in the root namespace";
 }
 
 TEST_F(SystemNodeTest, EveryNodeIsTakenThroughEachTransitionAndBack)

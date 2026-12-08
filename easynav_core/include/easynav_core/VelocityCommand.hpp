@@ -31,11 +31,11 @@ enum class VelocitySource
 
 /// @brief Where a command that takes over the robot's motion is proposed
 /// (geometry_msgs/TwistStamped): each message is taken once.
-constexpr char kTakeoverVelocityTopic[] = "/cmd_vel_takeover";
+constexpr char kTakeoverVelocityTopic[] = "cmd_vel_takeover";
 
 /// @brief Where an emergency override is proposed (geometry_msgs/TwistStamped): each
 /// message is taken once, published as is.
-constexpr char kOverrideVelocityTopic[] = "/cmd_vel_override";
+constexpr char kOverrideVelocityTopic[] = "cmd_vel_override";
 
 }  // namespace easynav
 

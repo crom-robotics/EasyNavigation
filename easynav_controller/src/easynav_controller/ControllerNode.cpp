@@ -80,7 +80,7 @@ bool is_finite(const geometry_msgs::msg::Twist & t)
 
 ControllerNode::ControllerNode(const NodeArguments & arguments)
 : crom::Component(make_component("controller_node", arguments)),
-  pose_contract_(connect<nav_msgs::msg::Odometry>("/odometry/filtered")),
+  pose_contract_(connect<nav_msgs::msg::Odometry>("odometry/filtered")),
   controller_(*this, "easynav_core", "easynav::ControllerMethodBase", "controller_types")
 {
   read_parameters();
@@ -139,7 +139,7 @@ ControllerNode::on_configure()
   override_in_.emplace(
     connect<geometry_msgs::msg::TwistStamped>(kOverrideVelocityTopic));
   navigation_in_.emplace(
-    connect<easynav_interfaces::msg::NavigationState>("/navigation_state"));
+    connect<easynav_interfaces::msg::NavigationState>("navigation_state"));
 
   // The robot was left stopped (see stop_robot()).
   smoother_.reset();

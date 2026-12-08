@@ -161,7 +161,7 @@ SensorsNode::on_configure()
     data_states_.assign(handler_list_.size(), DataState::NO_DATA);
     data_age_reported_ = false;
     diagnostics_.emplace(
-      connect_out<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics"));
+      connect_out<diagnostic_msgs::msg::DiagnosticArray>("diagnostics"));
     // A writer of its own for each sensor of points, on the topic of its group.
     perception_outs_.clear();
     perception_outs_.resize(handler_list_.size());
@@ -175,7 +175,7 @@ SensorsNode::on_configure()
         param(handler_list_[i]->get_sensor_name() + ".group", std::string()).get();
       perception_outs_[i].emplace(
         connect_out<sensor_msgs::msg::PointCloud2>(
-          group.empty() ? std::string(kPointPerceptionsTopic) : "/perceptions/" + group,
+          group.empty() ? std::string(kPointPerceptionsTopic) : "perceptions/" + group,
           crom::Options::with_capacity(PointPerceptionHandler::kCloudCapacity)));
     }
   }

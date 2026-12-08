@@ -50,8 +50,8 @@ namespace easynav
  *   rate ("<name>.rt_freq"). The command it gives (set_command()) is proposed as the command
  *   of the controller.
  * - "cmd_vel": in every real-time cycle, after the recovery system had its say, the command
- *   is selected (VelocityMux: override on "/cmd_vel_override" > takeover on
- *   "/cmd_vel_takeover" > pause on "/navigation_state" > controller), smoothed within the
+ *   is selected (VelocityMux: override on "cmd_vel_override" > takeover on
+ *   "cmd_vel_takeover" > pause on "navigation_state" > controller), smoothed within the
  *   robot limits (except an override) and published on "cmd_vel" (or "cmd_vel_stamped", see
  *   "use_cmd_vel_stamped"). This is the only place where a velocity command leaves EasyNav.
  *
@@ -59,7 +59,7 @@ namespace easynav
  *
  * The robot is never left with a command nobody stands behind: a command that is not finite
  * is not published; the controller only computes with a robot pose at most "pose_max_age"
- * seconds old (a freshness contract on "/odometry/filtered", see pose_contract()); if nobody
+ * seconds old (a freshness contract on "odometry/filtered", see pose_contract()); if nobody
  * proposes a command for "cmd_timeout" seconds the robot is braked to a stop; and when EasyNav is deactivated or shut down it is braked within its deceleration
  * limits, and the last command published is an exact zero.
  */
@@ -97,7 +97,7 @@ public:
     mux_.propose(source, cmd);
   }
 
-  /// @brief The robot pose the controller stage needs: "/odometry/filtered", with a
+  /// @brief The robot pose the controller stage needs: "odometry/filtered", with a
   /// freshness contract of "pose_max_age" seconds. Declared as an input of the stage, its
   /// cycles are held while the pose is older (no localizer, or a stuck one): nobody proposes a
   /// command, and the robot is braked when "cmd_timeout" passes. `crom why` tells it.

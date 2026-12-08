@@ -34,7 +34,7 @@ namespace easynav
  * @class LocalizerMethodBase
  * @brief Base class for localization methods: they give the pose of the robot (a
  * nav_msgs/Odometry in the map frame, set_pose()), which their node publishes on
- * "/odometry/filtered", with a real-time update at "<plugin>.rt_freq" and another at
+ * "odometry/filtered", with a real-time update at "<plugin>.rt_freq" and another at
  * "<plugin>.freq".
  */
 class LocalizerMethodBase : public MethodBase
@@ -62,7 +62,7 @@ public:
 
 protected:
   /// @brief The pose of the robot in the map, with its velocity: what the node publishes on
-  /// "/odometry/filtered" after this update. Only from update_rt() or update(), each its own.
+  /// "odometry/filtered" after this update. Only from update_rt() or update(), each its own.
   void set_pose(const nav_msgs::msg::Odometry & pose);
 
   /// @brief The real-time part of the localization (e.g. prediction from odometry).
@@ -73,18 +73,18 @@ protected:
 
   /**
    * @brief Hook called once, before the first update, with the pose EasyNav last knew the
-   * robot at (the last on "/odometry/filtered"), if there is a valid one: a localizer that
+   * robot at (the last on "odometry/filtered"), if there is a valid one: a localizer that
    * starts again (after a reconfiguration) can go on from there.
    */
   virtual void on_last_known_pose(
     [[maybe_unused]] const geometry_msgs::msg::PoseWithCovarianceStamped & pose) {}
 
 private:
-  // The last pose published on "/odometry/filtered", given once to on_last_known_pose().
+  // The last pose published on "odometry/filtered", given once to on_last_known_pose().
   void check_last_known_pose();
 
   std::once_flag last_known_pose_once_;
-  std::optional<crom::In<nav_msgs::msg::Odometry>> last_pose_in_;  // "/odometry/filtered"
+  std::optional<crom::In<nav_msgs::msg::Odometry>> last_pose_in_;  // "odometry/filtered"
 };
 
 }  // namespace easynav
