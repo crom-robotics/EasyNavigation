@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -31,6 +32,7 @@
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
 #include "easynav_common/types/NavState.hpp"
+#include "easynav_sensors/PointPerceptionsReader.hpp"
 #include "easynav_sensors/SensorsNode.hpp"
 #include "easynav_sensors/types/OdometryPerception.hpp"
 #include "easynav_sensors/types/PointPerception.hpp"
@@ -344,4 +346,126 @@ TEST_F(SensorsNodeTest, EveryPathOfItsLifeCanBeRepeated)
   easynav::NavState fresh;
   in_rt_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle_rt(cycle, fresh);});
   EXPECT_FALSE(fresh.has("laser1"));
+}
+
+// ─── The perceptions on /perceptions/points ──────────────────────────────────────────────────
+
+TEST_F(SensorsNodeTest, EachSensorPublishesItsPerceptionAndReadersKeepTheLatestOfEach)
+{
+  SensorsNode node(
+    with_laser().set("sensors", std::vector<std::string>{"laser1", "laser2"})
+    .set("laser2.topic", "scan2").set("laser2.type", "sensor_msgs/msg/LaserScan").arguments());
+  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(node.activate());
+  crom::Component consumer("consumer", "/", Parameters().arguments());
+  easynav::PointPerceptionsReader reader(consumer);
+  auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+  auto scans2 = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan2");
+
+  // Nothing yet: nothing published.
+  cycle_rt(node);
+  EXPECT_TRUE(reader.read().empty());
+
+  const std::int64_t taken = driver_.now_ns();
+  scans.set(scan_at(taken, 8));
+  cycle_rt(node);
+  ASSERT_EQ(reader.read().size(), 1u);
+  EXPECT_EQ(reader.read()[0]->data.size(), 8u);
+  EXPECT_EQ(reader.read()[0]->frame_id, "laser");
+  EXPECT_EQ(reader.read()[0]->stamp, taken);
+  EXPECT_TRUE(reader.read()[0]->valid);
+
+  // The other one, each in its own: two perceptions, not one fused.
+  auto scan2 = scan_at(taken + 1'000'000, 3);
+  scan2.header.frame_id = "laser2";
+  scans2.set(scan2);
+  cycle_rt(node);
+  const auto & both = reader.read();
+  ASSERT_EQ(both.size(), 2u);
+  std::set<std::string> frames;
+  for (const auto & perception : both) {
+    frames.insert(perception->frame_id);
+  }
+  EXPECT_EQ(frames, (std::set<std::string>{"laser", "laser2"}));
+
+  // Nothing new: nothing is published again, and the reader keeps both.
+  cycle_rt(node);
+  EXPECT_EQ(reader.read().size(), 2u);
+
+  // A new scan of the first one replaces its perception, not the other's.
+  scans.set(scan_at(taken + 2'000'000, 5));
+  cycle_rt(node);
+  ASSERT_EQ(reader.read().size(), 2u);
+  std::size_t points = 0;
+  for (const auto & perception : reader.read()) {
+    points += perception->data.size();
+  }
+  EXPECT_EQ(points, 5u + 3u);
+}
+
+TEST_F(SensorsNodeTest, APerceptionThatGrowsOldGoesOutEmptyOnceAndBackWithNewData)
+{
+  SensorsNode node(with_laser().set("forget_time", 0.05).arguments());
+  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(node.activate());
+  crom::Component consumer("consumer", "/", Parameters().arguments());
+  auto raw = consumer.connect<sensor_msgs::msg::PointCloud2>("/perceptions/points");
+  easynav::PointPerceptionsReader reader(consumer);
+  auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+
+  scans.set(scan_at(driver_.now_ns()));
+  cycle_rt(node);
+  ASSERT_TRUE(raw.updated());
+  EXPECT_EQ(raw.get()->width, 8u);
+  ASSERT_EQ(reader.read().size(), 1u);
+  EXPECT_EQ(reader.read()[0]->data.size(), 8u);
+
+  // Old: its points are not used any more, said once.
+  std::this_thread::sleep_for(80ms);
+  cycle_rt(node);
+  ASSERT_TRUE(raw.updated());
+  EXPECT_EQ(raw.get()->width, 0u);
+  EXPECT_EQ(raw.get()->header.frame_id, "laser");
+  ASSERT_EQ(reader.read().size(), 1u);
+  EXPECT_TRUE(reader.read()[0]->data.empty());
+  cycle_rt(node);
+  EXPECT_FALSE(raw.updated()) << "empty once, not in every cycle";
+
+  // New data: the points again.
+  scans.set(scan_at(driver_.now_ns(), 4));
+  cycle_rt(node);
+  ASSERT_TRUE(raw.updated());
+  EXPECT_EQ(raw.get()->width, 4u);
+  EXPECT_EQ(reader.read()[0]->data.size(), 4u);
+}
+
+TEST_F(SensorsNodeTest, ASensorOfAGroupPublishesOnTheTopicOfItsGroup)
+{
+  SensorsNode node(with_laser().set("laser1.group", "low").arguments());
+  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(node.activate());
+  crom::Component consumer("consumer", "/", Parameters().arguments());
+  easynav::PointPerceptionsReader ungrouped(consumer);
+  easynav::PointPerceptionsReader low(consumer, "/perceptions/low");
+  auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+  scans.set(scan_at(driver_.now_ns()));
+  cycle_rt(node);
+  EXPECT_TRUE(ungrouped.read().empty());
+  ASSERT_EQ(low.read().size(), 1u);
+  EXPECT_EQ(low.read()[0]->data.size(), 8u);
+}
+
+TEST_F(SensorsNodeTest, AReaderMadeLaterGetsWhatTheSensorsLastSaid)
+{
+  SensorsNode node(with_laser().arguments());
+  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(node.activate());
+  auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+  scans.set(scan_at(driver_.now_ns()));
+  cycle_rt(node);
+
+  crom::Component consumer("consumer", "/", Parameters().arguments());
+  easynav::PointPerceptionsReader reader(consumer);
+  ASSERT_EQ(reader.read().size(), 1u);
+  EXPECT_EQ(reader.read()[0]->data.size(), 8u);
 }

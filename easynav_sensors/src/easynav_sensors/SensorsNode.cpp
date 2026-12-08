@@ -25,6 +25,7 @@
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
 #include "easynav_sensors/SensorsNode.hpp"
+#include "easynav_sensors/PointPerceptionsReader.hpp"
 #include "easynav_sensors/types/PointPerception.hpp"
 
 namespace easynav
@@ -150,6 +151,22 @@ SensorsNode::on_configure()
     // Preallocated: checked every RT cycle.
     data_states_.assign(handler_list_.size(), DataState::NO_DATA);
     data_age_reported_ = false;
+    // A writer of its own for each sensor of points, on the topic of its group.
+    perception_outs_.clear();
+    perception_outs_.resize(handler_list_.size());
+    published_stamps_.assign(handler_list_.size(), -1);
+    published_empty_.assign(handler_list_.size(), false);
+    for (std::size_t i = 0; i < handler_list_.size(); ++i) {
+      if (!std::dynamic_pointer_cast<PointPerception>(handler_list_[i]->get_perception())) {
+        continue;
+      }
+      const std::string group =
+        component().param(handler_list_[i]->get_sensor_name() + ".group", std::string()).get();
+      perception_outs_[i].emplace(
+        component().connect_out<sensor_msgs::msg::PointCloud2>(
+          group.empty() ? std::string(kPointPerceptionsTopic) : "/perceptions/" + group,
+          crom::Options::with_capacity(PointPerceptionHandler::kCloudCapacity)));
+    }
   }
   groups_ = std::move(groups);
   groups_initialized = false;
@@ -180,6 +197,43 @@ SensorsNode::cycle_rt(crom::Cycle & cycle, NavState & nav_state)
   }
 
   check_data_age(handlers, cycle.now_ns(), nav_state);
+  publish_perceptions(handlers);
+}
+
+void
+SensorsNode::publish_perceptions(const std::vector<std::shared_ptr<PerceptionHandler>> & handlers)
+{
+  if (perception_outs_.size() != handlers.size()) {
+    return;  // Reconfiguring.
+  }
+  for (std::size_t i = 0; i < handlers.size(); ++i) {
+    if (!perception_outs_[i]) {continue;}
+    const auto perception = std::dynamic_pointer_cast<PointPerception>(
+      handlers[i]->get_perception());
+    if (!perception) {continue;}
+    try {
+      if (perception->valid && perception->stamp != published_stamps_[i]) {
+        perception_outs_[i]->set(perception_to_rosmsg(*perception));
+        published_stamps_[i] = perception->stamp;
+        published_empty_[i] = false;
+      } else if (!perception->valid && !published_empty_[i] && published_stamps_[i] >= 0) {
+        // Grown old: its points are not used any more.
+        sensor_msgs::msg::PointCloud2 empty = points_to_rosmsg({});
+        empty.header.frame_id = perception->frame_id;
+        empty.header.stamp = to_stamp(perception->stamp);
+        perception_outs_[i]->set(empty);
+        published_empty_[i] = true;
+      }
+    } catch (const crom::Error & e) {
+      // More points than reserved: the consumers keep the last ones until the next fits.
+      static crom::Throttle rarely(std::chrono::seconds(5));
+      if (rarely()) {
+        component().error(
+          "The perception of [%s] could not be published: %s",
+          handlers[i]->get_sensor_name().c_str(), e.what());
+      }
+    }
+  }
 }
 
 void

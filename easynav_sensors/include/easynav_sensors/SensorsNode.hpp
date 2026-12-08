@@ -95,6 +95,14 @@ private:
 
   // The points of every sensor, in the frame of the robot, for whoever looks.
   crom::Out<sensor_msgs::msg::PointCloud2> percept_pub_;
+
+  // The perception of each sensor of points, on "/perceptions/points" (or "/perceptions/<group>"),
+  // one writer per sensor; by the index of its handler, none for the others. Published from the
+  // real-time cycle when there is a new one, and empty once when it grows old.
+  void publish_perceptions(const std::vector<std::shared_ptr<PerceptionHandler>> & handlers);
+  std::vector<std::optional<crom::Out<sensor_msgs::msg::PointCloud2>>> perception_outs_;
+  std::vector<std::int64_t> published_stamps_;
+  std::vector<bool> published_empty_;
   // The transforms as its main cycles see them: what the fusion above asks.
   crom::Tf tf_;
 
