@@ -13,6 +13,7 @@ find_package(std_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 
 set(msg_files
+  "msg/Costmap.msg"
   "msg/NavigationControl.msg"
   "msg/NavigationState.msg"
   "msg/GoalManagerInfo.msg"
