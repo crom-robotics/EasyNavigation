@@ -18,6 +18,8 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <sstream>
@@ -64,6 +66,16 @@ public:
 private:
   std::string dir_;
 };
+
+/// @brief Runs `step(crom::Cycle &)` in `cycles` cycles of a component, one every
+/// millisecond: what a test uses to call code that works inside a cycle.
+template<typename Step>
+crom::RunReport in_cycles(crom::Component & component, Step && step, std::uint64_t cycles = 1)
+{
+  auto schedule = crom::Schedule::every(std::chrono::milliseconds(1));
+  schedule.max_cycles(cycles).handle_signals(false);
+  return component.run(schedule, crom::Inputs(), step);
+}
 
 /// @brief The value of a parameter as a command line gives it.
 inline std::string parameter_text(bool value) {return value ? "true" : "false";}

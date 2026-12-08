@@ -12,37 +12,31 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/// \file
-/// \brief Implementation of the abstract base class MapsManagerBase.
-
-#include "easynav_common/types/NavState.hpp"
-#include "easynav_common/YTSession.hpp"
+#include <exception>
 
 #include "easynav_core/MapsManagerBase.hpp"
 
 namespace easynav
 {
 
+using namespace std::chrono_literals;
+
 void
-MapsManagerBase::internal_update(NavState & nav_state)
+MapsManagerBase::internal_update(crom::Cycle & cycle, NavState & nav_state)
 {
-  report_rate(nav_state);
-  if (isTime2Run()) {
-    EASYNAV_TRACE_NAMED_EVENT("MapsManagerBase::internal_update [" + get_plugin_name() + "]");
-
-    // Save last execution time, even if triggered
-    setRun();
-
-    try {
-      update(nav_state);
-    } catch (const std::exception & e) {
-      // A faulty plugin must not bring down EasyNav.
-      RCLCPP_ERROR_THROTTLE(
-        get_node()->get_logger(), *get_node()->get_clock(), 1000,
+  try {
+    update(cycle, nav_state);
+  } catch (const std::exception & e) {
+    // A faulty plugin must not bring down EasyNav.
+    static crom::Throttle rarely(1s);
+    if (rarely()) {
+      get_component().error(
         "Exception in update() of maps manager [%s]: %s", get_plugin_name().c_str(), e.what());
-    } catch (...) {
-      RCLCPP_ERROR_THROTTLE(
-        get_node()->get_logger(), *get_node()->get_clock(), 1000,
+    }
+  } catch (...) {
+    static crom::Throttle rarely(1s);
+    if (rarely()) {
+      get_component().error(
         "Unknown exception in update() of maps manager [%s]", get_plugin_name().c_str());
     }
   }

@@ -12,9 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/// \file
-/// \brief Tests for RecoveryManagerBase: exception safety, velocity slots and SystemActions.
-
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -23,14 +20,18 @@
 #include "gtest/gtest.h"
 
 #include "geometry_msgs/msg/twist_stamped.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
 
+#include "easynav_common/TFInfo.hpp"
+#include "easynav_common/Time.hpp"
+#include "easynav_common/testing/Domain.hpp"
+#include "easynav_common/testing/LogCapture.hpp"
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_core/RecoveryManagerBase.hpp"
 #include "easynav_core/SystemActions.hpp"
 #include "easynav_core/VelocityCommand.hpp"
 
 using easynav::VelocitySource;
+using easynav::testing::in_cycles;
 namespace vc = easynav::velocity_command;
 
 namespace
@@ -42,23 +43,10 @@ public:
   void abort_mission(const std::string & reason) override {aborted.push_back(reason);}
   void request_shutdown(const std::string & reason) override {shutdowns.push_back(reason);}
   void hold_mission_progress(bool hold) override {holds.push_back(hold);}
-  bool request_reconfigure(
-    const std::vector<easynav::ParameterChange> & changes, const std::string &) override
-  {
-    reconfigures.push_back(changes);
-    return accept;
-  }
-  bool request_restore_parameters(const std::string &) override
-  {
-    ++restores;
-    return accept;
-  }
-  bool accept {true};
+
   std::vector<std::string> aborted;
   std::vector<std::string> shutdowns;
   std::vector<bool> holds;
-  std::vector<std::vector<easynav::ParameterChange>> reconfigures;
-  int restores {0};
 };
 
 // Configurable recovery manager: throws, commands or calls SystemActions on demand.
@@ -71,6 +59,7 @@ public:
   bool throw_in_update {false};
   int updates {0};
   int updates_rt {0};
+  std::int64_t last_now_ns {0};
 
   geometry_msgs::msg::TwistStamped twist(double vx, double wz)
   {
@@ -83,17 +72,16 @@ public:
   using RecoveryManagerBase::abort_mission;
   using RecoveryManagerBase::hold_mission_progress;
   using RecoveryManagerBase::request_shutdown;
-  using RecoveryManagerBase::request_reconfigure;
-  using RecoveryManagerBase::request_restore_parameters;
 
 protected:
-  void update(easynav::NavState &) override
+  void update(crom::Cycle & cycle, easynav::NavState &) override
   {
     ++updates;
+    last_now_ns = cycle.now_ns();
     if (throw_in_update) {throw std::runtime_error("update failed");}
   }
 
-  bool update_rt(easynav::NavState & nav_state) override
+  bool update_rt(crom::Cycle &, easynav::NavState & nav_state) override
   {
     ++updates_rt;
     switch (rt_action) {
@@ -113,27 +101,38 @@ class RecoveryManagerBaseTest : public ::testing::Test
 protected:
   void SetUp() override
   {
-    rclcpp::init(0, nullptr);
-    node_ = std::make_shared<rclcpp_lifecycle::LifecycleNode>("recovery_base_test_node");
+    easynav::set_tf_info(easynav::TFInfo());
     manager_ = std::make_shared<TestRecoveryManager>();
     manager_->initialize(node_, "recovery_manager");
   }
 
-  void TearDown() override
+  // One real-time update, in a cycle of the node; what it returned.
+  bool update_rt()
   {
-    manager_.reset();
-    node_.reset();
-    rclcpp::shutdown();
+    bool commanded = false;
+    in_cycles(
+      node_, [&](crom::Cycle & cycle) {
+        cycle_now_ns_ = cycle.now_ns();
+        commanded = manager_->internal_update_rt(cycle, nav_state_);
+      });
+    return commanded;
   }
 
-  rclcpp_lifecycle::LifecycleNode::SharedPtr node_;
+  void update()
+  {
+    in_cycles(node_, [&](crom::Cycle & cycle) {manager_->internal_update(cycle, nav_state_);});
+  }
+
+  easynav::testing::Domain domain_;
+  crom::Component node_ {"recovery_base_test_node"};
   std::shared_ptr<TestRecoveryManager> manager_;
   easynav::NavState nav_state_;
+  std::int64_t cycle_now_ns_ {0};
 };
 
 TEST_F(RecoveryManagerBaseTest, NothingProposedByDefault)
 {
-  EXPECT_FALSE(manager_->internal_update_rt(nav_state_));
+  EXPECT_FALSE(update_rt());
   EXPECT_EQ(manager_->updates_rt, 1);
   EXPECT_FALSE(vc::peek(nav_state_, VelocitySource::TAKEOVER).has_value());
   EXPECT_FALSE(vc::peek(nav_state_, VelocitySource::OVERRIDE).has_value());
@@ -143,7 +142,7 @@ TEST_F(RecoveryManagerBaseTest, NothingProposedByDefault)
 TEST_F(RecoveryManagerBaseTest, CommandVelocityGoesToTakeover)
 {
   manager_->rt_action = TestRecoveryManager::Rt::TAKEOVER;
-  EXPECT_TRUE(manager_->internal_update_rt(nav_state_));
+  EXPECT_TRUE(update_rt());
 
   auto takeover = vc::take(nav_state_, VelocitySource::TAKEOVER);
   ASSERT_TRUE(takeover.has_value());
@@ -156,7 +155,7 @@ TEST_F(RecoveryManagerBaseTest, CommandVelocityGoesToTakeover)
 TEST_F(RecoveryManagerBaseTest, OverrideVelocityGoesToOverride)
 {
   manager_->rt_action = TestRecoveryManager::Rt::OVERRIDE;
-  EXPECT_TRUE(manager_->internal_update_rt(nav_state_));
+  EXPECT_TRUE(update_rt());
 
   auto override_cmd = vc::take(nav_state_, VelocitySource::OVERRIDE);
   ASSERT_TRUE(override_cmd.has_value());
@@ -164,105 +163,98 @@ TEST_F(RecoveryManagerBaseTest, OverrideVelocityGoesToOverride)
   EXPECT_FALSE(vc::peek(nav_state_, VelocitySource::TAKEOVER).has_value());
 }
 
-TEST_F(RecoveryManagerBaseTest, ThrowingUpdateRtStopsTheRobot)
+TEST_F(RecoveryManagerBaseTest, AProposalIsTakenOnce)
 {
-  for (auto action : {TestRecoveryManager::Rt::THROW_STD, TestRecoveryManager::Rt::THROW_OTHER}) {
-    manager_->rt_action = action;
-    bool commanded = false;
-    EXPECT_NO_THROW(commanded = manager_->internal_update_rt(nav_state_));
-    EXPECT_TRUE(commanded);
-
-    auto stop = vc::take(nav_state_, VelocitySource::OVERRIDE);
-    ASSERT_TRUE(stop.has_value());
-    EXPECT_DOUBLE_EQ(stop->twist.linear.x, 0.0);
-    EXPECT_DOUBLE_EQ(stop->twist.linear.y, 0.0);
-    EXPECT_DOUBLE_EQ(stop->twist.angular.z, 0.0);
-  }
+  manager_->rt_action = TestRecoveryManager::Rt::TAKEOVER;
+  EXPECT_TRUE(update_rt());
+  EXPECT_TRUE(vc::peek(nav_state_, VelocitySource::TAKEOVER).has_value());
+  EXPECT_TRUE(vc::take(nav_state_, VelocitySource::TAKEOVER).has_value());
+  EXPECT_FALSE(vc::take(nav_state_, VelocitySource::TAKEOVER).has_value());
+  // Proposed again in the next cycle, it is there again.
+  EXPECT_TRUE(update_rt());
+  EXPECT_TRUE(vc::take(nav_state_, VelocitySource::TAKEOVER).has_value());
 }
 
-TEST_F(RecoveryManagerBaseTest, RecoversAfterAThrowingCycle)
+TEST_F(RecoveryManagerBaseTest, AnExceptionInUpdateRtStopsTheRobot)
 {
+  easynav::TFInfo frames;
+  frames.robot_frame = "base";
+  easynav::set_tf_info(frames);
+  easynav::testing::LogCapture log;
   manager_->rt_action = TestRecoveryManager::Rt::THROW_STD;
-  manager_->internal_update_rt(nav_state_);
-  vc::take(nav_state_, VelocitySource::OVERRIDE);
+  EXPECT_TRUE(update_rt()) << "failing safe counts as commanding the robot";
 
-  manager_->rt_action = TestRecoveryManager::Rt::NOTHING;
-  EXPECT_FALSE(manager_->internal_update_rt(nav_state_));
-  EXPECT_FALSE(vc::peek(nav_state_, VelocitySource::OVERRIDE).has_value());
+  auto stop = vc::take(nav_state_, VelocitySource::OVERRIDE);
+  ASSERT_TRUE(stop.has_value());
+  EXPECT_EQ(stop->twist, geometry_msgs::msg::Twist());
+  EXPECT_EQ(stop->header.frame_id, "base");
+  // Stamped with the time of the cycle it happened in.
+  EXPECT_EQ(easynav::to_ns(stop->header.stamp), cycle_now_ns_);
+  EXPECT_EQ(log.count({"update_rt failed", "failing safe"}, "ERROR"), 1u);
+  easynav::set_tf_info(easynav::TFInfo());
 }
 
-TEST_F(RecoveryManagerBaseTest, ThrowingUpdateDoesNotPropagate)
+TEST_F(RecoveryManagerBaseTest, EveryKindOfStdExceptionIsContained)
+{
+  manager_->rt_action = TestRecoveryManager::Rt::THROW_OTHER;
+  EXPECT_NO_THROW(EXPECT_TRUE(update_rt()));
+  EXPECT_TRUE(vc::peek(nav_state_, VelocitySource::OVERRIDE).has_value());
+  // And the manager keeps being called.
+  manager_->rt_action = TestRecoveryManager::Rt::NOTHING;
+  EXPECT_FALSE(update_rt());
+  EXPECT_EQ(manager_->updates_rt, 2);
+}
+
+TEST_F(RecoveryManagerBaseTest, AnExceptionInUpdateDoesNotEscape)
 {
   manager_->throw_in_update = true;
-  EXPECT_NO_THROW(manager_->internal_update(nav_state_));
-  EXPECT_NO_THROW(manager_->internal_update(nav_state_));
+  EXPECT_NO_THROW(update());
+  EXPECT_NO_THROW(update());
   EXPECT_EQ(manager_->updates, 2);
-  EXPECT_FALSE(vc::peek(nav_state_, VelocitySource::OVERRIDE).has_value())
-    << "a non-RT failure does not stop the robot";
+  EXPECT_FALSE(vc::peek(nav_state_, VelocitySource::OVERRIDE).has_value()) << "nothing to stop";
 }
 
-TEST_F(RecoveryManagerBaseTest, ForwardsSystemActions)
+TEST_F(RecoveryManagerBaseTest, TheUpdateSeesTheTimeOfItsCycle)
+{
+  in_cycles(
+    node_, [&](crom::Cycle & cycle) {
+      manager_->internal_update(cycle, nav_state_);
+      EXPECT_EQ(manager_->last_now_ns, cycle.now_ns());
+    }, 3);
+  EXPECT_EQ(manager_->updates, 3);
+}
+
+TEST_F(RecoveryManagerBaseTest, SystemActionsReachTheSystem)
 {
   auto actions = std::make_shared<RecordingSystemActions>();
   manager_->set_system_actions(actions);
-
+  manager_->abort_mission("stuck");
   manager_->hold_mission_progress(true);
-  manager_->abort_mission("lost");
   manager_->hold_mission_progress(false);
-  manager_->request_shutdown("broken");
-  EXPECT_TRUE(
-    manager_->request_reconfigure(
-      {{"controller_node", rclcpp::Parameter("robot_limits.max_linear_vel", 0.1)}},
-      "slow down"));
-  EXPECT_TRUE(manager_->request_restore_parameters("done"));
-
-  EXPECT_EQ(actions->holds, std::vector<bool>({true, false}));
-  EXPECT_EQ(actions->aborted, std::vector<std::string>({"lost"}));
-  EXPECT_EQ(actions->shutdowns, std::vector<std::string>({"broken"}));
-  ASSERT_EQ(actions->reconfigures.size(), 1u);
-  ASSERT_EQ(actions->reconfigures[0].size(), 1u);
-  EXPECT_EQ(actions->reconfigures[0][0].node, "controller_node");
-  EXPECT_EQ(actions->reconfigures[0][0].parameter.get_name(), "robot_limits.max_linear_vel");
-  EXPECT_DOUBLE_EQ(actions->reconfigures[0][0].parameter.as_double(), 0.1);
-  EXPECT_EQ(actions->restores, 1);
+  manager_->request_shutdown("no map");
+  EXPECT_EQ(actions->aborted, std::vector<std::string>{"stuck"});
+  EXPECT_EQ(actions->holds, (std::vector<bool>{true, false}));
+  EXPECT_EQ(actions->shutdowns, std::vector<std::string>{"no map"});
 }
 
-TEST_F(RecoveryManagerBaseTest, RejectedReconfigurationsAreReported)
+TEST_F(RecoveryManagerBaseTest, WithoutASystemTheActionsOnlyWarn)
 {
-  auto actions = std::make_shared<RecordingSystemActions>();
-  actions->accept = false;
-  manager_->set_system_actions(actions);
-
-  EXPECT_FALSE(manager_->request_reconfigure({}, "slow down"));
-  EXPECT_FALSE(manager_->request_restore_parameters("done"));
-  EXPECT_EQ(actions->reconfigures.size(), 1u);
-  EXPECT_EQ(actions->restores, 1);
-
-  actions->accept = true;
-  EXPECT_TRUE(manager_->request_reconfigure({}, "slow down"));
-  EXPECT_TRUE(manager_->request_restore_parameters("done"));
-}
-
-TEST_F(RecoveryManagerBaseTest, SystemActionsWithoutSystemAreIgnored)
-{
-  EXPECT_NO_THROW(manager_->abort_mission("lost"));
+  easynav::testing::LogCapture log;
+  EXPECT_NO_THROW(manager_->abort_mission("stuck"));
   EXPECT_NO_THROW(manager_->hold_mission_progress(true));
-  EXPECT_NO_THROW(manager_->request_shutdown("broken"));
-  EXPECT_FALSE(manager_->request_reconfigure({}, "nothing"));
-  EXPECT_FALSE(manager_->request_restore_parameters("nothing"));
-
-  // The system went away: the weak reference does not keep it alive.
-  auto actions = std::make_shared<RecordingSystemActions>();
-  manager_->set_system_actions(actions);
-  std::weak_ptr<RecordingSystemActions> weak = actions;
-  actions.reset();
-  EXPECT_TRUE(weak.expired());
-  EXPECT_NO_THROW(manager_->abort_mission("lost"));
-  EXPECT_NO_THROW(manager_->request_shutdown("broken"));
+  EXPECT_NO_THROW(manager_->request_shutdown("no map"));
+  EXPECT_EQ(log.count({"cannot abort the mission (stuck): no system"}), 1u);
+  EXPECT_EQ(log.count({"cannot hold the mission progress: no system"}), 1u);
+  EXPECT_EQ(log.count({"cannot request a shutdown (no map): no system"}), 1u);
 }
 
-int main(int argc, char ** argv)
+TEST_F(RecoveryManagerBaseTest, ASystemThatIsGoneIsNoSystem)
 {
-  ::testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
+  easynav::testing::LogCapture log;
+  {
+    auto actions = std::make_shared<RecordingSystemActions>();
+    manager_->set_system_actions(actions);
+  }
+  EXPECT_NO_THROW(manager_->abort_mission("late"));
+  EXPECT_EQ(log.count({"cannot abort the mission (late): no system"}), 1u);
 }

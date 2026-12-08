@@ -25,34 +25,30 @@
 #include <utility>
 #include <vector>
 
+#include "crom/crom.hpp"
 #include "pluginlib/class_loader.hpp"
-#include "rclcpp/parameter.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
 
 namespace easynav
 {
 
 /**
  * @class PluginSwitcher
- * @brief Owns the plugin instances of a lifecycle node and reloads them on every configure.
+ * @brief Owns the plugin instances of a node and reloads them on every configure.
  *
- * The node declares a "types parameter" (for instance "controller_types") holding the aliases
- * of the plugins to load. Each alias X has a parameter "X.plugin" with the pluginlib class name
- * (it may also come only from the parameter overrides).
+ * The component of the node has a "types parameter" (for instance "controller_types") with
+ * the aliases of the plugins to load. Each alias X has a parameter "X.plugin" with the
+ * pluginlib class name.
  *
- * Switching plugins is done with the regular lifecycle, without any parameter callback:
- * deactivate, cleanup, set the types parameter and configure again.
+ * Switching plugins is done with the life cycle of the component: deactivate, cleanup, set
+ * the types parameter and configure again.
  *
  *  - \ref configure loads the plugins listed in the types parameter (call it from on_configure).
  *  - \ref release drops the instances. Call it from on_cleanup, on_shutdown, on_error and the
  *    destructor; it is idempotent. The plugin libraries are never unloaded (see
  *    keep_libraries_loaded()).
  *
- * Parameters stay declared in the node after a release (rclcpp cannot undeclare statically
- * typed parameters), with their last value. Plugins must therefore check has_parameter()
- * before declare_parameter() in on_initialize(), or they fail on the second configure. Values
- * for a plugin that is not loaded yet can be given as parameter overrides: they are used when
- * the plugin declares its parameters.
+ * The parameters of a plugin stay in the component after a release, with their last value:
+ * the next instance that declares them gets that value.
  *
  * Instances are handed out as shared_ptr copies (\ref get, \ref get_all), so a cycle running
  * in another thread keeps its plugin alive even if it is released concurrently.
@@ -71,12 +67,12 @@ public:
    * @param max_plugins Maximum number of simultaneous plugins (0 means unlimited).
    */
   PluginSwitcher(
-    rclcpp_lifecycle::LifecycleNode & node,
+    crom::Component & component,
     const std::string & package,
     const std::string & base_class,
     const std::string & types_parameter,
     size_t max_plugins = 1)
-  : node_(node),
+  : component_(component),
     loader_(std::make_unique<pluginlib::ClassLoader<PluginT>>(package, base_class)),
     base_class_(base_class),
     types_parameter_(types_parameter),
@@ -99,15 +95,11 @@ public:
    */
   bool configure()
   {
-    std::vector<std::string> types;
-    if (!node_.has_parameter(types_parameter_)) {
-      node_.declare_parameter(types_parameter_, types);
-    }
-    node_.get_parameter(types_parameter_, types);
+    const std::vector<std::string> types =
+      component_.param(types_parameter_, std::vector<std::string>{}).get();
 
     if (max_plugins_ != 0 && types.size() > max_plugins_) {
-      RCLCPP_ERROR(
-        node_.get_logger(),
+      component_.error(
         "[%s] at most %zu plugin(s) can be instanced. [%zu] found",
         types_parameter_.c_str(), static_cast<size_t>(max_plugins_), types.size());
       return false;
@@ -185,59 +177,35 @@ private:
   }
 
   /// Class name of an alias: its "<alias>.plugin" parameter, or else the parameter overrides.
+  // The class of a plugin: "<alias>.plugin".
   std::string resolve_plugin_class(const std::string & alias) const
   {
-    const std::string name = alias + ".plugin";
-    if (node_.has_parameter(name)) {
-      return node_.get_parameter(name).as_string();
-    }
-
-    const auto & overrides = node_.get_node_parameters_interface()->get_parameter_overrides();
-    const auto it = overrides.find(name);
-    if (it != overrides.end() && it->second.get_type() == rclcpp::ParameterType::PARAMETER_STRING) {
-      return it->second.get<std::string>();
-    }
-    return "";
+    return component_.param(alias + ".plugin", std::string()).get();
   }
 
   std::optional<Loaded> create(const std::string & alias, const std::string & plugin_class)
   {
     try {
-      RCLCPP_INFO(
-        node_.get_logger(), "Loading %s %s [%s]",
-        base_class_.c_str(), alias.c_str(), plugin_class.c_str());
-
-      if (!node_.has_parameter(alias + ".plugin")) {
-        node_.declare_parameter(alias + ".plugin", plugin_class);
-      }
+      component_.info(
+        "Loading %s %s [%s]", base_class_.c_str(), alias.c_str(), plugin_class.c_str());
 
       Loaded item;
       item.alias = alias;
       item.plugin_class = plugin_class;
       item.instance = loader_->createSharedInstance(plugin_class);
-      item.instance->initialize(node_.shared_from_this(), alias);
+      item.instance->initialize(component_, alias);
 
-      RCLCPP_INFO(
-        node_.get_logger(), "Loaded %s %s [%s]",
-        base_class_.c_str(), alias.c_str(), plugin_class.c_str());
+      component_.info(
+        "Loaded %s %s [%s]", base_class_.c_str(), alias.c_str(), plugin_class.c_str());
       return item;
-    } catch (const rclcpp::exceptions::ParameterAlreadyDeclaredException & e) {
-      RCLCPP_ERROR(
-        node_.get_logger(),
-        "Unable to load %s [%s] plugin [%s]: %s. The node keeps the parameters of a plugin "
-        "declared after it is released (rclcpp cannot undeclare statically typed parameters), "
-        "so the plugin must call has_parameter() before declare_parameter().",
-        base_class_.c_str(), alias.c_str(), plugin_class.c_str(), e.what());
-      return std::nullopt;
     } catch (const std::exception & e) {
-      RCLCPP_ERROR(
-        node_.get_logger(), "Unable to load %s [%s] plugin [%s]. Error: %s",
-        base_class_.c_str(), alias.c_str(), plugin_class.c_str(), e.what());
+      component_.error(
+        "Unable to load %s [%s] plugin [%s]. Error: %s", base_class_.c_str(), alias.c_str(),
+        plugin_class.c_str(), e.what());
       return std::nullopt;
     }
   }
 
-  /// Drops instances that were created but will not be used.
   void discard(std::vector<Loaded> & items)
   {
     release_items(items);
@@ -274,7 +242,7 @@ private:
     holder->push_back(std::shared_ptr<void>(std::move(loader_)));
   }
 
-  rclcpp_lifecycle::LifecycleNode & node_;
+  crom::Component & component_;
 
   // Declared before plugins_ so it is destroyed after them: the code of the instances
   // lives in the libraries this loader keeps open.

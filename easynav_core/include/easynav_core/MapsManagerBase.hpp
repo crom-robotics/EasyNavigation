@@ -13,7 +13,7 @@
 // limitations under the License.
 
 /// \file
-/// \brief Declaration of the abstract base class MapsManagerBase.
+/// \brief Abstract base class for map management methods in Easy Navigation.
 
 #ifndef EASYNAV_CORE__MAPSMANAGERBASE_HPP_
 #define EASYNAV_CORE__MAPSMANAGERBASE_HPP_
@@ -26,36 +26,23 @@ namespace easynav
 
 /**
  * @class MapsManagerBase
- * @brief Abstract base class for map management in Easy Navigation.
- *
- * This class defines the interface for components responsible for generating or maintaining maps.
- * Derived classes must implement the update and get_maps methods.
+ * @brief Base class for map management methods: they keep the maps the other components use (e.g. "map.dynamic") in the NavState, at
+ * "<plugin>.freq".
  */
 class MapsManagerBase : public MethodBase
 {
 public:
-  /// @brief Default constructor.
   MapsManagerBase() = default;
-
-  /// @brief Virtual destructor.
   virtual ~MapsManagerBase() = default;
 
-  /**
-   * @brief Helper to run the update method if it is time to do so.
-   *
-   * @param nav_state The current state of the navigation system.
-   */
-  void internal_update(NavState & nav_state);
+  /// @brief Runs the method: what its node calls in every cycle of the plugin. A method
+  /// that throws does not bring EasyNav down.
+  void internal_update(crom::Cycle & cycle, NavState & nav_state);
 
 protected:
-  /**
-   * @brief Run the map update logic.
-   *
-   * Called periodically by the system to update map data using the current navigation state.
-   *
-   * @param nav_state The current state of the navigation system.
-   */
-  virtual void update(NavState & nav_state) = 0;
+  /// @brief The work of the method.
+  /// @param cycle The cycle it runs in: its time, and its trace.
+  virtual void update(crom::Cycle & cycle, NavState & nav_state) = 0;
 };
 
 }  // namespace easynav

@@ -12,35 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/// \file
-/// \brief Implementation of the abstract base class ControllerMethodBase.
+#include <exception>
+#include <string>
 
 #include "geometry_msgs/msg/twist_stamped.hpp"
 
-#include "easynav_common/Parameters.hpp"
-#include "easynav_common/types/NavState.hpp"
-#include "easynav_common/YTSession.hpp"
-
-#include "easynav_core/MethodBase.hpp"
+#include "easynav_common/TFInfo.hpp"
+#include "easynav_common/Time.hpp"
 #include "easynav_core/ControllerMethodBase.hpp"
-
-#include "easynav_common/RTTFBuffer.hpp"
 
 namespace easynav
 {
 
-void
-ControllerMethodBase::initialize(
-  const std::shared_ptr<rclcpp_lifecycle::LifecycleNode> parent_node,
-  const std::string & plugin_name)
-{
-  MethodBase::initialize(parent_node, plugin_name);
-}
+using namespace std::chrono_literals;
 
 RobotLimits
 ControllerMethodBase::get_robot_limits(const LegacyRobotLimitNames & legacy)
 {
-  auto * provider = dynamic_cast<RobotLimitsProvider *>(get_node().get());
+  auto * provider = limits_provider_;
   RobotLimits limits = provider ? provider->get_robot_limits() : RobotLimits{};
 
   auto apply = [&](const std::string & name, const std::string & field, double & value) {
@@ -51,15 +40,16 @@ ControllerMethodBase::get_robot_limits(const LegacyRobotLimitNames & legacy)
       if (provider && provider->is_robot_limit_configured(field)) {
         double ignored = value;
         if (read_deprecated_parameter(name, ignored)) {
-          RCLCPP_WARN(
-            get_node()->get_logger(), "[%s] '%s.%s' is deprecated and ignored: '%s' takes "
-            "precedence", get_plugin_name().c_str(), get_plugin_name().c_str(), name.c_str(),
+          get_component().warn(
+            "[%s] '%s.%s' is deprecated and ignored: '%s' takes precedence",
+            get_plugin_name().c_str(), get_plugin_name().c_str(), name.c_str(),
             replacement.c_str());
         }
         return;
       }
       get_deprecated_parameter(name, replacement, value);
     };
+
   apply(legacy.max_linear_vel, "max_linear_vel", limits.max_linear_vel);
   apply(legacy.min_linear_vel, "min_linear_vel", limits.min_linear_vel);
   apply(legacy.max_angular_vel, "max_angular_vel", limits.max_angular_vel);
@@ -86,8 +76,7 @@ ControllerMethodBase::get_deprecated_parameter(
   if (!read_deprecated_parameter(name, value)) {
     return false;
   }
-  RCLCPP_WARN(
-    get_node()->get_logger(),
+  get_component().warn(
     "[%s] '%s.%s' is deprecated: configure '%s' instead. It will stop working soon.",
     get_plugin_name().c_str(), get_plugin_name().c_str(), name.c_str(), replacement.c_str());
   return true;
@@ -96,56 +85,43 @@ ControllerMethodBase::get_deprecated_parameter(
 bool
 ControllerMethodBase::read_deprecated_parameter(const std::string & name, double & value)
 {
-  auto node = get_node();
-  const auto full_name = get_plugin_name() + "." + name;
-  // Configured: given in the parameters (files/overrides), or declared by a previous instance.
-  const auto & overrides = node->get_node_parameters_interface()->get_parameter_overrides();
-  if (overrides.count(full_name) == 0 && !node->has_parameter(full_name)) {
+  // Configured: given in the parameters (files or command line).
+  if (!get_component().param_given(get_plugin_name() + "." + name)) {
     return false;
   }
-  declare_parameter_if_absent(*node, full_name, value);
-  node->get_parameter(full_name, value);
+  value = parameter(name, value);
   return true;
 }
 
-bool
-ControllerMethodBase::internal_update_rt(NavState & nav_state, bool trigger)
+void
+ControllerMethodBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_state)
 {
-  report_rt_rate(nav_state);
-  if (isTime2RunRT() || trigger) {
-    EASYNAV_TRACE_EVENT;
-
-    // Save last execution time, even if triggered
-    setRunRT();
-
-    bool failed = false;
-    try {
-      update_rt(nav_state);
-    } catch (const std::exception & e) {
-      // A faulty plugin must not bring down EasyNav.
-      RCLCPP_ERROR_THROTTLE(
-        get_node()->get_logger(), *get_node()->get_clock(), 1000,
+  bool failed = false;
+  try {
+    update_rt(cycle, nav_state);
+  } catch (const std::exception & e) {
+    // A faulty plugin must not bring down EasyNav.
+    static crom::Throttle rarely(1s);
+    if (rarely()) {
+      get_component().error(
         "Exception in update_rt() of controller [%s]: %s", get_plugin_name().c_str(), e.what());
-      failed = true;
-    } catch (...) {
-      RCLCPP_ERROR_THROTTLE(
-        get_node()->get_logger(), *get_node()->get_clock(), 1000,
+    }
+    failed = true;
+  } catch (...) {
+    static crom::Throttle rarely(1s);
+    if (rarely()) {
+      get_component().error(
         "Unknown exception in update_rt() of controller [%s]", get_plugin_name().c_str());
-      failed = true;
     }
+    failed = true;
+  }
 
-    if (failed) {
-      // No valid command: stop the robot rather than resend the last one.
-      geometry_msgs::msg::TwistStamped zero_speed;
-      zero_speed.header.stamp = get_node()->now();
-      zero_speed.header.frame_id = RTTFBuffer::getInstance()->get_tf_info().robot_frame;
-      nav_state.set("cmd_vel", zero_speed);
-      return true;
-    }
-
-    return true;
-  } else {
-    return false;
+  if (failed) {
+    // No valid command: stop the robot rather than resend the last one.
+    geometry_msgs::msg::TwistStamped zero_speed;
+    zero_speed.header.stamp = to_stamp(cycle.now_ns());
+    zero_speed.header.frame_id = get_tf_info().robot_frame;
+    nav_state.set("cmd_vel", zero_speed);
   }
 }
 

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 /// \file
-/// \brief Declaration of the abstract base class LocalizerMethodBase.
+/// \brief Abstract base class for localization methods in Easy Navigation.
 
 #ifndef EASYNAV_CORE__LOCALIZERMETHODBASE_HPP_
 #define EASYNAV_CORE__LOCALIZERMETHODBASE_HPP_
@@ -30,67 +30,41 @@ namespace easynav
 
 /**
  * @class LocalizerMethodBase
- * @brief Abstract base class for localization methods in Easy Navigation.
- *
- * This class defines the interface for localization algorithm implementations.
- * Derived classes must implement the update methods.
+ * @brief Base class for localization methods: they keep "robot_pose" (a nav_msgs/Odometry in
+ * the map frame) in the NavState, with a real-time update at "<plugin>.rt_freq" and another
+ * at "<plugin>.freq".
  */
 class LocalizerMethodBase : public MethodBase
 {
 public:
-  /// @brief Default constructor.
   LocalizerMethodBase() = default;
-
-  /// @brief Virtual destructor.
   virtual ~LocalizerMethodBase() = default;
 
-  /**
-   * @brief Helper to run the real-time update if appropriate.
-   *
-   * @param nav_state The current state of the navigation system.
-   * @param trigger Force execution regardless of timing.
-   * @return True if update_rt() was called, false otherwise.
-   */
-  bool internal_update_rt(NavState & nav_state, bool trigger = false);
+  /// @brief Runs the real-time update: what the localizer node calls in every real-time
+  /// cycle of the plugin. A method that throws does not bring EasyNav down.
+  void internal_update_rt(crom::Cycle & cycle, NavState & nav_state);
 
-  /**
-   * @brief Helper to run the non-real-time update if appropriate.
-   *
-   * @param nav_state The current state of the navigation system.
-   */
-  void internal_update(NavState & nav_state);
+  /// @brief Runs the update that is not real-time, in every cycle of the plugin for it.
+  void internal_update(crom::Cycle & cycle, NavState & nav_state);
 
 protected:
-  /**
-   * @brief Run the real-time localization update.
-   *
-   * @param nav_state The current state of the navigation system.
-   */
-  virtual void update_rt(NavState & nav_state) = 0;
+  /// @brief The real-time part of the localization (e.g. prediction from odometry).
+  virtual void update_rt(crom::Cycle & cycle, NavState & nav_state) = 0;
+
+  /// @brief The part that is not real-time (e.g. correction against the map).
+  virtual void update(crom::Cycle & cycle, NavState & nav_state) = 0;
 
   /**
-   * @brief Run the non-real-time localization update.
-   *
-   * @param nav_state The current state of the navigation system.
-   */
-  virtual void update(NavState & nav_state) = 0;
-
-  /**
-   * @brief Called once, before this instance's first cycle, with the valid robot pose (map
-   * frame, finite) that a previous localizer left in NavState, e.g. after a reconfiguration.
-   *
-   * Contract between localizers, so any can replace any other (e.g. AMCL <-> Fusion): each one
-   * writes its estimate to "robot_pose" (nav_msgs/Odometry, map frame, with covariance), and
-   * the next one starts from it here. Default: ignore it.
+   * @brief Hook called once, before the first update, with the pose EasyNav last knew the
+   * robot at ("robot_pose" in the NavState), if there is a valid one: a localizer that
+   * starts again (after a reconfiguration) can go on from there.
    */
   virtual void on_last_known_pose(
     [[maybe_unused]] const geometry_msgs::msg::PoseWithCovarianceStamped & pose) {}
 
 private:
-  /// @brief Hands the last known pose to on_last_known_pose(), on the first cycle only.
   void check_last_known_pose(const NavState & nav_state);
 
-  /// @brief Also makes the other loop (RT/non-RT) wait until the hook has finished.
   std::once_flag last_known_pose_once_;
 };
 

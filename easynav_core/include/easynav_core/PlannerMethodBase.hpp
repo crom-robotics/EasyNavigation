@@ -13,7 +13,7 @@
 // limitations under the License.
 
 /// \file
-/// \brief Declaration of the abstract base class PlannerMethodBase.
+/// \brief Abstract base class for path planning methods in Easy Navigation.
 
 #ifndef EASYNAV_CORE__PLANNERMETHODBASE_HPP_
 #define EASYNAV_CORE__PLANNERMETHODBASE_HPP_
@@ -26,43 +26,23 @@ namespace easynav
 
 /**
  * @class PlannerMethodBase
- * @brief Abstract base class for path planning methods in Easy Navigation.
- *
- * This class defines the interface for implementing planning algorithms.
- * Derived classes must implement the update and get_path methods.
+ * @brief Base class for path planning methods: they write the path to the goals ("path", a nav_msgs/Path) in the NavState, at
+ * "<plugin>.freq".
  */
 class PlannerMethodBase : public MethodBase
 {
 public:
-  /// @brief Default constructor.
   PlannerMethodBase() = default;
-
-  /// @brief Virtual destructor.
   virtual ~PlannerMethodBase() = default;
 
-  /**
-   * @brief Helper to run the planner update if it is time.
-   *
-   * @param nav_state The current state of the navigation system.
-   */
-  void internal_update(NavState & nav_state);
-
-  /**
-   * @brief Helper to run the planner update independently if it is time.
-   *
-   * @param nav_state The current state of the navigation system.
-   */
-  void force_update(NavState & nav_state);
+  /// @brief Runs the method: what its node calls in every cycle of the plugin. A method
+  /// that throws does not bring EasyNav down.
+  void internal_update(crom::Cycle & cycle, NavState & nav_state);
 
 protected:
-  /**
-   * @brief Run the path planning algorithm and update the route.
-   *
-   * Called periodically by the system to compute or refine a navigation path.
-   *
-   * @param nav_state The current state of the navigation system.
-   */
-  virtual void update(NavState & nav_state) = 0;
+  /// @brief The work of the method.
+  /// @param cycle The cycle it runs in: its time, and its trace.
+  virtual void update(crom::Cycle & cycle, NavState & nav_state) = 0;
 };
 
 }  // namespace easynav

@@ -1,4 +1,4 @@
-// Copyright 2025 Intelligent Robotics Lab
+// Copyright 2026 Intelligent Robotics Lab
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -12,1163 +12,628 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <atomic>
 #include <chrono>
-#include <string>
-#include <vector>
-#include <memory>
+#include <cmath>
 #include <limits>
+#include <memory>
+#include <set>
 #include <stdexcept>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include "gtest/gtest.h"
 
-#include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_common/RobotGeometry.hpp"
-#include "easynav_common/RTTFBuffer.hpp"
-#include "easynav_sensors/types/PointPerception.hpp"
-#include "easynav_core/MethodBase.hpp"
-#include "easynav_core/LocalizerMethodBase.hpp"
-#include "easynav_core/PlannerMethodBase.hpp"
-#include "easynav_core/MapsManagerBase.hpp"
+#include "easynav_common/TFInfo.hpp"
+#include "easynav_common/Time.hpp"
+#include "easynav_common/testing/Domain.hpp"
+#include "easynav_common/testing/LogCapture.hpp"
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/ControllerMethodBase.hpp"
+#include "easynav_core/LocalizerMethodBase.hpp"
+#include "easynav_core/MapsManagerBase.hpp"
+#include "easynav_core/PlannerMethodBase.hpp"
 
-class CoreMethodTestCase : public ::testing::Test
+using easynav::NavState;
+using easynav::testing::in_cycles;
+using easynav::testing::LogCapture;
+using easynav::testing::Parameters;
+
+namespace
 {
-protected:
-  void SetUp()
-  {
-    rclcpp::init(0, nullptr);
-  }
 
-  void TearDown()
-  {
-    rclcpp::shutdown();
-  }
-};
+// What a plugin under test does in each update.
+enum class Does {WORK, THROW_STD, THROW_OTHER};
 
-// Mock class to test the behaviour of MethodBase initialization
+void act(Does does, const std::string & where)
+{
+  if (does == Does::THROW_STD) {throw std::runtime_error(where + " failed");}
+  if (does == Does::THROW_OTHER) {throw 42;}  // NOLINT: not a std::exception, on purpose
+}
+
 class MockMethod : public easynav::MethodBase
 {
 public:
-  MockMethod() = default;
-  ~MockMethod() = default;
-
   void on_initialize() override
   {
-    on_initialize_called_ = true;
+    ++initialized;
+    gain = parameter("gain", 1.5);
+    count = parameter("count", 3);
+    label = parameter("label", "plain");
+    weights = parameter("weights", std::vector<double>{1.0, 2.0});
   }
 
-public:
-  bool on_initialize_called_ {false};
+  using MethodBase::get_robot_geometry;
+
+  int initialized {0};
+  double gain {0.0};
+  std::int64_t count {0};
+  std::string label;
+  std::vector<double> weights;
 };
 
-/** Dummy method class to test behvaiour of derived methods */
 class TestLocalizer : public easynav::LocalizerMethodBase
 {
 public:
-  TestLocalizer() = default;
-  ~TestLocalizer() = default;
-
-  void on_initialize() override
-  {
-    odom_.header.frame_id = easynav::RTTFBuffer::getInstance()->get_tf_info().robot_footprint_frame;
-    odom_.pose.pose.position.x = 5;
-  }
-
-  void update_rt(easynav::NavState & nav_state) override
-  {
-    (void) nav_state;
-    odom_.pose.pose.position.x = 10;
-  }
-
-  void update(easynav::NavState & nav_state) override
-  {
-    (void) nav_state;
-    odom_.pose.pose.position.x = 10;
-  }
-
-private:
-  nav_msgs::msg::Odometry odom_ {};
-};
-
-
-TEST(MethodBaseTest, DefaultConstructor)
-{
-  easynav::MethodBase method;
-  EXPECT_EQ(
-    method.get_node(),
-    nullptr
-  ) << "Default constructor should initialize parent_node_ to nullptr.";
-}
-
-TEST_F(CoreMethodTestCase, InitializeSetsParentNode)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_node");
-  easynav::MethodBase method;
-  method.initialize(node, "test");
-}
-
-TEST_F(CoreMethodTestCase, OnInitializeCalled)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_node");
-  MockMethod method;
-  method.initialize(node, "test");
-  EXPECT_TRUE(method.on_initialize_called_) <<
-    "on_initialize() should be called during initialization.";
-}
-
-TEST_F(CoreMethodTestCase, InvalidFrequenciesAreRejected)
-{
-  const double nan = std::numeric_limits<double>::quiet_NaN();
-  const double inf = std::numeric_limits<double>::infinity();
-  for (const std::string name : {"test.rt_freq", "test.freq"}) {
-    for (const double value : {0.0, -1.0, nan, inf, -inf}) {
-      auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>(
-        "test_node", rclcpp::NodeOptions().parameter_overrides({{name, value}}));
-      MockMethod method;
-      EXPECT_THROW(method.initialize(node, "test"), std::runtime_error) << name << " = " << value;
-      EXPECT_FALSE(method.on_initialize_called_) << name << " = " << value;
-    }
-  }
-
-  // Positive and finite, however small or large: valid.
-  for (const double value : {1e-3, 1e6}) {
-    auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>(
-      "test_node", rclcpp::NodeOptions().parameter_overrides(
-    {
-      {"test.rt_freq", value}, {"test.freq", value}}));
-    MockMethod method;
-    EXPECT_NO_THROW(method.initialize(node, "test")) << value;
-  }
-}
-
-TEST_F(CoreMethodTestCase, TFInfoPropagatesToDerived)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_tfinfo_node");
-
-  class TFInfoProbeMethod : public easynav::MethodBase
-  {
-public:
-    void on_initialize() override
-    {
-      seen_tf_info = easynav::RTTFBuffer::getInstance()->get_tf_info();
-    }
-
-    easynav::TFInfo seen_tf_info;
-  };
-
-  TFInfoProbeMethod method;
-  easynav::TFInfo tf_info;
-  tf_info.tf_prefix = "robot_1";
-  tf_info.map_frame = "my_map";
-  tf_info.odom_frame = "my_odom";
-  tf_info.robot_frame = "my_base";
-  tf_info.robot_footprint_frame = "my_base_footprint";
-  tf_info.world_frame = "my_world";
-
-  easynav::RTTFBuffer::getInstance()->set_tf_info(tf_info);
-  method.initialize(node, "test_plugin");
-
-  EXPECT_EQ(method.seen_tf_info.tf_prefix, "robot_1");
-  EXPECT_EQ(method.seen_tf_info.map_frame, "robot_1/my_map");
-  EXPECT_EQ(method.seen_tf_info.odom_frame, "robot_1/my_odom");
-  EXPECT_EQ(method.seen_tf_info.robot_frame, "robot_1/my_base");
-  EXPECT_EQ(method.seen_tf_info.robot_footprint_frame, "robot_1/my_base_footprint");
-  EXPECT_EQ(method.seen_tf_info.world_frame, "robot_1/my_world");
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Concrete sub-classes used to exercise the derived-class method bases
-// ─────────────────────────────────────────────────────────────────────────────
-
-/** Minimal LocalizerMethodBase implementation that counts calls. */
-class TrackingLocalizer : public easynav::LocalizerMethodBase
-{
-public:
-  int rt_call_count {0};
-  int non_rt_call_count {0};
-
-  void on_initialize() override {}
-
-  void update_rt(easynav::NavState &) override {rt_call_count++;}
-  void update(easynav::NavState &) override {non_rt_call_count++;}
-};
-
-/** Minimal PlannerMethodBase implementation that counts calls. */
-class TrackingPlanner : public easynav::PlannerMethodBase
-{
-public:
-  int call_count {0};
-
-  void on_initialize() override {}
-  void update(easynav::NavState &) override {call_count++;}
-};
-
-/** Minimal MapsManagerBase implementation that counts calls. */
-class TrackingMapsManager : public easynav::MapsManagerBase
-{
-public:
-  int call_count {0};
-
-  void on_initialize() override {}
-  void update(easynav::NavState &) override {call_count++;}
-};
-
-/** Minimal ControllerMethodBase implementation that counts calls. */
-class TrackingController : public easynav::ControllerMethodBase
-{
-public:
-  int rt_call_count {0};
-
-  void on_initialize() override {}
-  void update_rt(easynav::NavState &) override {rt_call_count++;}
-};
-
-// Plugins that throw on every update.
-class ThrowingLocalizer : public easynav::LocalizerMethodBase
-{
-public:
-  int rt_call_count {0};
-  int non_rt_call_count {0};
-
-  void on_initialize() override {}
-  void update_rt(easynav::NavState &) override
-  {
-    rt_call_count++;
-    throw std::runtime_error("boom in localizer update_rt");
-  }
-  void update(easynav::NavState &) override
-  {
-    non_rt_call_count++;
-    throw std::runtime_error("boom in localizer update");
-  }
-};
-
-class ThrowingPlanner : public easynav::PlannerMethodBase
-{
-public:
-  int call_count {0};
-
-  void on_initialize() override {}
-  void update(easynav::NavState &) override
-  {
-    call_count++;
-    throw std::runtime_error("boom in planner update");
-  }
-};
-
-class ThrowingMapsManager : public easynav::MapsManagerBase
-{
-public:
-  int call_count {0};
-
-  void on_initialize() override {}
-  void update(easynav::NavState &) override
-  {
-    call_count++;
-    throw std::runtime_error("boom in maps manager update");
-  }
-};
-
-class ThrowingController : public easynav::ControllerMethodBase
-{
-public:
-  int rt_call_count {0};
-
-  void on_initialize() override {}
-  void update_rt(easynav::NavState &) override
-  {
-    rt_call_count++;
-    throw std::runtime_error("boom in controller update_rt");
-  }
-};
-
-// Throws something that is not a std::exception.
-class NonStdThrowingLocalizer : public easynav::LocalizerMethodBase
-{
-public:
-  int calls {0};
-  void on_initialize() override {}
-  void update_rt(easynav::NavState &) override {calls++; throw 42;}
-  void update(easynav::NavState &) override {calls++; throw 42;}
-};
-
-class NonStdThrowingPlanner : public easynav::PlannerMethodBase
-{
-public:
-  int calls {0};
-  void on_initialize() override {}
-  void update(easynav::NavState &) override {calls++; throw 42;}
-};
-
-class NonStdThrowingMapsManager : public easynav::MapsManagerBase
-{
-public:
-  int calls {0};
-  void on_initialize() override {}
-  void update(easynav::NavState &) override {calls++; throw 42;}
-};
-
-class NonStdThrowingController : public easynav::ControllerMethodBase
-{
-public:
-  int calls {0};
-  void on_initialize() override {}
-  void update_rt(easynav::NavState &) override {calls++; throw 42;}
-};
-
-// Records the last known poses it is handed; optionally throws from the hook.
-class RecordingLocalizer : public easynav::LocalizerMethodBase
-{
-public:
+  Does does {Does::WORK};
+  bool throw_on_last_known_pose {false};
+  int updates {0}, updates_rt {0};
   std::vector<geometry_msgs::msg::PoseWithCovarianceStamped> last_known;
-  std::atomic<int> updates {0};
-  bool throw_in_hook {false};
-  std::chrono::milliseconds hook_delay {0};
-  std::atomic<bool> hook_done {false};
-  std::atomic<bool> updated_before_hook_done {false};
-  void on_initialize() override {}
-  void update_rt(easynav::NavState &) override {record_update();}
-  void update(easynav::NavState &) override {record_update();}
+  // What had already run when the last known pose was handed.
+  int updates_before_last_known {-1};
+  std::int64_t now_ns {0};
 
 protected:
+  void update_rt(crom::Cycle & cycle, NavState &) override
+  {
+    ++updates_rt;
+    now_ns = cycle.now_ns();
+    act(does, "update_rt");
+  }
+
+  void update(crom::Cycle &, NavState &) override
+  {
+    ++updates;
+    act(does, "update");
+  }
+
   void on_last_known_pose(const geometry_msgs::msg::PoseWithCovarianceStamped & pose) override
   {
+    updates_before_last_known = updates + updates_rt;
     last_known.push_back(pose);
-    std::this_thread::sleep_for(hook_delay);
-    hook_done = true;
-    if (throw_in_hook) {throw std::runtime_error("bad pose");}
-  }
-
-private:
-  void record_update()
-  {
-    if (!last_known.empty() && !hook_done) {updated_before_hook_done = true;}
-    updates++;
+    if (throw_on_last_known_pose) {throw std::runtime_error("no use for it");}
   }
 };
 
-// Writes a command, then throws on odd calls.
-class FlakyController : public easynav::ControllerMethodBase
+class TestPlanner : public easynav::PlannerMethodBase
 {
 public:
-  int calls {0};
-  void on_initialize() override {}
-  void update_rt(easynav::NavState & nav_state) override
+  Does does {Does::WORK};
+  int updates {0};
+
+protected:
+  void update(crom::Cycle &, NavState &) override
   {
+    ++updates;
+    act(does, "update");
+  }
+};
+
+class TestMapsManager : public easynav::MapsManagerBase
+{
+public:
+  Does does {Does::WORK};
+  int updates {0};
+
+protected:
+  void update(crom::Cycle &, NavState &) override
+  {
+    ++updates;
+    act(does, "update");
+  }
+};
+
+class TestController : public easynav::ControllerMethodBase
+{
+public:
+  Does does {Does::WORK};
+  // Fails in the cycles whose number (from 1) is a multiple of this; 0: never.
+  int fail_every {0};
+  int updates {0};
+
+  using ControllerMethodBase::get_deprecated_parameter;
+
+protected:
+  void update_rt(crom::Cycle & cycle, NavState & nav_state) override
+  {
+    ++updates;
     geometry_msgs::msg::TwistStamped cmd;
+    cmd.header.stamp = easynav::to_stamp(cycle.now_ns());
     cmd.twist.linear.x = 0.4;
     nav_state.set("cmd_vel", cmd);
-    if (++calls % 2 == 1) {throw std::runtime_error("flaky");}
+    if (fail_every > 0 && updates % fail_every == 0) {throw std::runtime_error("no solution");}
+    act(does, "update_rt");
   }
 };
 
-// Throws on odd calls, counts successful ones in NavState.
-class FlakyPlanner : public easynav::PlannerMethodBase
+// The robot limits, as the controller node owns them.
+class Limits : public easynav::RobotLimitsProvider
 {
 public:
-  int calls {0};
-  void on_initialize() override {}
-  void update(easynav::NavState & nav_state) override
+  easynav::RobotLimits get_robot_limits() const override {return limits;}
+  bool is_robot_limit_configured(const std::string & field) const override
   {
-    if (++calls % 2 == 1) {throw std::runtime_error("flaky");}
-    nav_state.set("ok", nav_state.has("ok") ? nav_state.get<int>("ok") + 1 : 1);
+    return configured.count(field) > 0;
   }
+  void set_robot_limits(const easynav::RobotLimits & set) override {limits = set;}
+
+  easynav::RobotLimits limits;
+  std::set<std::string> configured;
 };
 
-// ─────────────────────────────────────────────────────────────────────────────
-// MethodBase: get_plugin_name, timestamps, and timing helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
-TEST_F(CoreMethodTestCase, GetPluginNameAfterInit)
+nav_msgs::msg::Odometry pose_at(double x, double y, const std::string & frame = "map")
 {
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_plugin_name_node");
-  easynav::MethodBase method;
-  method.initialize(node, "my_plugin");
-  EXPECT_EQ(method.get_plugin_name(), "my_plugin");
+  nav_msgs::msg::Odometry odom;
+  odom.header.frame_id = frame;
+  odom.pose.pose.position.x = x;
+  odom.pose.pose.position.y = y;
+  odom.pose.pose.orientation.w = 1.0;
+  return odom;
 }
 
-TEST_F(CoreMethodTestCase, GetLastRtTimestampAfterInit)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_rt_ts_node");
-  easynav::MethodBase method;
-  method.initialize(node, "test_ts");
-  // Timestamps should be valid (non-zero) after initialization
-  EXPECT_GT(method.get_last_rt_execution_ts().nanoseconds(), 0);
-}
+}  // namespace
 
-TEST_F(CoreMethodTestCase, GetLastTimestampAfterInit)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_ts_node");
-  easynav::MethodBase method;
-  method.initialize(node, "test_ts2");
-  EXPECT_GT(method.get_last_execution_ts().nanoseconds(), 0);
-}
-
-TEST_F(CoreMethodTestCase, SetRunRT_UpdatesTimestamp)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_setrunrt_node");
-  easynav::MethodBase method;
-  method.initialize(node, "test_setrunrt");
-  auto before = method.get_last_rt_execution_ts();
-  // Small sleep to guarantee a different clock tick
-  std::this_thread::sleep_for(std::chrono::milliseconds(2));
-  method.setRunRT();
-  EXPECT_GE(method.get_last_rt_execution_ts(), before);
-}
-
-TEST_F(CoreMethodTestCase, SetRun_UpdatesTimestamp)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_setrun_node");
-  easynav::MethodBase method;
-  method.initialize(node, "test_setrun");
-  auto before = method.get_last_execution_ts();
-  std::this_thread::sleep_for(std::chrono::milliseconds(2));
-  method.setRun();
-  EXPECT_GE(method.get_last_execution_ts(), before);
-}
-
-TEST_F(CoreMethodTestCase, IsTime2RunRT_FalseImmediately)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_not_time_rt_node");
-  // Default 10 Hz → period = 100 ms → should not be time right after init
-  easynav::MethodBase method;
-  method.initialize(node, "test_p");
-  EXPECT_FALSE(method.isTime2RunRT());
-}
-
-TEST_F(CoreMethodTestCase, IsTime2Run_FalseImmediately)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_not_time_node");
-  // Default 10 Hz → period = 100 ms → should not be time right after init
-  easynav::MethodBase method;
-  method.initialize(node, "test_p2");
-  EXPECT_FALSE(method.isTime2Run());
-}
-
-TEST_F(CoreMethodTestCase, IsTime2RunRT_TrueAfterSleep)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_time_rt_node");
-  // Default 10 Hz → period = 100 ms. Sleep 120 ms → should be time to run.
-  easynav::MethodBase method;
-  method.initialize(node, "fast_p");
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  EXPECT_TRUE(method.isTime2RunRT());
-}
-
-TEST_F(CoreMethodTestCase, IsTime2Run_TrueAfterSleep)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_time_node");
-  // Default 10 Hz → period = 100 ms. Sleep 120 ms → should be time to run.
-  easynav::MethodBase method;
-  method.initialize(node, "fast_p2");
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  EXPECT_TRUE(method.isTime2Run());
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// LocalizerMethodBase: internal_update_rt and internal_update
-// ─────────────────────────────────────────────────────────────────────────────
-
-TEST_F(CoreMethodTestCase, LocalizerUpdateRtWithTriggerAlwaysRuns)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_loc_rt_trig_node");
-  // Default 10 Hz → won't fire on its own without sleep
-  TrackingLocalizer localizer;
-  localizer.initialize(node, "loc_p");
-
-  easynav::NavState nav_state;
-  bool result = localizer.internal_update_rt(nav_state, true);  // trigger=true
-
-  EXPECT_TRUE(result);
-  EXPECT_EQ(localizer.rt_call_count, 1);
-}
-
-TEST_F(CoreMethodTestCase, LocalizerUpdateRtWithoutTriggerDoesNotRunImmediately)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_loc_rt_no_trig_node");
-  // Default 10 Hz → not time to run immediately after init
-  TrackingLocalizer localizer;
-  localizer.initialize(node, "loc_p2");
-
-  easynav::NavState nav_state;
-  bool result = localizer.internal_update_rt(nav_state, false);  // trigger=false
-
-  EXPECT_FALSE(result);
-  EXPECT_EQ(localizer.rt_call_count, 0);
-}
-
-TEST_F(CoreMethodTestCase, LocalizerUpdateRtRunsWhenTimeElapsed)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_loc_rt_time_node");
-  // Default 10 Hz → period = 100 ms. Sleep 120 ms → time to run.
-  TrackingLocalizer localizer;
-  localizer.initialize(node, "loc_p3");
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  easynav::NavState nav_state;
-  bool result = localizer.internal_update_rt(nav_state, false);
-
-  EXPECT_TRUE(result);
-  EXPECT_EQ(localizer.rt_call_count, 1);
-}
-
-TEST_F(CoreMethodTestCase, LocalizerInternalUpdateRunsWhenTimeElapsed)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_loc_upd_node");
-  // Default 10 Hz → period = 100 ms. Sleep 120 ms → time to run.
-  TrackingLocalizer localizer;
-  localizer.initialize(node, "loc_p4");
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  easynav::NavState nav_state;
-  localizer.internal_update(nav_state);
-
-  EXPECT_EQ(localizer.non_rt_call_count, 1);
-}
-
-TEST_F(CoreMethodTestCase, LocalizerInternalUpdateDoesNotRunTooSoon)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_loc_upd2_node");
-  // Default 10 Hz → not time to run immediately after init
-  TrackingLocalizer localizer;
-  localizer.initialize(node, "loc_p5");
-
-  easynav::NavState nav_state;
-  localizer.internal_update(nav_state);
-
-  EXPECT_EQ(localizer.non_rt_call_count, 0);
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// PlannerMethodBase: internal_update and force_update
-// ─────────────────────────────────────────────────────────────────────────────
-
-TEST_F(CoreMethodTestCase, PlannerForceUpdateAlwaysRuns)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_plan_force_node");
-  TrackingPlanner planner;
-  planner.initialize(node, "plan_p");
-
-  easynav::NavState nav_state;
-  planner.force_update(nav_state);
-
-  EXPECT_EQ(planner.call_count, 1);
-}
-
-TEST_F(CoreMethodTestCase, PlannerInternalUpdateDoesNotRunTooSoon)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_plan_upd_node");
-  // Default 10 Hz → not time to run immediately after init
-  TrackingPlanner planner;
-  planner.initialize(node, "plan_p2");
-
-  easynav::NavState nav_state;
-  planner.internal_update(nav_state);
-
-  EXPECT_EQ(planner.call_count, 0);
-}
-
-TEST_F(CoreMethodTestCase, PlannerInternalUpdateRunsWhenTimeElapsed)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_plan_upd2_node");
-  // Default 10 Hz → period = 100 ms. Sleep 120 ms → time to run.
-  TrackingPlanner planner;
-  planner.initialize(node, "plan_p3");
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  easynav::NavState nav_state;
-  planner.internal_update(nav_state);
-
-  EXPECT_EQ(planner.call_count, 1);
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// MapsManagerBase: internal_update
-// ─────────────────────────────────────────────────────────────────────────────
-
-TEST_F(CoreMethodTestCase, MapsManagerInternalUpdateDoesNotRunTooSoon)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_maps_upd_node");
-  // Default 10 Hz → not time to run immediately after init
-  TrackingMapsManager maps;
-  maps.initialize(node, "maps_p");
-
-  easynav::NavState nav_state;
-  maps.internal_update(nav_state);
-
-  EXPECT_EQ(maps.call_count, 0);
-}
-
-TEST_F(CoreMethodTestCase, MapsManagerInternalUpdateRunsWhenTimeElapsed)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_maps_upd2_node");
-  // Default 10 Hz → period = 100 ms. Sleep 120 ms → time to run.
-  TrackingMapsManager maps;
-  maps.initialize(node, "maps_p2");
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  easynav::NavState nav_state;
-  maps.internal_update(nav_state);
-
-  EXPECT_EQ(maps.call_count, 1);
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// ControllerMethodBase: initialize and internal_update_rt
-// ─────────────────────────────────────────────────────────────────────────────
-
-// The collision checker moved to the recovery system.
-class CollisionCheckerRemovedTest : public CoreMethodTestCase {};
-
-// A controller that always commands forward.
-class ForwardController : public easynav::ControllerMethodBase
-{
-public:
-  void on_initialize() override {}
-  void update_rt(easynav::NavState & nav_state) override
-  {
-    geometry_msgs::msg::TwistStamped cmd;
-    cmd.twist.linear.x = 0.5;
-    nav_state.set("cmd_vel", cmd);
-  }
-};
-
-TEST_F(CollisionCheckerRemovedTest, NoCollisionCheckerParameters)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_ctrl_init_node");
-  TrackingController ctrl;
-  ctrl.initialize(node, "ctrl_p");
-  for (const auto & name : {"active", "debug_markers", "robot_radius", "robot_height",
-      "brake_acc", "safety_margin", "z_min_filter", "downsample_leaf_size"})
-  {
-    EXPECT_FALSE(node->has_parameter(std::string("colision_checker.") + name)) << name;
-  }
-}
-
-TEST_F(CollisionCheckerRemovedTest, TheControllerCommandIsNotAltered)
-{
-  // Even configured as before and with an obstacle right ahead: braking is the recovery
-  // system's job now.
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>(
-    "test_ctrl_checker_node", rclcpp::NodeOptions().parameter_overrides(
-      {{"colision_checker.active", true}, {"colision_checker.robot_radius", 0.3}}));
-  ForwardController ctrl;
-  ctrl.initialize(node, "ctrl");
-
-  easynav::NavState nav_state;
-  easynav::PointPerception perception;
-  perception.data.push_back(pcl::PointXYZ(0.2, 0.0, 0.2));
-  perception.frame_id = "base_link";
-  perception.stamp = node->now();
-  perception.valid = true;
-  nav_state.set("scan", perception);
-  ASSERT_TRUE(ctrl.internal_update_rt(nav_state, true));
-  EXPECT_DOUBLE_EQ(
-    nav_state.get<geometry_msgs::msg::TwistStamped>("cmd_vel").twist.linear.x, 0.5);
-}
-
-// ─── Robot geometry ──────────────────────────────────────────────────────────────────────────
-
-class RobotGeometryCoreTest : public CoreMethodTestCase
+class CoreMethodTest : public ::testing::Test
 {
 protected:
   void SetUp() override
   {
-    CoreMethodTestCase::SetUp();
+    easynav::set_tf_info(easynav::TFInfo());
     easynav::RobotGeometryRegistry::getInstance()->set_geometry(easynav::RobotGeometry{});
   }
 
-  void TearDown() override
+  // A component of the test, with the parameters it is given.
+  crom::Component & node(const Parameters & parameters = Parameters())
   {
-    easynav::RobotGeometryRegistry::getInstance()->set_geometry(easynav::RobotGeometry{});
-    CoreMethodTestCase::TearDown();
+    nodes_.push_back(
+      std::make_unique<crom::Component>(
+        "test_node_" + std::to_string(nodes_.size()), "/", parameters.arguments()));
+    return *nodes_.back();
   }
 
-  static rclcpp_lifecycle::LifecycleNode::SharedPtr node(
-    const std::vector<rclcpp::Parameter> & overrides = {})
-  {
-    return std::make_shared<rclcpp_lifecycle::LifecycleNode>(
-      "test_geometry_node", rclcpp::NodeOptions().parameter_overrides(overrides));
-  }
+  easynav::testing::Domain domain_;
+  std::vector<std::unique_ptr<crom::Component>> nodes_;
+  NavState nav_state_;
 };
 
-TEST_F(RobotGeometryCoreTest, PluginDeprecatedNamesAreRelativeToThePlugin)
+// ─── MethodBase ──────────────────────────────────────────────────────────────────────────────
+
+TEST_F(CoreMethodTest, BeforeItIsInitializedAPluginHasNoComponent)
 {
-  TrackingController ctrl;
-  auto n = node({{"ctrl.robot_radius", 0.2}, {"robot_radius", 0.9}, {"ctrl.inscribed", 0.15}});
-  ctrl.initialize(n, "ctrl");
-  const auto geometry = ctrl.get_robot_geometry({"robot_radius", "inscribed", ""});
-  EXPECT_DOUBLE_EQ(geometry.radius, 0.2);
-  EXPECT_DOUBLE_EQ(geometry.inscribed_radius, 0.15);
-  EXPECT_DOUBLE_EQ(geometry.height, easynav::RobotGeometry{}.height);
-  EXPECT_DOUBLE_EQ(ctrl.get_robot_geometry().radius, easynav::RobotGeometry{}.radius)
-    << "no deprecated names";
+  MockMethod method;
+  EXPECT_EQ(method.get_plugin_name(), "");
+  EXPECT_THROW((void)method.get_component(), std::runtime_error);
+  EXPECT_EQ(method.initialized, 0);
 }
 
-TEST_F(CoreMethodTestCase, ControllerInternalUpdateRtWithTriggerAlwaysRuns)
+TEST_F(CoreMethodTest, InitializeGivesItsComponentItsNameAndItsParameters)
 {
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_ctrl_rt_node");
-  TrackingController ctrl;
-  ctrl.initialize(node, "ctrl_p2");
-
-  easynav::NavState nav_state;
-  bool result = ctrl.internal_update_rt(nav_state, true);
-
-  EXPECT_TRUE(result);
-  EXPECT_EQ(ctrl.rt_call_count, 1);
+  auto & component = node();
+  MockMethod method;
+  method.initialize(component, "mock");
+  EXPECT_EQ(&method.get_component(), &component);
+  EXPECT_EQ(method.get_plugin_name(), "mock");
+  EXPECT_EQ(method.initialized, 1);
+  // Nothing given: the defaults, and ten times per second.
+  EXPECT_DOUBLE_EQ(method.gain, 1.5);
+  EXPECT_EQ(method.count, 3);
+  EXPECT_EQ(method.label, "plain");
+  EXPECT_EQ(method.weights, (std::vector<double>{1.0, 2.0}));
+  EXPECT_DOUBLE_EQ(method.get_rt_frequency(), 10.0);
+  EXPECT_DOUBLE_EQ(method.get_frequency(), 10.0);
 }
 
-TEST_F(CoreMethodTestCase, ControllerInternalUpdateRtWithoutTriggerDoesNotRunImmediately)
+TEST_F(CoreMethodTest, ParametersAreThoseOfThePluginInItsComponent)
 {
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_ctrl_rt2_node");
-  // Default 10 Hz → not time to run immediately after init
-  TrackingController ctrl;
-  ctrl.initialize(node, "ctrl_p3");
-
-  easynav::NavState nav_state;
-  bool result = ctrl.internal_update_rt(nav_state, false);
-
-  EXPECT_FALSE(result);
-  EXPECT_EQ(ctrl.rt_call_count, 0);
+  auto & component = node(
+    Parameters().set("mock.gain", 0.25).set("mock.count", 7).set("mock.label", "fancy")
+    .set("mock.weights", std::vector<double>{}).set("mock.rt_freq", 30.0).set("mock.freq", 2.5)
+    .set("other.gain", 9.0).set("gain", 8.0));
+  MockMethod method;
+  method.initialize(component, "mock");
+  EXPECT_DOUBLE_EQ(method.gain, 0.25);
+  EXPECT_EQ(method.count, 7);
+  EXPECT_EQ(method.label, "fancy");
+  EXPECT_TRUE(method.weights.empty());
+  EXPECT_DOUBLE_EQ(method.get_rt_frequency(), 30.0);
+  EXPECT_DOUBLE_EQ(method.get_frequency(), 2.5);
+  // Another plugin of the same component, its own values.
+  MockMethod other;
+  other.initialize(component, "other");
+  EXPECT_DOUBLE_EQ(other.gain, 9.0);
+  EXPECT_EQ(other.count, 3);
 }
 
-TEST_F(CoreMethodTestCase, ControllerInternalUpdateRtRunsWhenTimeElapsed)
+TEST_F(CoreMethodTest, APluginThatIsMadeAgainKeepsWhatWasChanged)
 {
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_ctrl_rt3_node");
-  // Default 10 Hz → period = 100 ms. Sleep 120 ms → time to run.
-  TrackingController ctrl;
-  ctrl.initialize(node, "ctrl_p4");
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  easynav::NavState nav_state;
-  bool result = ctrl.internal_update_rt(nav_state, false);
-
-  EXPECT_TRUE(result);
-  EXPECT_EQ(ctrl.rt_call_count, 1);
+  auto & component = node(Parameters().set("mock.gain", 0.25));
+  {
+    MockMethod first;
+    first.initialize(component, "mock");
+    EXPECT_DOUBLE_EQ(first.gain, 0.25);
+  }
+  // Changed while it runs (from outside, or by the system), then loaded again.
+  component.param("mock.gain", 0.0).set(0.75);
+  MockMethod second;
+  second.initialize(component, "mock");
+  EXPECT_DOUBLE_EQ(second.gain, 0.75);
 }
 
-// A throwing plugin must not propagate the exception.
-
-TEST_F(CoreMethodTestCase, LocalizerUpdateRtExceptionDoesNotPropagate)
+TEST_F(CoreMethodTest, InvalidFrequenciesAreRejected)
 {
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_loc_throw_rt_node");
-  ThrowingLocalizer localizer;
-  localizer.initialize(node, "loc_throw_rt");
-
-  easynav::NavState nav_state;
-  bool result = false;
-  EXPECT_NO_THROW(result = localizer.internal_update_rt(nav_state, true));
-
-  EXPECT_TRUE(result);
-  EXPECT_EQ(localizer.rt_call_count, 1);
-}
-
-TEST_F(CoreMethodTestCase, LocalizerUpdateExceptionDoesNotPropagate)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_loc_throw_node");
-  ThrowingLocalizer localizer;
-  localizer.initialize(node, "loc_throw");
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  easynav::NavState nav_state;
-  EXPECT_NO_THROW(localizer.internal_update(nav_state));
-
-  EXPECT_EQ(localizer.non_rt_call_count, 1);
-}
-
-TEST_F(CoreMethodTestCase, PlannerInternalUpdateExceptionDoesNotPropagate)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_plan_throw_node");
-  ThrowingPlanner planner;
-  planner.initialize(node, "plan_throw");
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  easynav::NavState nav_state;
-  EXPECT_NO_THROW(planner.internal_update(nav_state));
-
-  EXPECT_EQ(planner.call_count, 1);
-}
-
-TEST_F(CoreMethodTestCase, PlannerForceUpdateExceptionDoesNotPropagate)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_plan_throw_force_node");
-  ThrowingPlanner planner;
-  planner.initialize(node, "plan_throw_force");
-
-  easynav::NavState nav_state;
-  EXPECT_NO_THROW(planner.force_update(nav_state));
-
-  EXPECT_EQ(planner.call_count, 1);
-}
-
-TEST_F(CoreMethodTestCase, MapsManagerInternalUpdateExceptionDoesNotPropagate)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_maps_throw_node");
-  ThrowingMapsManager maps;
-  maps.initialize(node, "maps_throw");
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  easynav::NavState nav_state;
-  EXPECT_NO_THROW(maps.internal_update(nav_state));
-
-  EXPECT_EQ(maps.call_count, 1);
-}
-
-TEST_F(CoreMethodTestCase, ControllerInternalUpdateRtExceptionDoesNotPropagate)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_ctrl_throw_node");
-  ThrowingController ctrl;
-  ctrl.initialize(node, "ctrl_throw");
-
-  easynav::NavState nav_state;
-  bool result = false;
-  EXPECT_NO_THROW(result = ctrl.internal_update_rt(nav_state, true));
-
-  EXPECT_TRUE(result);
-  EXPECT_EQ(ctrl.rt_call_count, 1);
-}
-
-TEST_F(CoreMethodTestCase, ThrowingPluginsKeepBeingCalled)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_keep_called_node");
-  ThrowingLocalizer localizer;
-  localizer.initialize(node, "loc_keep");
-  ThrowingController ctrl;
-  ctrl.initialize(node, "ctrl_keep");
-  ThrowingPlanner planner;
-  planner.initialize(node, "plan_keep");
-
-  easynav::NavState nav_state;
-  for (int i = 1; i <= 3; ++i) {
-    EXPECT_TRUE(localizer.internal_update_rt(nav_state, true));
-    EXPECT_TRUE(ctrl.internal_update_rt(nav_state, true));
-    EXPECT_NO_THROW(planner.force_update(nav_state));
-    EXPECT_EQ(localizer.rt_call_count, i);
-    EXPECT_EQ(ctrl.rt_call_count, i);
-    EXPECT_EQ(planner.call_count, i);
+  int n = 0;
+  for (const char * which : {"rt_freq", "freq"}) {
+    for (const double bad : {0.0, -1.0, -0.001}) {
+      const std::string plugin = "bad" + std::to_string(n++);
+      auto & component = node(Parameters().set(plugin + "." + which, bad));
+      MockMethod method;
+      try {
+        method.initialize(component, plugin);
+        FAIL() << which << " = " << bad << " was accepted";
+      } catch (const std::runtime_error & e) {
+        const std::string what = e.what();
+        EXPECT_NE(what.find(plugin + "." + which), std::string::npos) << what;
+        EXPECT_NE(what.find("must be finite and > 0.0"), std::string::npos) << what;
+      }
+      EXPECT_EQ(method.initialized, 0) << "its setup ran with rates that are none";
+    }
+    // What is not a number is refused where the parameter is read, by its name.
+    for (const char * bad : {"fast", "inf", "-inf", "nan"}) {
+      const std::string plugin = "bad" + std::to_string(n++);
+      auto & component = node(Parameters().set(plugin + "." + which, bad));
+      MockMethod method;
+      try {
+        method.initialize(component, plugin);
+        FAIL() << which << " = " << bad << " was accepted";
+      } catch (const std::runtime_error & e) {
+        EXPECT_NE(std::string(e.what()).find(plugin + "." + which), std::string::npos) << e.what();
+      }
+      EXPECT_EQ(method.initialized, 0);
+    }
   }
 }
 
-TEST_F(CoreMethodTestCase, IntermittentFailuresDoNotAffectGoodCycles)
+TEST_F(CoreMethodTest, DeprecatedGeometryNamesAreRelativeToThePlugin)
 {
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_flaky_node");
-  FlakyPlanner planner;
-  planner.initialize(node, "flaky");
-
-  easynav::NavState nav_state;
-  for (int i = 0; i < 6; ++i) {
-    EXPECT_NO_THROW(planner.force_update(nav_state));
-  }
-  EXPECT_EQ(planner.calls, 6);
-  ASSERT_TRUE(nav_state.has("ok"));
-  EXPECT_EQ(nav_state.get<int>("ok"), 3);
+  auto & component = node(
+    Parameters().set("mock.robot_radius", 0.25).set("robot_radius", 0.9)
+    .set("other.robot_radius", 0.1));
+  MockMethod method;
+  method.initialize(component, "mock");
+  LogCapture log;
+  EXPECT_DOUBLE_EQ(method.get_robot_geometry({"robot_radius", "", ""}).radius, 0.25);
+  EXPECT_DOUBLE_EQ(method.get_robot_geometry().radius, 0.3) << "no deprecated names";
+  EXPECT_EQ(log.count({"'mock.robot_radius' is deprecated"}), 1u);
+  // The system's geometry wins.
+  easynav::RobotGeometryRegistry::getInstance()->set_geometry(
+    easynav::RobotGeometry{0.7, 0.5, 1.2}, {"radius"});
+  EXPECT_DOUBLE_EQ(method.get_robot_geometry({"robot_radius", "", ""}).radius, 0.7);
 }
 
-TEST_F(CoreMethodTestCase, AFailedCycleStillCountsForTheRate)
+// ─── A plugin that fails does not bring EasyNav down ─────────────────────────────────────────
+
+TEST_F(CoreMethodTest, UpdatesRunInTheirCycleAndSeeItsTime)
 {
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_fail_rate_node");
-  ThrowingPlanner planner;
-  planner.initialize(node, "plan_rate");
-  easynav::NavState nav_state;
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  planner.internal_update(nav_state);
-  EXPECT_EQ(planner.call_count, 1);
-
-  // Too soon after the failed run: not retried every cycle.
-  planner.internal_update(nav_state);
-  EXPECT_EQ(planner.call_count, 1);
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  planner.internal_update(nav_state);
-  EXPECT_EQ(planner.call_count, 2);
+  auto & component = node();
+  TestLocalizer localizer;
+  TestPlanner planner;
+  TestMapsManager maps;
+  TestController controller;
+  localizer.initialize(component, "localizer");
+  planner.initialize(component, "planner");
+  maps.initialize(component, "maps");
+  controller.initialize(component, "controller");
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      localizer.internal_update_rt(cycle, nav_state_);
+      EXPECT_EQ(localizer.now_ns, cycle.now_ns());
+      localizer.internal_update(cycle, nav_state_);
+      maps.internal_update(cycle, nav_state_);
+      planner.internal_update(cycle, nav_state_);
+      controller.internal_update_rt(cycle, nav_state_);
+      const auto cmd = nav_state_.get_safe<geometry_msgs::msg::TwistStamped>("cmd_vel");
+      EXPECT_EQ(easynav::to_ns(cmd.header.stamp), cycle.now_ns());
+      EXPECT_DOUBLE_EQ(cmd.twist.linear.x, 0.4);
+    }, 4);
+  // Every cycle, each of them once: when they run is decided outside.
+  EXPECT_EQ(localizer.updates_rt, 4);
+  EXPECT_EQ(localizer.updates, 4);
+  EXPECT_EQ(maps.updates, 4);
+  EXPECT_EQ(planner.updates, 4);
+  EXPECT_EQ(controller.updates, 4);
 }
 
-TEST_F(CoreMethodTestCase, NonStdExceptionsDoNotPropagate)
+TEST_F(CoreMethodTest, ExceptionsOfAnyKindAreContainedAndThePluginKeepsBeingCalled)
 {
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_non_std_node");
-  NonStdThrowingLocalizer localizer;
-  localizer.initialize(node, "loc_non_std");
-  NonStdThrowingPlanner planner;
-  planner.initialize(node, "plan_non_std");
-  NonStdThrowingMapsManager maps;
-  maps.initialize(node, "maps_non_std");
-  NonStdThrowingController ctrl;
-  ctrl.initialize(node, "ctrl_non_std");
-
-  easynav::NavState nav_state;
-  EXPECT_NO_THROW(localizer.internal_update_rt(nav_state, true));
-  EXPECT_NO_THROW(ctrl.internal_update_rt(nav_state, true));
-  EXPECT_NO_THROW(planner.force_update(nav_state));
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  EXPECT_NO_THROW(localizer.internal_update(nav_state));
-  EXPECT_NO_THROW(planner.internal_update(nav_state));
-  EXPECT_NO_THROW(maps.internal_update(nav_state));
-
-  EXPECT_EQ(localizer.calls, 2);
-  EXPECT_EQ(planner.calls, 2);
-  EXPECT_EQ(maps.calls, 1);
-  EXPECT_EQ(ctrl.calls, 1);
-}
-
-namespace
-{
-geometry_msgs::msg::TwistStamped moving_cmd()
-{
-  geometry_msgs::msg::TwistStamped cmd;
-  cmd.twist.linear.x = 0.5;
-  cmd.twist.angular.z = 0.3;
-  return cmd;
-}
-
-bool is_stop(const easynav::NavState & nav_state)
-{
-  const auto & t = nav_state.get<geometry_msgs::msg::TwistStamped>("cmd_vel").twist;
-  return t.linear.x == 0.0 && t.linear.y == 0.0 && t.angular.z == 0.0;
-}
-}  // namespace
-
-TEST_F(CoreMethodTestCase, ControllerExceptionStopsTheRobot)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_ctrl_stop_node");
-  ThrowingController ctrl;
-  ctrl.initialize(node, "ctrl_stop");
-
-  easynav::NavState nav_state;
-  nav_state.set("cmd_vel", moving_cmd());  // Last command, from a previous cycle.
-  EXPECT_TRUE(ctrl.internal_update_rt(nav_state, true)) << "the stop must be published";
-  EXPECT_TRUE(is_stop(nav_state));
-}
-
-TEST_F(CoreMethodTestCase, ControllerNonStdExceptionStopsTheRobot)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_ctrl_stop_non_std_node");
-  NonStdThrowingController ctrl;
-  ctrl.initialize(node, "ctrl_stop_non_std");
-
-  easynav::NavState nav_state;
-  nav_state.set("cmd_vel", moving_cmd());
-  EXPECT_TRUE(ctrl.internal_update_rt(nav_state, true));
-  EXPECT_TRUE(is_stop(nav_state));
-}
-
-TEST_F(CoreMethodTestCase, ControllerCommandWrittenBeforeThrowingIsDiscarded)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_ctrl_partial_node");
-  FlakyController ctrl;  // First call writes 0.4 and throws.
-  ctrl.initialize(node, "ctrl_partial");
-
-  easynav::NavState nav_state;
-  EXPECT_TRUE(ctrl.internal_update_rt(nav_state, true));
-  EXPECT_TRUE(is_stop(nav_state));
-}
-
-TEST_F(CoreMethodTestCase, ControllerRecoversAfterAFailedCycle)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_ctrl_recover_node");
-  FlakyController ctrl;  // Fails on odd calls.
-  ctrl.initialize(node, "ctrl_recover");
-
-  easynav::NavState nav_state;
-  for (int i = 1; i <= 4; ++i) {
-    EXPECT_TRUE(ctrl.internal_update_rt(nav_state, true));
-    const double x = nav_state.get<geometry_msgs::msg::TwistStamped>("cmd_vel").twist.linear.x;
-    EXPECT_DOUBLE_EQ(x, i % 2 == 1 ? 0.0 : 0.4) << "cycle " << i;
+  for (const Does does : {Does::THROW_STD, Does::THROW_OTHER}) {
+    auto & component = node();
+    TestLocalizer localizer;
+    TestPlanner planner;
+    TestMapsManager maps;
+    TestController controller;
+    localizer.initialize(component, "localizer");
+    planner.initialize(component, "planner");
+    maps.initialize(component, "maps");
+    controller.initialize(component, "controller");
+    localizer.does = planner.does = maps.does = controller.does = does;
+    LogCapture log;
+    in_cycles(
+      component, [&](crom::Cycle & cycle) {
+        EXPECT_NO_THROW(localizer.internal_update_rt(cycle, nav_state_));
+        EXPECT_NO_THROW(localizer.internal_update(cycle, nav_state_));
+        EXPECT_NO_THROW(maps.internal_update(cycle, nav_state_));
+        EXPECT_NO_THROW(planner.internal_update(cycle, nav_state_));
+        EXPECT_NO_THROW(controller.internal_update_rt(cycle, nav_state_));
+      }, 3);
+    EXPECT_EQ(localizer.updates_rt, 3);
+    EXPECT_EQ(localizer.updates, 3);
+    EXPECT_EQ(maps.updates, 3);
+    EXPECT_EQ(planner.updates, 3);
+    EXPECT_EQ(controller.updates, 3);
+    // Told, and not in every cycle: at most once per second from each place.
+    EXPECT_LE(log.count({"xception in update"}, "ERROR"), 10u);
   }
 }
 
-namespace
+TEST_F(CoreMethodTest, WhatFailedIsToldWithTheNameOfThePlugin)
 {
-nav_msgs::msg::Odometry robot_pose(double x, double y, const std::string & frame = "")
-{
-  nav_msgs::msg::Odometry odom;
-  odom.header.frame_id =
-    frame.empty() ? easynav::RTTFBuffer::getInstance()->get_tf_info().map_frame : frame;
-  odom.pose.pose.position.x = x;
-  odom.pose.pose.position.y = y;
-  odom.pose.pose.orientation.w = 1.0;
-  odom.pose.covariance[0] = 0.25;
-  return odom;
+  auto & component = node();
+  TestPlanner planner;
+  planner.initialize(component, "astar");
+  planner.does = Does::THROW_STD;
+  LogCapture log;
+  // (A message of this kind may have gone out less than a second ago, in another test.)
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle, nav_state_);});
+  EXPECT_EQ(log.count({"Exception in update() of planner [astar]: update failed"}, "ERROR"), 1u);
 }
 
-std::shared_ptr<RecordingLocalizer> make_localizer(
-  const rclcpp_lifecycle::LifecycleNode::SharedPtr & node, const std::string & name)
+// ─── The controller stops the robot when it has no command ───────────────────────────────────
+
+TEST_F(CoreMethodTest, AControllerThatFailsStopsTheRobot)
 {
-  auto localizer = std::make_shared<RecordingLocalizer>();
-  localizer->initialize(node, name);
-  return localizer;
-}
-}  // namespace
-
-TEST_F(CoreMethodTestCase, LastKnownPoseIsHandedOnTheFirstCycle)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_last_pose_node");
-  auto localizer = make_localizer(node, "loc");
-
-  easynav::NavState nav_state;
-  nav_state.set("robot_pose", robot_pose(1.5, -2.0));
-  localizer->internal_update_rt(nav_state, true);
-
-  ASSERT_EQ(localizer->last_known.size(), 1u);
-  const auto & pose = localizer->last_known.front();
-  EXPECT_DOUBLE_EQ(pose.pose.pose.position.x, 1.5);
-  EXPECT_DOUBLE_EQ(pose.pose.pose.position.y, -2.0);
-  EXPECT_DOUBLE_EQ(pose.pose.covariance[0], 0.25) << "covariance kept";
-  EXPECT_EQ(localizer->updates, 1);
-}
-
-TEST_F(CoreMethodTestCase, LastKnownPoseAlsoOnAFirstNonRtCycle)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_last_pose_nort_node");
-  auto localizer = make_localizer(node, "loc");
-
-  easynav::NavState nav_state;
-  nav_state.set("robot_pose", robot_pose(1.0, 1.0));
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  localizer->internal_update(nav_state);
-  EXPECT_EQ(localizer->last_known.size(), 1u);
-}
-
-TEST_F(CoreMethodTestCase, LastKnownPoseOnlyOnce)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_last_pose_once_node");
-  auto localizer = make_localizer(node, "loc");
-
-  easynav::NavState nav_state;
-  nav_state.set("robot_pose", robot_pose(1.0, 1.0));
-  for (int i = 0; i < 5; ++i) {
-    nav_state.set("robot_pose", robot_pose(1.0 + i, 1.0));  // Its own estimate from now on.
-    localizer->internal_update_rt(nav_state, true);
+  easynav::TFInfo frames;
+  frames.robot_frame = "base";
+  easynav::set_tf_info(frames);
+  for (const Does does : {Does::THROW_STD, Does::THROW_OTHER}) {
+    auto & component = node();
+    TestController controller;
+    controller.initialize(component, "controller");
+    controller.does = does;
+    in_cycles(
+      component, [&](crom::Cycle & cycle) {
+        controller.internal_update_rt(cycle, nav_state_);
+        // The command it wrote before failing is not the one that stays.
+        const auto cmd = nav_state_.get_safe<geometry_msgs::msg::TwistStamped>("cmd_vel");
+        EXPECT_EQ(cmd.twist, geometry_msgs::msg::Twist());
+        EXPECT_EQ(cmd.header.frame_id, "base");
+        EXPECT_EQ(easynav::to_ns(cmd.header.stamp), cycle.now_ns());
+      }, 2);
   }
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  localizer->internal_update(nav_state);
-
-  ASSERT_EQ(localizer->last_known.size(), 1u);
-  EXPECT_DOUBLE_EQ(localizer->last_known.front().pose.pose.position.x, 1.0);
 }
 
-TEST_F(CoreMethodTestCase, NoLastKnownPoseOnAFreshStart)
+TEST_F(CoreMethodTest, AControllerRecoversInTheCycleAfterAFailure)
 {
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_last_pose_fresh_node");
-  auto localizer = make_localizer(node, "loc");
-
-  easynav::NavState nav_state;
-  localizer->internal_update_rt(nav_state, true);
-  // A pose written afterwards is this localizer's own: not handed back.
-  nav_state.set("robot_pose", robot_pose(1.0, 1.0));
-  localizer->internal_update_rt(nav_state, true);
-
-  EXPECT_TRUE(localizer->last_known.empty());
-  EXPECT_EQ(localizer->updates, 2);
+  auto & component = node();
+  TestController controller;
+  controller.initialize(component, "controller");
+  controller.fail_every = 3;
+  std::vector<double> speeds;
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      controller.internal_update_rt(cycle, nav_state_);
+      speeds.push_back(
+        nav_state_.get_safe<geometry_msgs::msg::TwistStamped>("cmd_vel").twist.linear.x);
+    }, 7);
+  EXPECT_EQ(speeds, (std::vector<double>{0.4, 0.4, 0.0, 0.4, 0.4, 0.0, 0.4}));
 }
 
-TEST_F(CoreMethodTestCase, InvalidLastKnownPosesAreIgnored)
+// ─── Robot limits ────────────────────────────────────────────────────────────────────────────
+
+TEST_F(CoreMethodTest, WithoutAnOwnerTheRobotLimitsAreTheDefaults)
 {
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_last_pose_invalid_node");
+  auto & component = node();
+  TestController controller;
+  controller.initialize(component, "controller");
+  const auto limits = controller.get_robot_limits();
+  EXPECT_DOUBLE_EQ(limits.max_linear_vel, easynav::RobotLimits().max_linear_vel);
+}
+
+TEST_F(CoreMethodTest, TheRobotLimitsAreThoseOfTheirOwner)
+{
+  auto & component = node();
+  Limits owner;
+  owner.limits.max_linear_vel = 1.2;
+  owner.limits.max_angular_acc = 4.0;
+  owner.configured = {"max_linear_vel", "max_angular_acc"};
+  TestController controller;
+  controller.initialize(component, "controller");
+  controller.set_robot_limits_provider(&owner);
+  const auto limits = controller.get_robot_limits();
+  EXPECT_DOUBLE_EQ(limits.max_linear_vel, 1.2);
+  EXPECT_DOUBLE_EQ(limits.max_angular_acc, 4.0);
+  // The lateral limits default to the linear ones.
+  EXPECT_DOUBLE_EQ(limits.max_lateral_vel, 1.2);
+  EXPECT_DOUBLE_EQ(owner.limits.max_lateral_vel, 1.2) << "what the smoother enforces too";
+}
+
+TEST_F(CoreMethodTest, DeprecatedLimitsApplyUnlessTheOwnerConfiguresThem)
+{
+  auto & component = node(
+    Parameters().set("controller.max_linear_speed", 0.8).set("controller.max_angular_speed", 0.6));
+  Limits owner;
+  owner.limits.max_angular_vel = 2.0;
+  owner.configured = {"max_angular_vel"};
+  TestController controller;
+  controller.initialize(component, "controller");
+  controller.set_robot_limits_provider(&owner);
+  easynav::LegacyRobotLimitNames legacy;
+  legacy.max_linear_vel = "max_linear_speed";
+  legacy.max_angular_vel = "max_angular_speed";
+  legacy.max_linear_acc = "max_linear_acc";  // Not given: nothing happens
+  LogCapture log;
+  const auto limits = controller.get_robot_limits(legacy);
+  EXPECT_DOUBLE_EQ(limits.max_linear_vel, 0.8) << "deprecated, and not configured";
+  EXPECT_DOUBLE_EQ(limits.max_angular_vel, 2.0) << "configured: the deprecated one is ignored";
+  EXPECT_DOUBLE_EQ(limits.max_linear_acc, easynav::RobotLimits().max_linear_acc);
+  EXPECT_DOUBLE_EQ(limits.max_lateral_vel, 0.8);
+  EXPECT_EQ(
+    log.count(
+      {"'controller.max_linear_speed' is deprecated: configure "
+        "'controller_node.robot_limits.max_linear_vel'"}), 1u);
+  EXPECT_EQ(log.count({"'controller.max_angular_speed' is deprecated and ignored"}), 1u);
+  EXPECT_EQ(log.count({"max_linear_acc"}), 0u);
+}
+
+TEST_F(CoreMethodTest, ADeprecatedParameterOfAPlugin)
+{
+  auto & component = node(Parameters().set("controller.lookahead", 0.9));
+  TestController controller;
+  controller.initialize(component, "controller");
+  LogCapture log;
+  double value = 0.5;
+  EXPECT_TRUE(controller.get_deprecated_parameter("lookahead", "controller.horizon", value));
+  EXPECT_DOUBLE_EQ(value, 0.9);
+  EXPECT_FALSE(controller.get_deprecated_parameter("never_given", "controller.other", value));
+  EXPECT_DOUBLE_EQ(value, 0.9) << "untouched";
+  EXPECT_EQ(
+    log.count({"'controller.lookahead' is deprecated: configure 'controller.horizon'"}), 1u);
+  EXPECT_EQ(log.count({"never_given"}), 0u);
+}
+
+// ─── The last known pose ─────────────────────────────────────────────────────────────────────
+
+TEST_F(CoreMethodTest, TheLastKnownPoseIsHandedBeforeTheFirstUpdate)
+{
+  auto & component = node();
+  for (const bool realtime_first : {true, false}) {
+    TestLocalizer localizer;
+    localizer.initialize(component, "localizer");
+    nav_state_.set("robot_pose", pose_at(1.5, -2.0));
+    in_cycles(
+      component, [&](crom::Cycle & cycle) {
+        if (realtime_first) {
+          localizer.internal_update_rt(cycle, nav_state_);
+          localizer.internal_update(cycle, nav_state_);
+        } else {
+          localizer.internal_update(cycle, nav_state_);
+          localizer.internal_update_rt(cycle, nav_state_);
+        }
+      }, 3);
+    // Once, whichever of its updates comes first, and before it.
+    ASSERT_EQ(localizer.last_known.size(), 1u);
+    EXPECT_EQ(localizer.updates_before_last_known, 0);
+    EXPECT_DOUBLE_EQ(localizer.last_known[0].pose.pose.position.x, 1.5);
+    EXPECT_DOUBLE_EQ(localizer.last_known[0].pose.pose.position.y, -2.0);
+    EXPECT_EQ(localizer.last_known[0].header.frame_id, "map");
+    EXPECT_EQ(localizer.updates + localizer.updates_rt, 6);
+  }
+}
+
+TEST_F(CoreMethodTest, EachNewLocalizerGetsTheLastKnownPoseOfThen)
+{
+  auto & component = node();
+  for (const double x : {1.0, 2.0}) {
+    TestLocalizer localizer;
+    localizer.initialize(component, "localizer");
+    nav_state_.set("robot_pose", pose_at(x, 0.0));
+    in_cycles(
+      component, [&](crom::Cycle & cycle) {localizer.internal_update(cycle, nav_state_);});
+    ASSERT_EQ(localizer.last_known.size(), 1u);
+    EXPECT_DOUBLE_EQ(localizer.last_known[0].pose.pose.position.x, x);
+  }
+}
+
+TEST_F(CoreMethodTest, OnAFreshStartThereIsNoLastKnownPose)
+{
+  auto & component = node();
+  TestLocalizer localizer;
+  localizer.initialize(component, "localizer");
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      localizer.internal_update_rt(cycle, nav_state_);
+      // A pose that appears later (the localizer's own) is not a last known one.
+      nav_state_.set("robot_pose", pose_at(1.0, 1.0));
+    }, 3);
+  EXPECT_TRUE(localizer.last_known.empty());
+  EXPECT_EQ(localizer.updates_rt, 3);
+}
+
+TEST_F(CoreMethodTest, LastKnownPosesThatMakeNoSenseAreIgnored)
+{
+  auto & component = node();
   const double nan = std::numeric_limits<double>::quiet_NaN();
   std::vector<nav_msgs::msg::Odometry> invalid;
-  invalid.push_back(robot_pose(1.0, 1.0, "odom"));  // Not the map frame.
-  invalid.push_back(robot_pose(nan, 1.0));
-  invalid.push_back(robot_pose(1.0, std::numeric_limits<double>::infinity()));
-  invalid.push_back(robot_pose(1.0, 1.0));
-  invalid.back().pose.pose.orientation.w = 0.0;  // Zero quaternion.
-  invalid.push_back(robot_pose(1.0, 1.0));
-  invalid.back().pose.pose.position.z = nan;
-  invalid.push_back(robot_pose(1.0, 1.0));
-  invalid.back().pose.pose.orientation.x = nan;
-
-  for (std::size_t i = 0; i < invalid.size(); ++i) {
-    auto localizer = make_localizer(node, "loc_invalid_" + std::to_string(i));
-    easynav::NavState nav_state;
-    nav_state.set("robot_pose", invalid[i]);
-    localizer->internal_update_rt(nav_state, true);
-    EXPECT_TRUE(localizer->last_known.empty()) << "case " << i;
-    EXPECT_EQ(localizer->updates, 1) << "case " << i;
+  invalid.push_back(pose_at(1.0, 1.0, "odom"));  // Not in the map frame
+  invalid.push_back(pose_at(nan, 1.0));
+  invalid.push_back(pose_at(1.0, std::numeric_limits<double>::infinity()));
+  invalid.push_back(pose_at(1.0, 1.0));
+  invalid.back().pose.pose.orientation.w = 0.0;  // No rotation at all
+  invalid.push_back(pose_at(1.0, 1.0));
+  invalid.back().pose.pose.orientation.z = nan;
+  for (const auto & pose : invalid) {
+    TestLocalizer localizer;
+    localizer.initialize(component, "localizer");
+    nav_state_.set("robot_pose", pose);
+    in_cycles(
+      component, [&](crom::Cycle & cycle) {localizer.internal_update_rt(cycle, nav_state_);});
+    EXPECT_TRUE(localizer.last_known.empty());
+    EXPECT_EQ(localizer.updates_rt, 1) << "and it runs all the same";
   }
+  // A rotation of half a turn has w = 0 and is a rotation.
+  TestLocalizer localizer;
+  localizer.initialize(component, "localizer");
+  auto turned = pose_at(1.0, 1.0);
+  turned.pose.pose.orientation.w = 0.0;
+  turned.pose.pose.orientation.z = 1.0;
+  nav_state_.set("robot_pose", turned);
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {localizer.internal_update_rt(cycle, nav_state_);});
+  EXPECT_EQ(localizer.last_known.size(), 1u);
 }
 
-TEST_F(CoreMethodTestCase, ThrowingLastKnownPoseHookDoesNotStopTheLocalizer)
+TEST_F(CoreMethodTest, AHookThatThrowsDoesNotStopTheLocalizer)
 {
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_last_pose_throw_node");
-  auto localizer = std::make_shared<RecordingLocalizer>();
-  localizer->throw_in_hook = true;
-  localizer->initialize(node, "loc");
-
-  easynav::NavState nav_state;
-  nav_state.set("robot_pose", robot_pose(1.0, 1.0));
-  EXPECT_NO_THROW(localizer->internal_update_rt(nav_state, true));
-  EXPECT_NO_THROW(localizer->internal_update_rt(nav_state, true));
-  EXPECT_EQ(localizer->last_known.size(), 1u);
-  EXPECT_EQ(localizer->updates, 2);
+  auto & component = node();
+  TestLocalizer localizer;
+  localizer.initialize(component, "amcl");
+  localizer.throw_on_last_known_pose = true;
+  nav_state_.set("robot_pose", pose_at(1.0, 1.0));
+  LogCapture log;
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      EXPECT_NO_THROW(localizer.internal_update_rt(cycle, nav_state_));
+    }, 2);
+  EXPECT_EQ(localizer.last_known.size(), 1u) << "not tried again";
+  EXPECT_EQ(localizer.updates_rt, 2);
+  EXPECT_EQ(
+    log.count({"Localizer [amcl] could not reuse the last known pose: no use for it"}), 1u);
 }
 
-TEST_F(CoreMethodTestCase, EachNewLocalizerInstanceGetsTheLastKnownPose)
+TEST_F(CoreMethodTest, SomethingElseUnderRobotPoseIsNoLastKnownPose)
 {
-  // Reconfiguration: every configure creates a new instance, even of another localizer type.
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_last_pose_reconf_node");
-  easynav::NavState nav_state;
-  nav_state.set("robot_pose", robot_pose(0.0, 0.0));
-
-  for (int i = 1; i <= 3; ++i) {
-    auto localizer = make_localizer(node, "loc_" + std::to_string(i));
-    localizer->internal_update_rt(nav_state, true);
-    ASSERT_EQ(localizer->last_known.size(), 1u) << "instance " << i;
-    EXPECT_DOUBLE_EQ(localizer->last_known.front().pose.pose.position.x, i - 1.0);
-    nav_state.set("robot_pose", robot_pose(i, 0.0));  // Where it leaves the robot.
-  }
-}
-
-TEST_F(CoreMethodTestCase, NonZeroQuaternionWithZeroWIsValid)
-{
-  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_last_pose_quat_node");
-  auto localizer = make_localizer(node, "loc");
-
-  easynav::NavState nav_state;
-  auto odom = robot_pose(1.0, 1.0);
-  odom.pose.pose.orientation.w = 0.0;
-  odom.pose.pose.orientation.x = 1.0;  // 180 deg about x: unusual, but a valid rotation.
-  nav_state.set("robot_pose", odom);
-  localizer->internal_update_rt(nav_state, true);
-
-  EXPECT_EQ(localizer->last_known.size(), 1u);
-}
-
-TEST_F(CoreMethodTestCase, NoUpdateRunsBeforeTheLastKnownPoseHookFinishes)
-{
-  // The RT and non-RT loops run concurrently: whichever comes second waits for the hook.
-  for (int round = 0; round < 5; ++round) {
-    // Appended, not "literal" + to_string(): GCC 15 + LTO flags that with -Wstringop-overflow
-    std::string node_name = "test_last_pose_race_node_";
-    node_name += std::to_string(round);
-    auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>(node_name);
-    auto localizer = std::make_shared<RecordingLocalizer>();
-    localizer->hook_delay = std::chrono::milliseconds(50);
-    localizer->initialize(node, "loc");
-
-    easynav::NavState nav_state;
-    nav_state.set("robot_pose", robot_pose(1.0, 1.0));
-    std::this_thread::sleep_for(std::chrono::milliseconds(120));  // Non-RT is due.
-
-    std::thread rt([&]() {localizer->internal_update_rt(nav_state, true);});
-    std::thread nort([&]() {localizer->internal_update(nav_state);});
-    rt.join();
-    nort.join();
-
-    EXPECT_EQ(localizer->last_known.size(), 1u) << "round " << round;
-    EXPECT_EQ(localizer->updates, 2) << "round " << round;
-    EXPECT_FALSE(localizer->updated_before_hook_done) << "round " << round;
-  }
-}
-
-int main(int argc, char ** argv)
-{
-  ::testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
+  auto & component = node();
+  TestLocalizer localizer;
+  localizer.initialize(component, "amcl");
+  nav_state_.set("robot_pose", std::string("not a pose"));
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      EXPECT_NO_THROW(localizer.internal_update_rt(cycle, nav_state_));
+    });
+  EXPECT_TRUE(localizer.last_known.empty());
+  EXPECT_EQ(localizer.updates_rt, 1);
 }

@@ -13,13 +13,12 @@
 // limitations under the License.
 
 /// \file
-/// \brief Declaration of the abstract base class ControllerMethodBase.
+/// \brief Abstract base class for control methods in Easy Navigation.
 
 #ifndef EASYNAV_CORE__CONTROLLERMETHODBASE_HPP_
 #define EASYNAV_CORE__CONTROLLERMETHODBASE_HPP_
 
 #include <string>
-#include <memory>
 
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_core/MethodBase.hpp"
@@ -30,77 +29,54 @@ namespace easynav
 
 /**
  * @class ControllerMethodBase
- * @brief Abstract base class for control methods in Easy Navigation.
- *
- * This class defines the interface for control algorithm implementations.
- * Derived classes must implement the control logic and provide access to the computed command.
+ * @brief Base class for control methods: they compute the velocity command of each
+ * real-time cycle ("cmd_vel" in the NavState), at "<plugin>.rt_freq".
  */
 class ControllerMethodBase : public MethodBase
 {
 public:
-  /// @brief Default constructor.
   ControllerMethodBase() = default;
-
-  /// @brief Virtual destructor.
   virtual ~ControllerMethodBase() = default;
 
   /**
-   * @brief Initialize the controller method.
-   *
-   * Forwards initialization to MethodBase.
-   *
-   * @param parent_node Reference to the parent lifecycle node.
-   * @param plugin_name Plugin identifier used for namespacing parameters.
-   * @throws std::runtime_error on initialization failure.
+   * @brief Runs the control method: what the controller node calls in every cycle of the
+   * plugin. A method that throws does not bring EasyNav down: the robot is stopped instead of
+   * being sent the last command again.
    */
-  virtual void initialize(
-    const std::shared_ptr<rclcpp_lifecycle::LifecycleNode> parent_node,
-    const std::string & plugin_name);
+  void internal_update_rt(crom::Cycle & cycle, NavState & nav_state);
+
+  /// @brief Who owns the robot limits: the controller node. Null: the defaults.
+  void set_robot_limits_provider(RobotLimitsProvider * provider) {limits_provider_ = provider;}
 
   /**
-   * @brief Helper to run the real-time control method if appropriate.
-   *
-   * Invokes update_rt() only if the method is due or forced by trigger.
-   *
-   * @param nav_state The current state of the navigation system.
-   * @param trigger Force execution regardless of timing.
-   * @return True if update_rt() was called, false otherwise.
-   */
-  bool internal_update_rt(NavState & nav_state, bool trigger = false);
-
-  /**
-   * @brief The robot limits, configured in the node that loaded this plugin (ControllerNode,
-   * "robot_limits.*"); the RobotLimits defaults without such a node (e.g. a plain node in a test).
-   *
-   * Controllers must use them instead of declaring their own: the velocity smoother enforces the
-   * same limits on every command. \p legacy lists this controller's deprecated parameters: a
-   * value still configured under one of them is applied, with a deprecation warning, unless
-   * "robot_limits.*" configures that limit. The resulting limits are the ones the node enforces.
+   * @brief The robot limits ("controller_node.robot_limits.*").
+   * @param legacy This plugin's deprecated parameters for each limit, relative to its name:
+   * applied, with a warning, unless "robot_limits" configures that limit.
    */
   RobotLimits get_robot_limits(const LegacyRobotLimitNames & legacy = {});
 
 protected:
   /**
-   * @brief Reads the deprecated parameter "<plugin>.<name>" if it is configured, warning that
-   * \p replacement should be used instead.
-   * @return Whether it was configured (then \p value holds it).
+   * @brief Reads a deprecated parameter of this plugin, if it was given, and warns.
+   * @param name Its name, relative to the plugin.
+   * @param replacement What to configure instead, for the warning.
+   * @param value Takes its value, if it was given.
+   * @return Whether it was given.
    */
   bool get_deprecated_parameter(
     const std::string & name, const std::string & replacement, double & value);
 
+  /**
+   * @brief The control law: writes "cmd_vel" (a geometry_msgs/TwistStamped) in the NavState.
+   * @param cycle The cycle it runs in: its time, and its trace.
+   */
+  virtual void update_rt(
+    [[maybe_unused]] crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state) {}
+
 private:
-  /// @brief As get_deprecated_parameter(), without warning.
   bool read_deprecated_parameter(const std::string & name, double & value);
 
-protected:
-  /**
-   * @brief Run the control method and update the control command.
-   *
-   * Called by the system to compute a new control command using the current navigation state.
-   *
-   * @param nav_state The current state of the navigation system.
-   */
-  virtual void update_rt([[maybe_unused]] NavState & nav_state) {}
+  RobotLimitsProvider * limits_provider_ {nullptr};
 };
 
 }  // namespace easynav

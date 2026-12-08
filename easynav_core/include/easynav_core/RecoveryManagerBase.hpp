@@ -20,7 +20,6 @@
 
 #include <memory>
 #include <string>
-#include <vector>
 
 #include "geometry_msgs/msg/twist_stamped.hpp"
 
@@ -41,18 +40,17 @@ namespace easynav
  * evaluator, mitigation and safety reflex plugins); EasyNav only offers it:
  *
  * Inputs:
- * - update(): every non-RT cycle, after the rest of EasyNav (sensors, localization, maps, goals,
- *   planning) has run, with the shared NavState.
- * - update_rt(): every RT cycle, after the controller proposed its command and before the
- *   velocity command is published.
+ * - update(): every cycle that is not real-time (at "<plugin>.freq"), after the rest of
+ *   EasyNav (sensors, localization, maps, goals, planning) has run, with the shared NavState.
+ * - update_rt(): every real-time cycle (at "<plugin>.rt_freq"), after the controller proposed
+ *   its command and before the velocity command is published.
  * - on_activate()/on_deactivate(): EasyNav's activation and deactivation.
  *
  * Outputs:
  * - command_velocity(): take over the robot's motion (preferred over the controller's command,
  *   smoothed within the robot limits).
  * - override_velocity(): emergency override (highest priority, published as is).
- * - abort_mission(), hold_mission_progress(), request_shutdown(), request_reconfigure() and
- *   request_restore_parameters(): see SystemActions.
+ * - abort_mission(), hold_mission_progress() and request_shutdown(): see SystemActions.
  * - Anything written to NavState for others to read (e.g. diagnostics).
  */
 class RecoveryManagerBase : public MethodBase
@@ -62,14 +60,14 @@ public:
   virtual ~RecoveryManagerBase() = default;
 
   /// @brief Runs update() without letting it escape or crash the process.
-  void internal_update(NavState & nav_state);
+  void internal_update(crom::Cycle & cycle, NavState & nav_state);
 
   /**
    * @brief Runs update_rt() without letting it escape the RT thread.
    * @return True if the recovery system commanded the robot this cycle. If update_rt() throws,
    * the robot is stopped (emergency override) as a fail-safe and it returns true.
    */
-  bool internal_update_rt(NavState & nav_state);
+  bool internal_update_rt(crom::Cycle & cycle, NavState & nav_state);
 
   /// @brief Called when EasyNav is activated.
   virtual void on_activate() {}
@@ -81,14 +79,15 @@ public:
   void set_system_actions(std::weak_ptr<SystemActions> actions) {system_actions_ = actions;}
 
 protected:
-  /// @brief One non-RT cycle: diagnose, decide, act. Rate-limit yourself if needed.
-  virtual void update(NavState & nav_state) = 0;
+  /// @brief One cycle that is not real-time: diagnose, decide, act.
+  virtual void update(crom::Cycle & cycle, NavState & nav_state) = 0;
 
   /**
    * @brief One RT cycle, right before the velocity command is published.
    * @return True if it commanded the robot (command_velocity()/override_velocity()).
    */
-  virtual bool update_rt([[maybe_unused]] NavState & nav_state) {return false;}
+  virtual bool update_rt(
+    [[maybe_unused]] crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state) {return false;}
 
   /// @brief Takes over the robot's motion this RT cycle (preferred over the controller).
   void command_velocity(NavState & nav_state, const geometry_msgs::msg::TwistStamped & cmd);
@@ -104,16 +103,6 @@ protected:
 
   /// @brief Asks EasyNav to terminate (see SystemActions::request_shutdown()).
   void request_shutdown(const std::string & reason);
-
-  /// @brief Changes parameters and reconfigures EasyNav (see SystemActions::request_reconfigure()).
-  /// @return false if rejected, or if there is no system.
-  bool request_reconfigure(
-    const std::vector<ParameterChange> & changes,
-    const std::string & reason);
-
-  /// @brief Restores the changed parameters (see SystemActions::request_restore_parameters()).
-  /// @return false if rejected, or if there is no system.
-  bool request_restore_parameters(const std::string & reason);
 
 private:
   std::weak_ptr<SystemActions> system_actions_;

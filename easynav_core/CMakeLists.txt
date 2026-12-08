@@ -7,13 +7,10 @@ endif()
 
 find_package(ament_cmake REQUIRED)
 find_package(easynav_common REQUIRED)
-find_package(rclcpp_lifecycle REQUIRED)
 find_package(pluginlib REQUIRED)
-find_package(diagnostic_msgs REQUIRED)
-find_package(geometry_msgs REQUIRED)
-find_package(nav_msgs REQUIRED)
-find_package(tf2_ros REQUIRED)
-find_package(tf2_geometry_msgs REQUIRED)
+find_package(crom_cpp REQUIRED)
+find_package(crom_geometry_msgs REQUIRED)
+find_package(crom_nav_msgs REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
   src/easynav_core/ControllerMethodBase.cpp
@@ -21,7 +18,6 @@ add_library(${PROJECT_NAME} SHARED
   src/easynav_core/MapsManagerBase.cpp
   src/easynav_core/MethodBase.cpp
   src/easynav_core/PlannerMethodBase.cpp
-  src/easynav_core/RateMonitor.cpp
   src/easynav_core/RecoveryManagerBase.cpp
   src/easynav_core/VelocityCommand.cpp
 )
@@ -31,13 +27,10 @@ target_include_directories(${PROJECT_NAME} PUBLIC
 )
 target_link_libraries(${PROJECT_NAME} PUBLIC
   easynav_common::easynav_common
-  rclcpp_lifecycle::rclcpp_lifecycle
   pluginlib::pluginlib
-  tf2_ros::tf2_ros
-  tf2_geometry_msgs::tf2_geometry_msgs
-  ${diagnostic_msgs_TARGETS}
-  ${geometry_msgs_TARGETS}
-  ${nav_msgs_TARGETS}
+  crom_cpp::crom_cpp
+  crom::geometry_msgs
+  crom::nav_msgs
 )
 
 install(
@@ -62,18 +55,14 @@ if(BUILD_TESTING)
 endif()
 
 ament_export_include_directories("include/${PROJECT_NAME}")
-ament_export_dependencies(${package_dependencies})
 ament_export_libraries(${PROJECT_NAME})
 ament_export_targets(export_${PROJECT_NAME})
 
 ament_export_dependencies(
   easynav_common
-  rclcpp_lifecycle
   pluginlib
-  diagnostic_msgs
-  geometry_msgs
-  nav_msgs
-  tf2_ros
-  tf2_geometry_msgs
+  crom_cpp
+  crom_geometry_msgs
+  crom_nav_msgs
 )
 ament_package()
