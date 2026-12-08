@@ -263,6 +263,37 @@ TEST_F(SensorsNodeTest, DataOlderThanTheForgetTimeIsNotValidUntilNewDataArrives)
   EXPECT_FALSE(laser()->valid);
 }
 
+TEST_F(SensorsNodeTest, DataOfAnotherClockIsNotValidAndItIsSaidWhatToLookAt)
+{
+  easynav::testing::LogCapture log;
+  SensorsNode node(with_laser().set("forget_time", 0.05).arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+
+  // Stamped by a simulator that started five seconds ago, read on the system clock.
+  scans.set(scan_at(5'000'000'000));
+  cycle_rt(node);
+  EXPECT_FALSE(laser()->valid);
+  EXPECT_EQ(diagnostic()->level, DiagnosticStatus::WARN);
+  EXPECT_NE(diagnostic()->message.find("different clocks"), std::string::npos);
+  EXPECT_EQ(log.count({"No data for more than", "laser1", "crom clock"}), 1u);
+
+  // Stamped far ahead: not fresh data either.
+  const std::int64_t hour = 3600LL * 1000000000LL;
+  scans.set(scan_at(driver_.now_ns() + hour, 4));
+  cycle_rt(node);
+  EXPECT_EQ(laser()->data.size(), 4u);
+  EXPECT_FALSE(laser()->valid);
+  // Slightly ahead (a sensor clock a bit fast) is still fresh, and the one far ahead does
+  // not stay as if it were the newest: time went back to the present.
+  scans.set(scan_at(driver_.now_ns() + 10'000'000, 2));
+  cycle_rt(node);
+  EXPECT_EQ(laser()->data.size(), 2u);
+  EXPECT_TRUE(laser()->valid);
+  EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
+}
+
 TEST_F(SensorsNodeTest, OdometryIsKeptAsItIs)
 {
   SensorsNode node(
@@ -472,6 +503,48 @@ TEST_F(SensorsNodeTest, AReaderLeavesOutThePerceptionsOfAWriterThatFellSilent)
   EXPECT_THROW(
     easynav::PointPerceptionsReader(consumer, easynav::kPointPerceptionsTopic, -1ms),
     std::invalid_argument);
+}
+
+TEST_F(SensorsNodeTest, AReaderLeavesOutPerceptionsOfAnotherClockAndSaysWhy)
+{
+  crom::Component consumer("consumer", "/", Parameters().arguments());
+  easynav::PointPerceptionsReader reader(consumer, easynav::kPointPerceptionsTopic, 100ms);
+  auto out = driver_.connect_out<sensor_msgs::msg::PointCloud2>(
+    easynav::kPointPerceptionsTopic, crom::Options::with_capacity(1024 * 1024));
+  auto cloud = easynav::points_to_rosmsg(pcl::PointCloud<pcl::PointXYZ>(3, 1));
+  cloud.header.frame_id = "laser";
+  const std::int64_t hour = 3600LL * 1000000000LL;
+  const std::int64_t now = 2 * hour;
+
+  // Stamped by a simulator (seconds since it started) and read on the system clock.
+  cloud.header.stamp = easynav::to_stamp(5'000'000'000);
+  out.set(cloud);
+  {
+    easynav::testing::LogCapture log;
+    EXPECT_TRUE(reader.read(now).empty());
+    EXPECT_TRUE(reader.read(now).empty());
+    EXPECT_EQ(log.count({"/perceptions/points", "left out", "different clocks", "crom clock"}), 1u)
+      << "said once a second, with what to look at";
+  }
+  // The other way round: stamped ahead of now, by more than it may be old.
+  cloud.header.stamp = easynav::to_stamp(now + 2 * hour);
+  out.set(cloud);
+  EXPECT_TRUE(reader.read(now).empty()) << "no clock of ours is there yet";
+  cloud.header.stamp = easynav::to_stamp(now + 150'000'000);
+  out.set(cloud);
+  EXPECT_TRUE(reader.read(now).empty()) << "150 ms ahead: more than 100 ms";
+  cloud.header.stamp = easynav::to_stamp(now + 100'000'000);
+  out.set(cloud);
+  EXPECT_EQ(reader.read(now).size(), 1u) << "a sensor slightly ahead is still in";
+
+  // Just old, not of another clock, a second later: said without the hint.
+  const std::int64_t later = now + 1'100'000'000;
+  cloud.header.stamp = easynav::to_stamp(later - 300'000'000);
+  out.set(cloud);
+  easynav::testing::LogCapture log;
+  EXPECT_TRUE(reader.read(later).empty());
+  EXPECT_EQ(log.count({"/perceptions/points", "0.30 s old", "left out"}), 1u);
+  EXPECT_EQ(log.count({"different clocks"}), 0u);
 }
 
 TEST_F(SensorsNodeTest, APerceptionThatGrowsOldGoesOutEmptyOnceAndBackWithNewData)

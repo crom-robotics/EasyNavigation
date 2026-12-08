@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "crom/crom.hpp"
@@ -41,9 +42,10 @@ constexpr char kPointPerceptionsTopic[] = "/perceptions/points";
  * cloud in its own frame and with its own stamp, and the latest of each one kept.
  *
  * A sensor whose data grew old publishes an empty cloud: its points are not used any more.
- * A writer that is gone cannot say so: read(now) leaves out the perceptions older than
- * "max_age", whoever wrote them. Open it where its component may be connected (not in a
- * cycle); read it in the cycles.
+ * A writer that is gone cannot say so: read(now) leaves out the perceptions more than
+ * "max_age" away from now (older, or stamped ahead: a clock that is not the domain's), and
+ * says so once a second through its component. Open it where its component may be connected
+ * (not in a cycle); read it in the cycles.
  */
 class PointPerceptionsReader
 {
@@ -59,11 +61,16 @@ public:
   /// are now. A cloud that cannot be read leaves the last one of its sensor.
   const PointPerceptions & read();
 
-  /// @brief As read(), but only the perceptions at most "max_age" old at \p now_ns (time of
-  /// the domain): those of a writer that is gone are left out.
+  /// @brief As read(), but only the perceptions at most "max_age" away from \p now_ns (time
+  /// of the domain): those of a writer that is gone, or stamped by another clock, are left
+  /// out, and that is said.
   const PointPerceptions & read(std::int64_t now_ns);
 
 private:
+  // Says, at most once a second of the domain, why perceptions were left out.
+  void tell_left_out(std::int64_t now_ns, std::int64_t age_ns);
+
+  crom::Component & component_;
   crom::In<sensor_msgs::msg::PointCloud2> in_;
   // By writer: the latest perception of each sensor.
   std::map<std::uint64_t, std::shared_ptr<PointPerception>> latest_;
@@ -71,6 +78,8 @@ private:
   std::int64_t max_age_ns_;
   // What read(now) gives; its capacity is kept from one call to the next.
   PointPerceptions recent_;
+  // When that was last said (time of the domain); none yet.
+  std::optional<std::int64_t> told_at_;
 };
 
 }  // namespace easynav

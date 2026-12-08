@@ -27,7 +27,9 @@ namespace easynav
 
 PointPerceptionsReader::PointPerceptionsReader(
   crom::Component & component, const std::string & topic, std::chrono::nanoseconds max_age)
-: in_(component.connect<sensor_msgs::msg::PointCloud2>(topic)), max_age_ns_(max_age.count())
+: component_(component),
+  in_(component.connect<sensor_msgs::msg::PointCloud2>(topic)),
+  max_age_ns_(max_age.count())
 {
   if (max_age_ns_ <= 0) {
     throw std::invalid_argument("the largest age of a perception must be positive");
@@ -40,9 +42,37 @@ PointPerceptionsReader::read(std::int64_t now_ns)
   read();
   recent_.clear();
   for (const auto & perception : perceptions_) {
-    if (now_ns - perception->stamp <= max_age_ns_) {recent_.push_back(perception);}
+    const std::int64_t age = now_ns - perception->stamp;
+    if (age <= max_age_ns_ && age >= -max_age_ns_) {
+      recent_.push_back(perception);
+    } else {
+      tell_left_out(now_ns, age);
+    }
   }
   return recent_;
+}
+
+void
+PointPerceptionsReader::tell_left_out(std::int64_t now_ns, std::int64_t age_ns)
+{
+  constexpr std::int64_t kSecond = 1000000000LL;
+  // Once a second; and at once if time went back (a simulator that started again).
+  if (told_at_ && now_ns >= *told_at_ && now_ns - *told_at_ < kSecond) {return;}
+  told_at_ = now_ns;
+  // Hours away is no sensor late: the stamps and this time are of different clocks.
+  constexpr std::int64_t kHour = 3600LL * 1000000000LL;
+  const double age = static_cast<double>(age_ns) * 1e-9;
+  const double max_age = static_cast<double>(max_age_ns_) * 1e-9;
+  if (age_ns > kHour || age_ns < -kHour) {
+    component_.warn(
+      "Points on %s stamped %.1f s away from now (more than %.1f s): left out. The stamps and "
+      "the time of the domain are of different clocks: is it the simulator's (crom clock, "
+      "CROM_CLOCK=sim)?", in_.topic().c_str(), age, max_age);
+  } else {
+    component_.warn(
+      "Points on %s %.2f s %s (more than %.2f s): left out", in_.topic().c_str(),
+      age > 0 ? age : -age, age > 0 ? "old" : "ahead of now", max_age);
+  }
 }
 
 const PointPerceptions &

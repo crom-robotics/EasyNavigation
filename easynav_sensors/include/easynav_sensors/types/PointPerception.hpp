@@ -27,6 +27,7 @@
 #ifndef EASYNAV_SENSORS__TYPES__POINTPERCEPTION_HPP_
 #define EASYNAV_SENSORS__TYPES__POINTPERCEPTION_HPP_
 
+#include <algorithm>
 #include <string>
 #include <vector>
 #include <optional>
@@ -222,6 +223,25 @@ public:
     if (items.empty()) {
       // Nothing recovered from buffer: keep visible state untouched.
       return;
+    }
+
+    // Time went back: what was buffered stamped more than a second after the message that
+    // just came (a simulator that started again, or stamps of another clock) is of another
+    // time, and would stay the newest for ever: the new message is the present.
+    constexpr std::int64_t kTimeWentBack = 1000000000LL;
+    if (pushed && items.size() > 1) {
+      const std::int64_t arrived = items.back().stamp;
+      const auto before = items.size();
+      items.erase(
+        std::remove_if(
+          items.begin(), items.end() - 1,
+          [&](const PointPerceptionBufferType & item) {
+            return item.stamp - arrived > kTimeWentBack;
+          }),
+        items.end() - 1);
+      if (items.size() != before && stamp - arrived > kTimeWentBack) {
+        stamp = 0;  // What is visible is of that other time too.
+      }
     }
 
     // ------------------------------------------------------------------

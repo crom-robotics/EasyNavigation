@@ -278,7 +278,10 @@ SensorsNode::check_data_age(
   }
 
   const std::int64_t forget_ns = from_seconds(forget_time_);
+  // Hours away is no sensor late: the stamps and this time are of different clocks.
+  constexpr std::int64_t kHour = 3600LL * 1000000000LL;
   bool changed = !data_age_reported_;
+  bool other_clock = false;
 
   for (std::size_t i = 0; i < handlers.size(); ++i) {
     const auto perception = handlers[i]->get_perception();
@@ -287,11 +290,14 @@ SensorsNode::check_data_age(
     }
 
     DataState state = DataState::FRESH;
+    const std::int64_t age = now_ns - perception->stamp;
     if (perception->stamp == 0 && !perception->valid) {
       state = DataState::NO_DATA;
-    } else if (now_ns - perception->stamp > forget_ns) {
-      perception->valid = false;  // Nothing uses it until new data arrives.
+    } else if (age > forget_ns || age < -forget_ns) {
+      // Old, or stamped ahead of now: nothing uses it until new data arrives.
+      perception->valid = false;
       state = DataState::STALE;
+      other_clock = other_clock || age > kHour || age < -kHour;
     } else if (!perception->valid) {
       state = DataState::STALE;
     }
@@ -302,6 +308,10 @@ SensorsNode::check_data_age(
     }
   }
 
+  if (other_clock != other_clock_) {
+    other_clock_ = other_clock;
+    changed = true;
+  }
   if (changed) {
     report_data_age(handlers);
   }
@@ -332,6 +342,10 @@ SensorsNode::report_data_age(
     if (!stale.empty()) {
       status.message = "No data for more than " + std::to_string(forget_time_) + " s from: " +
         stale;
+      if (other_clock_) {
+        status.message += " (stamped hours away from now: the stamps and the time of the "
+          "domain are of different clocks; is it the simulator's? crom clock, CROM_CLOCK=sim)";
+      }
     }
     if (!no_data.empty()) {
       status.message += (status.message.empty() ? "" : "; ") + std::string("No data yet from: ") +

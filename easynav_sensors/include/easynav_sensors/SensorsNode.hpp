@@ -101,6 +101,8 @@ private:
     const std::vector<std::shared_ptr<PerceptionHandler>> & handlers);
 
   std::vector<DataState> data_states_;
+  // Whether some data is stamped hours away from now: another clock.
+  bool other_clock_ {false};
   // How up to date the sensors are, when it changes: "/diagnostics".
   std::optional<crom::Out<diagnostic_msgs::msg::DiagnosticArray>> diagnostics_;
   bool data_age_reported_ {false};
