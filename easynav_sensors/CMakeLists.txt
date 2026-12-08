@@ -12,12 +12,10 @@ find_package(easynav_common REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
-find_package(vision_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(PCL REQUIRED COMPONENTS common io)
 find_package(pcl_conversions REQUIRED)
-find_package(cv_bridge REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 
@@ -35,12 +33,8 @@ set(package_dependencies
 
 add_library(${PROJECT_NAME} SHARED
   src/easynav_sensors/SensorsNode.cpp
-  src/easynav_sensors/types/ImagePerception.cpp
   src/easynav_sensors/types/PointPerception.cpp
-  src/easynav_sensors/types/IMUPerception.cpp
-  src/easynav_sensors/types/GNSSPerception.cpp
   src/easynav_sensors/types/OdometryPerception.cpp
-  src/easynav_sensors/types/DetectionsPerception.cpp
 )
 target_include_directories(${PROJECT_NAME} PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -57,10 +51,8 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
   tf2_geometry_msgs::tf2_geometry_msgs
   ${pcl_conversions_TARGETS}
   ${pcl_conversions_LIBRARIES}
-  cv_bridge::cv_bridge
   pluginlib::pluginlib
   ${sensor_msgs_TARGETS}
-  ${vision_msgs_TARGETS}
   ${geometry_msgs_TARGETS}
   ${nav_msgs_TARGETS}
   ${diagnostic_msgs_TARGETS}
@@ -106,11 +98,9 @@ ament_export_dependencies(
   tf2_ros
   tf2_geometry_msgs
   sensor_msgs
-  vision_msgs
   geometry_msgs
   nav_msgs
   pcl_conversions
-  cv_bridge
   pluginlib
   diagnostic_msgs
   PCL

@@ -29,7 +29,6 @@
   <depend>easynav_recovery</depend>
   <depend>easynav_sensors</depend>
   <depend>geometry_msgs</depend>
-  <depend>libssl-dev</depend>
   <depend>lifecycle_msgs</depend>
   <depend>nav_msgs</depend>
   <depend>rcl_logging_interface</depend>

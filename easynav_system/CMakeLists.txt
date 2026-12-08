@@ -19,7 +19,6 @@ find_package(easynav_sensors)
 find_package(geometry_msgs)
 find_package(tf2_geometry_msgs)
 find_package(tf2)
-find_package(OpenSSL REQUIRED)
 find_package(rcl_logging_interface REQUIRED)
 find_package(rcutils REQUIRED)
 find_package(std_msgs REQUIRED)
@@ -67,12 +66,6 @@ add_library(${PROJECT_NAME} SHARED
   src/easynav_system/SystemNode.cpp
   src/easynav_system/GoalManager.cpp
   src/easynav_system/GoalManagerClient.cpp
-  src/easynav_system/RealTime.cpp
-  src/easynav_system/safety/ConfigurationFingerprint.cpp
-  src/easynav_system/safety/ParameterFreezer.cpp
-  src/easynav_system/safety/RtMonitor.cpp
-  src/easynav_system/safety/SafetyChannelMonitor.cpp
-  src/easynav_system/safety/SafetySupervisor.cpp
 )
 target_include_directories(${PROJECT_NAME} PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -99,7 +92,6 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
   ${diagnostic_msgs_TARGETS}
 )
 target_link_libraries(${PROJECT_NAME} PRIVATE
-  OpenSSL::Crypto
   rcl_logging_interface::rcl_logging_interface
   rcutils::rcutils
 )
