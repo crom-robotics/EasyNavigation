@@ -12,23 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/// \file
-/// \brief Implementation of the ControllerNode class.
-
 #include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include "geometry_msgs/msg/twist_stamped.hpp"
-#include "pluginlib/class_loader.hpp"
 
-#include "lifecycle_msgs/msg/state.hpp"
-#include "lifecycle_msgs/msg/transition.hpp"
-
-#include "easynav_common/Parameters.hpp"
-#include "easynav_common/RTTFBuffer.hpp"
+#include "easynav_common/TFInfo.hpp"
+#include "easynav_common/Time.hpp"
 #include "easynav_controller/ControllerNode.hpp"
 #include "easynav_core/VelocityCommand.hpp"
 
@@ -74,20 +70,24 @@ std::vector<std::pair<std::string, double RobotLimits::*>> limit_fields()
     {"min_turning_radius", &RobotLimits::min_turning_radius},
   };
 }
+
+/// @brief Whether every component of \p t is a finite number.
+bool is_finite(const geometry_msgs::msg::Twist & t)
+{
+  return std::isfinite(t.linear.x) && std::isfinite(t.linear.y) && std::isfinite(t.linear.z) &&
+         std::isfinite(t.angular.x) && std::isfinite(t.angular.y) && std::isfinite(t.angular.z);
+}
 }  // namespace
 
-ControllerNode::ControllerNode(
-  const rclcpp::NodeOptions & options)
-: LifecycleNode("controller_node", options),
-  controller_(*this, "easynav_core", "easynav::ControllerMethodBase", "controller_types")
+ControllerNode::ControllerNode(const NodeArguments & arguments)
+: NodeBase("controller_node", arguments),
+  controller_(component(), "easynav_core", "easynav::ControllerMethodBase", "controller_types")
 {
-  realtime_cbg_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-
   NavState::register_printer<geometry_msgs::msg::TwistStamped>(
     [](const geometry_msgs::msg::TwistStamped & twist) {
       std::ostringstream ret;
 
-      ret << "{ " << rclcpp::Time(twist.header.stamp).seconds() << "} Twist with (" <<
+      ret << "{ " << to_seconds(to_ns(twist.header.stamp)) << "} Twist with (" <<
         twist.twist.linear.x << ", " <<
         twist.twist.linear.y << ", " <<
         twist.twist.linear.z << ") (" << twist.twist.angular.x << ", " <<
@@ -102,7 +102,7 @@ ControllerNode::ControllerNode(
       const auto & twist = proposal.cmd;
       std::ostringstream ret;
 
-      ret << "{ " << rclcpp::Time(twist.header.stamp).seconds() << "} " <<
+      ret << "{ " << to_seconds(to_ns(twist.header.stamp)) << "} " <<
         (proposal.pending ? "pending" : "taken") << " Twist with (" <<
         twist.twist.linear.x << ", " <<
         twist.twist.linear.y << ", " <<
@@ -112,155 +112,107 @@ ControllerNode::ControllerNode(
       return ret.str();
     });
 
-  // Declared before any plugin is loaded, so plugins can query them while initializing.
-  const RobotLimits defaults;
-  for (const auto & [field, member] : limit_fields()) {
-    declare_parameter_if_absent(*this, "robot_limits." + field, defaults.*member);
-  }
-  declare_parameter_if_absent(*this, "use_cmd_vel_stamped", use_cmd_vel_stamped_);
-  command_guard_.declare_parameters(*this);
   read_parameters();
 }
 
 ControllerNode::~ControllerNode()
 {
-  if (get_current_state().id() == lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE) {
-    trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_ACTIVE_SHUTDOWN);
-  }
-  if (get_current_state().id() == lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE) {
-    trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_INACTIVE_SHUTDOWN);
-  }
-  if (get_current_state().id() == lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED) {
-    trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_UNCONFIGURED_SHUTDOWN);
-  }
-
   controller_.release();
 }
 
-using CallbackReturnT = rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
-
-CallbackReturnT
-ControllerNode::on_configure([[maybe_unused]] const rclcpp_lifecycle::State & state)
+bool
+ControllerNode::on_configure()
 {
-  // Limits first: plugins query them while initializing. Configured ones, until the RT cycle
-  // applies the safety channel's state.
-  apply_safety_channel(SafetyChannelState());
+  // Limits first: plugins query them while initializing.
   read_parameters();
 
-  if (!command_guard_.configure(*this)) {
-    return CallbackReturnT::FAILURE;
+  if (!std::isfinite(cmd_timeout_) || cmd_timeout_ <= 0.0) {
+    component().error("Invalid parameter: cmd_timeout = %f (> 0)", cmd_timeout_);
+    return false;
   }
 
-  if (use_cmd_vel_stamped_) {
-    vel_pub_stamped_ = create_publisher<geometry_msgs::msg::TwistStamped>(
-      "cmd_vel_stamped", command_guard_.qos());
-  } else {
-    vel_pub_ = create_publisher<geometry_msgs::msg::Twist>("cmd_vel", command_guard_.qos());
+  {
+    std::lock_guard<std::mutex> lock(publish_mutex_);
+    vel_pub_.reset();
+    vel_pub_stamped_.reset();
+    if (use_cmd_vel_stamped_) {
+      vel_pub_stamped_.emplace(
+        component().connect_out<geometry_msgs::msg::TwistStamped>("cmd_vel_stamped"));
+    } else {
+      vel_pub_.emplace(component().connect_out<geometry_msgs::msg::Twist>("cmd_vel"));
+    }
   }
 
   // The robot was left stopped (see stop_robot()).
   smoother_.reset();
   mux_.reset();
   last_smoother_step_.reset();
+  last_controller_stamp_.reset();
+  last_fresh_.reset();
   last_published_zero_ = false;
 
   if (!controller_.configure()) {
-    return CallbackReturnT::FAILURE;
+    return false;
   }
-  if (!check_cmd_timeout()) {
-    controller_.release();
-    return CallbackReturnT::FAILURE;
+  for (const auto & controller : controller_.get_all()) {
+    controller->set_robot_limits_provider(this);
   }
   // After the plugin: it may apply deprecated limits of its own.
   const auto invalid = invalid_robot_limits(get_robot_limits());
   if (!invalid.empty()) {
-    RCLCPP_ERROR(get_logger(), "Invalid robot limits: %s", invalid.c_str());
+    component().error("Invalid robot limits: %s", invalid.c_str());
     controller_.release();
-    return CallbackReturnT::FAILURE;
+    return false;
   }
-  return CallbackReturnT::SUCCESS;
+  return true;
 }
 
 bool
-ControllerNode::check_cmd_timeout()
+ControllerNode::on_deactivate()
 {
-  const auto alias = get_loaded_controller();
-  if (alias.empty() || !has_parameter(alias + ".rt_freq")) {
-    return true;
-  }
-  return command_guard_.check_controller_period(
-    1.0 / get_parameter(alias + ".rt_freq").as_double(), alias);
-}
-
-CallbackReturnT
-ControllerNode::on_activate([[maybe_unused]] const rclcpp_lifecycle::State & state)
-{
-  // The time inactive is not slowness
-  for (const auto & controller : controller_.get_all()) {
-    controller->reset_rate_monitors();
-  }
-  return CallbackReturnT::SUCCESS;
-}
-
-CallbackReturnT
-ControllerNode::on_deactivate([[maybe_unused]] const rclcpp_lifecycle::State & state)
-{
-  // No RT cycle runs outside Active, and drivers usually keep executing the last command.
+  // No real-time cycle runs outside Active, and drivers usually keep executing the last
+  // command.
   stop_robot();
-  return CallbackReturnT::SUCCESS;
+  return true;
 }
 
-CallbackReturnT
-ControllerNode::on_cleanup([[maybe_unused]] const rclcpp_lifecycle::State & state)
+bool
+ControllerNode::on_cleanup()
 {
   controller_.release();
-  vel_pub_ = nullptr;
-  vel_pub_stamped_ = nullptr;
-  return CallbackReturnT::SUCCESS;
+  std::lock_guard<std::mutex> lock(publish_mutex_);
+  vel_pub_.reset();
+  vel_pub_stamped_.reset();
+  return true;
 }
 
-CallbackReturnT
-ControllerNode::on_shutdown([[maybe_unused]] const rclcpp_lifecycle::State & state)
+void
+ControllerNode::on_shutdown()
 {
   // Also when shut down straight from Active (e.g. Ctrl+C), without deactivating.
   stop_robot();
-  controller_.release();
-  vel_pub_ = nullptr;
-  vel_pub_stamped_ = nullptr;
-  return CallbackReturnT::SUCCESS;
+  on_cleanup();
 }
 
-CallbackReturnT
-ControllerNode::on_error([[maybe_unused]] const rclcpp_lifecycle::State & state)
-{
-  controller_.release();
-  return CallbackReturnT::SUCCESS;
-}
-
-rclcpp::CallbackGroup::SharedPtr
-ControllerNode::get_real_time_cbg()
-{
-  return realtime_cbg_;
-}
-
-bool
-ControllerNode::cycle_rt(std::shared_ptr<NavState> nav_state, bool trigger)
+void
+ControllerNode::cycle_rt(crom::Cycle & cycle, NavState & nav_state)
 {
   // get() returns a copy, so the plugin stays alive for this call even if
-  // on_cleanup() releases it concurrently.
+  // it is released meanwhile.
   auto controller_method = controller_.get();
-  if (controller_method == nullptr) {return false;}
+  if (controller_method == nullptr) {return;}
 
-  const bool ran = controller_method->internal_update_rt(*nav_state, trigger);
+  controller_method->internal_update_rt(cycle, nav_state);
 
   // Controller plugins write their command to "cmd_vel": propose it if it is a new one.
-  if (ran && nav_state->has("cmd_vel")) {
-    const auto cmd = nav_state->get_safe<geometry_msgs::msg::TwistStamped>("cmd_vel");
-    if (command_guard_.is_new(cmd)) {
-      velocity_command::propose(*nav_state, VelocitySource::CONTROLLER, cmd);
+  if (nav_state.has("cmd_vel")) {
+    const auto cmd = nav_state.get_safe<geometry_msgs::msg::TwistStamped>("cmd_vel");
+    const std::int64_t stamp = to_ns(cmd.header.stamp);
+    if (!last_controller_stamp_ || stamp != *last_controller_stamp_) {
+      last_controller_stamp_ = stamp;
+      velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd);
     }
   }
-  return ran;
 }
 
 std::string
@@ -271,32 +223,55 @@ ControllerNode::get_loaded_controller() const
 }
 
 void
-ControllerNode::publish_cmd_vel_rt(std::shared_ptr<NavState> nav_state)
+ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle, NavState & nav_state)
 {
-  const auto now = this->now();
-  if (nav_state->has(kSafetyStatusKey)) {
-    const auto safety_channel = nav_state->get_safe<SafetyChannelState>(kSafetyStatusKey);
-    if (safety_channel != safety_channel_) {
-      apply_safety_channel(safety_channel);
-    }
+  // Whoever is stopping the robot is the only one that commands it.
+  if (stopping_.load()) {
+    return;
   }
-  const bool discarded = command_guard_.discard_non_finite(*nav_state);
-  const auto selection = command_guard_.supervise(mux_.select(*nav_state), now);
-  command_guard_.report(*nav_state, discarded, selection.fresh);
+  const std::int64_t now = cycle.now_ns();
+
+  auto selection = mux_.select(nav_state);
+
+  // A command that is not finite never reaches the robot: it is stopped instead.
+  if (!is_finite(selection.cmd.twist)) {
+    static crom::Throttle rarely(1s);
+    if (rarely()) {
+      component().error("A velocity command that is not finite was discarded: stopping");
+    }
+    selection.cmd.twist = geometry_msgs::msg::Twist();
+    selection.smooth = true;
+    selection.fresh = true;
+    mux_.reset();
+  }
+
+  // Nobody stands behind a command that nobody renews: the robot is braked.
+  const bool expired = !selection.fresh && last_fresh_ &&
+    now - *last_fresh_ > from_seconds(cmd_timeout_) && !is_zero(selection.cmd.twist);
+  if (selection.fresh) {
+    last_fresh_ = now;
+  }
+  if (expired) {
+    static crom::Throttle rarely(1s);
+    if (rarely()) {
+      component().warn(
+        "No velocity command for more than %.2f s: stopping the robot", cmd_timeout_);
+    }
+    selection.cmd.twist = geometry_msgs::msg::Twist();
+    selection.smooth = true;
+    mux_.reset();
+  }
 
   const double dt = last_smoother_step_ ?
-    std::clamp((now - *last_smoother_step_).seconds(), 0.0, kMaxSmootherStep) : 0.0;
+    std::clamp(to_seconds(now - *last_smoother_step_), 0.0, kMaxSmootherStep) : 0.0;
   last_smoother_step_ = now;
 
   auto cmd = selection.cmd;
-  if (selection.choice == VelocityMux::Choice::SAFETY_STOP) {
-    smoother_.reset();  // The safety channel stops the robot: no ramp from what was commanded.
-  }
   if (selection.smooth) {
     const bool ramping = !smoother_.reached(selection.cmd.twist);
     // Controllers restamp their stop every cycle: a zero at rest is nothing new either
     const bool at_rest = last_published_zero_ && is_zero(selection.cmd.twist);
-    if ((!selection.fresh || at_rest) && !ramping && !command_guard_.keepalive_due(now)) {
+    if ((!selection.fresh || at_rest) && !ramping) {
       return;  // Nothing new, and the robot is already at the last target.
     }
     cmd.twist = smoother_.step(selection.cmd.twist, dt);
@@ -304,16 +279,20 @@ ControllerNode::publish_cmd_vel_rt(std::shared_ptr<NavState> nav_state)
     // An emergency override: published as is; the smoother continues from it.
     smoother_.reset(cmd.twist);
   }
+  cmd.header.stamp = to_stamp(now);
 
-  cmd.header.stamp = now;
-  publish(cmd);
+  // Not while the robot is being stopped from elsewhere: then this cycle says nothing.
+  std::unique_lock<std::mutex> lock(publish_mutex_, std::try_to_lock);
+  if (lock.owns_lock() && !stopping_.load()) {
+    publish(cmd);
+  }
 }
 
 RobotLimits
 ControllerNode::get_robot_limits() const
 {
   std::lock_guard<std::mutex> lock(robot_limits_mutex_);
-  return limited_by(robot_limits_, safety_channel_);
+  return robot_limits_;
 }
 
 bool
@@ -330,38 +309,28 @@ ControllerNode::set_robot_limits(const RobotLimits & limits)
     std::lock_guard<std::mutex> lock(robot_limits_mutex_);
     robot_limits_ = limits;
   }
-  smoother_.set_limits(get_robot_limits());
-}
-
-void
-ControllerNode::apply_safety_channel(const SafetyChannelState & state)
-{
-  {
-    std::lock_guard<std::mutex> lock(robot_limits_mutex_);
-    safety_channel_ = state;
-  }
-  // A lower limit is reached with the deceleration limits.
-  smoother_.set_limits(get_robot_limits());
+  smoother_.set_limits(limits);
 }
 
 void
 ControllerNode::read_parameters()
 {
-  const auto & overrides = get_node_parameters_interface()->get_parameter_overrides();
   const RobotLimits defaults;
   RobotLimits limits;
   std::set<std::string> configured;
   for (const auto & [field, member] : limit_fields()) {
     const auto name = "robot_limits." + field;
-    get_parameter(name, limits.*member);
-    // Explicitly configured: in the parameter files/overrides, or changed at runtime.
-    if (overrides.count(name) > 0 || limits.*member != defaults.*member) {
+    limits.*member = component().param(name, defaults.*member).get();
+    // Explicitly configured: in the parameters, or changed while running.
+    if (component().param_given(name) || limits.*member != defaults.*member) {
       configured.insert(field);
     }
   }
   default_lateral_limits(
     limits, [&configured](const std::string & field) {return configured.count(field) > 0;});
-  get_parameter("use_cmd_vel_stamped", use_cmd_vel_stamped_);
+
+  use_cmd_vel_stamped_ = component().param("use_cmd_vel_stamped", false).get();
+  cmd_timeout_ = component().param("cmd_timeout", 0.5).get();
 
   {
     std::lock_guard<std::mutex> lock(robot_limits_mutex_);
@@ -373,25 +342,28 @@ ControllerNode::read_parameters()
 void
 ControllerNode::publish(const geometry_msgs::msg::TwistStamped & cmd)
 {
-  if (use_cmd_vel_stamped_ && vel_pub_stamped_) {
-    vel_pub_stamped_->publish(cmd);
+  if (vel_pub_stamped_) {
+    vel_pub_stamped_->set(cmd);
   }
-  if (!use_cmd_vel_stamped_ && vel_pub_) {
-    vel_pub_->publish(cmd.twist);
+  if (vel_pub_) {
+    vel_pub_->set(cmd.twist);
   }
-  command_guard_.published(rclcpp::Time(cmd.header.stamp, get_clock()->get_clock_type()));
   last_published_zero_ = is_zero(cmd.twist);
 }
 
 void
 ControllerNode::stop_robot()
 {
+  // From here on the real-time loop says nothing: the robot has one voice.
+  stopping_.store(true);
+  std::lock_guard<std::mutex> lock(publish_mutex_);
   if (!vel_pub_ && !vel_pub_stamped_) {
+    stopping_.store(false);
     return;  // Never configured: nothing was commanded.
   }
 
   geometry_msgs::msg::TwistStamped cmd;
-  cmd.header.frame_id = RTTFBuffer::getInstance()->get_tf_info().robot_frame;
+  cmd.header.frame_id = get_tf_info().robot_frame;
 
   // Brake within the deceleration limits, so the robot does not stop dead (invalid limits,
   // as after a failed configure, give no ramp)...
@@ -401,7 +373,7 @@ ControllerNode::stop_robot()
     while (!smoother_.reached(geometry_msgs::msg::Twist()) &&
       std::chrono::steady_clock::now() < deadline)
     {
-      cmd.header.stamp = this->now();
+      cmd.header.stamp = to_stamp(component().now_ns());
       cmd.twist = smoother_.step(geometry_msgs::msg::Twist(), kStopPeriod);
       publish(cmd);
       std::this_thread::sleep_for(std::chrono::duration<double>(kStopPeriod));
@@ -409,12 +381,15 @@ ControllerNode::stop_robot()
   }
 
   // ...and whatever happened, the last command sent is an exact zero.
-  cmd.header.stamp = this->now();
+  cmd.header.stamp = to_stamp(component().now_ns());
   cmd.twist = geometry_msgs::msg::Twist();
   publish(cmd);
+
   smoother_.reset();
   mux_.reset();
-  command_guard_.reset();
+  last_fresh_.reset();
+  last_smoother_step_.reset();
+  stopping_.store(false);
 }
 
 }  // namespace easynav

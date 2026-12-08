@@ -17,7 +17,6 @@
 #include "geometry_msgs/msg/twist_stamped.hpp"
 
 #include "easynav_controller/VelocityMux.hpp"
-#include "easynav_core/SafetyChannel.hpp"
 
 using easynav::VelocityMux;
 using easynav::VelocitySource;
@@ -169,13 +168,6 @@ TEST(VelocityMuxTest, SequenceOfSources)
 namespace
 {
 
-void set_protective_stop(easynav::NavState & nav_state, bool stop)
-{
-  easynav::SafetyChannelState state;
-  state.protective_stop = stop;
-  nav_state.set(easynav::kSafetyStatusKey, state);
-}
-
 void propose_all(easynav::NavState & nav_state)
 {
   easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
@@ -184,91 +176,6 @@ void propose_all(easynav::NavState & nav_state)
 }
 
 }  // namespace
-
-TEST(VelocityMuxTest, AProtectiveStopWinsOverEverySourceAndConsumesThem)
-{
-  VelocityMux mux;
-  easynav::NavState nav_state;
-  nav_state.set("navigation_paused", true);
-  set_protective_stop(nav_state, true);
-  propose_all(nav_state);
-
-  const auto sel = mux.select(nav_state);
-  EXPECT_EQ(sel.choice, VelocityMux::Choice::SAFETY_STOP);
-  EXPECT_EQ(sel.cmd.twist, geometry_msgs::msg::Twist());
-  EXPECT_TRUE(sel.fresh);
-  for (const auto source :
-    {VelocitySource::CONTROLLER, VelocitySource::TAKEOVER, VelocitySource::OVERRIDE})
-  {
-    EXPECT_FALSE(easynav::velocity_command::peek(nav_state, source).has_value())
-      << "no proposal may linger until the stop is released";
-  }
-}
-
-TEST(VelocityMuxTest, AProtectiveStopIsFreshOnEntryAndWhileTheControllerProposes)
-{
-  VelocityMux mux;
-  easynav::NavState nav_state;
-  set_protective_stop(nav_state, true);
-
-  EXPECT_TRUE(mux.select(nav_state).fresh) << "entering the stop is a new (zero) target";
-  EXPECT_FALSE(mux.select(nav_state).fresh) << "nothing new";
-
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
-  EXPECT_TRUE(mux.select(nav_state).fresh) << "the controller is alive: no command timeout";
-}
-
-TEST(VelocityMuxTest, NoRestrictionWithoutStopOrWithoutStatus)
-{
-  VelocityMux mux;
-  easynav::NavState nav_state;
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
-  EXPECT_EQ(mux.select(nav_state).choice, VelocityMux::Choice::CONTROLLER);
-
-  set_protective_stop(nav_state, false);
-  easynav::SafetyChannelState limited;
-  limited.max_linear_vel = 0.1;  // A speed limit is the smoother's business, not the mux's.
-  nav_state.set(easynav::kSafetyStatusKey, limited);
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
-  const auto sel = mux.select(nav_state);
-  EXPECT_EQ(sel.choice, VelocityMux::Choice::CONTROLLER);
-  EXPECT_DOUBLE_EQ(sel.cmd.twist.linear.x, 0.5);
-}
-
-TEST(VelocityMuxTest, AfterAProtectiveStopNothingOldIsResumed)
-{
-  // controller -> stop -> released with no new proposal -> controller
-  VelocityMux mux;
-  easynav::NavState nav_state;
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
-  ASSERT_EQ(mux.select(nav_state).choice, VelocityMux::Choice::CONTROLLER);
-
-  set_protective_stop(nav_state, true);
-  propose_all(nav_state);
-  ASSERT_EQ(mux.select(nav_state).choice, VelocityMux::Choice::SAFETY_STOP);
-
-  set_protective_stop(nav_state, false);
-  const auto released = mux.select(nav_state);
-  EXPECT_EQ(released.choice, VelocityMux::Choice::NONE);
-  EXPECT_EQ(released.cmd.twist, geometry_msgs::msg::Twist()) << "the last target is the stop";
-
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.4));
-  const auto back = mux.select(nav_state);
-  EXPECT_EQ(back.choice, VelocityMux::Choice::CONTROLLER);
-  EXPECT_DOUBLE_EQ(back.cmd.twist.linear.x, 0.4);
-}
-
-TEST(VelocityMuxTest, ResetForgetsTheStop)
-{
-  VelocityMux mux;
-  easynav::NavState nav_state;
-  set_protective_stop(nav_state, true);
-  ASSERT_TRUE(mux.select(nav_state).fresh);
-  ASSERT_FALSE(mux.select(nav_state).fresh);
-
-  mux.reset();
-  EXPECT_TRUE(mux.select(nav_state).fresh) << "after a reset, the stop is entered again";
-}
 
 TEST(VelocityMuxTest, InhibitedMotionBrakesOverEverySource)
 {
@@ -290,13 +197,43 @@ TEST(VelocityMuxTest, InhibitedMotionBrakesOverEverySource)
   EXPECT_FALSE(mux.select(nav_state).fresh) << "nothing new";
 }
 
-TEST(VelocityMuxTest, AProtectiveStopWinsOverInhibitedMotion)
+TEST(VelocityMuxTest, InhibitedMotionIsFreshOnEntryAndWhileTheControllerProposes)
 {
   VelocityMux mux;
   easynav::NavState nav_state;
   nav_state.set(easynav::kInhibitMotionKey, true);
-  set_protective_stop(nav_state, true);
-  EXPECT_EQ(mux.select(nav_state).choice, VelocityMux::Choice::SAFETY_STOP);
+
+  EXPECT_TRUE(mux.select(nav_state).fresh) << "entering it is a new (zero) target";
+  EXPECT_FALSE(mux.select(nav_state).fresh) << "nothing new";
+
+  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
+  EXPECT_TRUE(mux.select(nav_state).fresh) << "the controller is alive: no command timeout";
+
+  mux.reset();
+  EXPECT_TRUE(mux.select(nav_state).fresh) << "after a reset, it is entered again";
+}
+
+TEST(VelocityMuxTest, AfterInhibitedMotionNothingOldIsResumed)
+{
+  // controller -> inhibited -> released with no new proposal -> controller
+  VelocityMux mux;
+  easynav::NavState nav_state;
+  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
+  ASSERT_EQ(mux.select(nav_state).choice, VelocityMux::Choice::CONTROLLER);
+
+  nav_state.set(easynav::kInhibitMotionKey, true);
+  propose_all(nav_state);
+  ASSERT_EQ(mux.select(nav_state).choice, VelocityMux::Choice::INHIBITED);
+
+  nav_state.set(easynav::kInhibitMotionKey, false);
+  const auto released = mux.select(nav_state);
+  EXPECT_EQ(released.choice, VelocityMux::Choice::NONE);
+  EXPECT_EQ(released.cmd.twist, geometry_msgs::msg::Twist()) << "the last target is the stop";
+
+  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.4));
+  const auto back = mux.select(nav_state);
+  EXPECT_EQ(back.choice, VelocityMux::Choice::CONTROLLER);
+  EXPECT_DOUBLE_EQ(back.cmd.twist.linear.x, 0.4);
 }
 
 TEST(VelocityMuxTest, NotInhibitedNothingChanges)

@@ -53,7 +53,7 @@ public:
    *
    * @param nav_state The current state of the navigation system.
    */
-  void update_rt(NavState & nav_state) override;
+  void update_rt(crom::Cycle & cycle, NavState & nav_state) override;
 
 private:
   /**
@@ -62,7 +62,6 @@ private:
   geometry_msgs::msg::TwistStamped cmd_vel_;
 
   double cycle_time_rt_ {0.0};
-  double cycle_time_nort_ {0.0};
 };
 
 }  // namespace easynav
