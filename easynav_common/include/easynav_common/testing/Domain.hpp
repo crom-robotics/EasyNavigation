@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -99,6 +100,9 @@ inline std::string parameter_text(const std::string & value) {return "\"" + valu
 inline std::string parameter_text(const char * value) {return parameter_text(std::string(value));}
 inline std::string parameter_text(double value)
 {
+  // As YAML writes them: "inf" alone would be read as text
+  if (std::isnan(value)) {return ".nan";}
+  if (std::isinf(value)) {return value > 0 ? ".inf" : "-.inf";}
   std::ostringstream out;
   out.precision(17);
   out << value;

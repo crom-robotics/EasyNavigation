@@ -12,3 +12,6 @@ target_link_libraries(transforms_tests ${PROJECT_NAME})
 
 ament_add_gtest(tfinfo_tests tfinfo_tests.cpp)
 target_link_libraries(tfinfo_tests ${PROJECT_NAME})
+
+ament_add_gtest(testing_tests testing_tests.cpp)
+target_link_libraries(testing_tests ${PROJECT_NAME})
