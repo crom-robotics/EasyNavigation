@@ -1,0 +1,18 @@
+# EasyNav on CROM in a robot, driving the Kobuki that Gazebo simulates on this computer.
+# The robot here is the fake one of CROM (tools/fake_robot); for a real one, change ssh and
+# platform, and run its drivers instead of the simulator (see crom deploy init).
+system: kobuki_nav
+domain: 52
+leader: /system_node
+start_timeout: 120
+environment: robot
+build: [easynav_system, easynav_costmap_localizer, easynav_costmap_maps_manager, easynav_costmap_planner,
+        easynav_mpc_controller, easynav_recovery, easynav_playground_kobuki_worlds]
+machines:
+  fakebot:
+    ssh: crom@localhost:2223
+    platform: linux-64
+    clock: auto              # the simulator's /clock while it publishes it
+    processes:
+      easynav:
+        run: ros2 run easynav_system system_main --ros-args --params-file src/EasyNavigation/easynav_system/params/kobuki_costmap_mpc.params.yaml

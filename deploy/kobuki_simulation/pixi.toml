@@ -1,0 +1,28 @@
+# The environment the robot runs EasyNav in: packed by crom deploy from pixi.lock.
+[workspace]
+name = "easynav_kobuki_simulation"
+channels = ["https://prefix.dev/robostack-rolling", "conda-forge"]
+platforms = ["linux-64", "linux-aarch64"]
+
+[dependencies]
+ros-rolling-ros-base = "*"
+ros-rolling-rmw-zenoh-cpp = "*"
+# What EasyNav and its plugins need besides ROS 2 and CROM.
+ros-rolling-osqp-vendor = "*"
+pcl = "*"
+eigen = "*"
+graphicsmagick = "*"
+
+# What the robot needs to build the workspace.
+[feature.build.dependencies]
+rust = "*"
+colcon-common-extensions = "*"
+cmake = "*"
+ninja = "*"
+make = "*"
+pkg-config = "*"
+c-compiler = "*"
+cxx-compiler = "*"
+
+[environments]
+robot = ["build"]
