@@ -344,7 +344,7 @@ SensorsNode::report_data_age(
         stale;
       if (other_clock_) {
         status.message += " (stamped hours away from now: the stamps and the time of the "
-          "domain are of different clocks; is it the simulator's? crom clock, CROM_CLOCK=sim)";
+          "domain are of different clocks; is it the simulator's? is /clock published? crom clock)";
       }
     }
     if (!no_data.empty()) {

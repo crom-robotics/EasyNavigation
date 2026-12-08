@@ -67,7 +67,7 @@ PointPerceptionsReader::tell_left_out(std::int64_t now_ns, std::int64_t age_ns)
     component_.warn(
       "Points on %s stamped %.1f s away from now (more than %.1f s): left out. The stamps and "
       "the time of the domain are of different clocks: is it the simulator's (crom clock, "
-      "CROM_CLOCK=sim)?", in_.topic().c_str(), age, max_age);
+      "is /clock published?)", in_.topic().c_str(), age, max_age);
   } else {
     component_.warn(
       "Points on %s %.2f s %s (more than %.2f s): left out", in_.topic().c_str(),
