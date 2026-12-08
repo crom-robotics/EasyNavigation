@@ -6,30 +6,11 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 find_package(ament_cmake REQUIRED)
-find_package(rclcpp REQUIRED)
-find_package(rclcpp_lifecycle REQUIRED)
-find_package(easynav_common REQUIRED)
 find_package(easynav_core REQUIRED)
+find_package(easynav_common REQUIRED)
 find_package(pluginlib REQUIRED)
-find_package(lifecycle_msgs REQUIRED)
+find_package(crom_cpp REQUIRED)
 
-set(dependencies
-  rclcpp::rclcpp
-  rclcpp_lifecycle::rclcpp_lifecycle
-  easynav_common::easynav_common
-  easynav_core::easynav_core
-  pluginlib::pluginlib
-)
-
-set(package_dependencies
-  rclcpp
-  rclcpp_lifecycle
-  easynav_common
-  easynav_core
-  pluginlib
-)
-
-include_directories(include)
 
 add_library(${PROJECT_NAME} SHARED
   src/easynav_maps_manager/MapsManagerNode.cpp
@@ -39,12 +20,11 @@ target_include_directories(${PROJECT_NAME} PUBLIC
   $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
 )
 target_link_libraries(${PROJECT_NAME} PUBLIC
-  rclcpp::rclcpp
-  rclcpp_lifecycle::rclcpp_lifecycle
   easynav_common::easynav_common
   easynav_core::easynav_core
   pluginlib::pluginlib
-  ${lifecycle_msgs_TARGETS}
+  crom_cpp::crom_cpp
+
 )
 
 add_library(dummy_maps_manager SHARED
@@ -54,8 +34,10 @@ target_include_directories(dummy_maps_manager PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
 )
-target_link_libraries(dummy_maps_manager PUBLIC ${dependencies})
-
+target_link_libraries(dummy_maps_manager PUBLIC
+  easynav_core::easynav_core
+  pluginlib::pluginlib
+)
 
 install(
   DIRECTORY include/
@@ -80,18 +62,19 @@ if(BUILD_TESTING)
 endif()
 
 ament_export_include_directories("include/${PROJECT_NAME}")
-ament_export_libraries(${PROJECT_NAME} dummy_maps_manager)
+ament_export_libraries(
+  ${PROJECT_NAME}
+  dummy_maps_manager
+)
 ament_export_targets(export_${PROJECT_NAME})
 
-# Register the planning pluging
 pluginlib_export_plugin_description_file(easynav_core easynav_maps_manager_plugins.xml)
 
 ament_export_dependencies(
-  rclcpp
-  rclcpp_lifecycle
   easynav_common
   easynav_core
   pluginlib
-  lifecycle_msgs
+  crom_cpp
+
 )
 ament_package()

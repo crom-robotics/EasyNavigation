@@ -13,20 +13,19 @@
 // limitations under the License.
 
 /// \file
-/// \brief Declaration of the RecoveryManagerNode class.
+/// \brief Declaration of RecoveryManagerNode, the node that hosts the recovery system.
 
 #ifndef EASYNAV_RECOVERY__RECOVERYMANAGERNODE_HPP_
 #define EASYNAV_RECOVERY__RECOVERYMANAGERNODE_HPP_
 
 #include <memory>
 #include <mutex>
-#include <string>
+#include <optional>
 
 #include "pluginlib/class_loader.hpp"
-#include "rclcpp/macros.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
 
 #include "easynav_common/types/NavState.hpp"
+#include "easynav_core/NodeBase.hpp"
 #include "easynav_core/RecoveryManagerBase.hpp"
 #include "easynav_core/SystemActions.hpp"
 
@@ -35,89 +34,56 @@ namespace easynav
 
 /**
  * @class RecoveryManagerNode
- * @brief ROS 2 lifecycle node that hosts EasyNav's recovery system, a RecoveryManagerBase plugin.
+ * @brief The node of EasyNav that hosts the recovery system: the component "recovery_node".
  *
- * Like ControllerNode or PlannerNode host their plugin, this node hosts the recovery system
- * chosen with "recovery_manager.plugin" (default "easynav_recovery/DummyRecoveryManager", which
- * does nothing; EasyNav's default recovery system is easynav_default_recovery, in
- * easynav_plugins), loaded on every configure and released on cleanup, so the whole recovery
- * system can be replaced by configuration. It forwards EasyNav's cycles and activation to it, and hands it
- * the SystemActions it may take (set by SystemNode).
- *
- * Owned by SystemNode and cycled on its loops, in the same process as the rest of the
- * navigation stack, so the recovery system reads NavState with no IPC latency.
+ * It loads one recovery manager plugin ("recovery_manager.plugin"; the dummy one, which does
+ * nothing, unless another is configured) and runs its two updates, each in a stage of its
+ * own: the real-time one in the cycles "rt" of the component, at "recovery_manager.rt_freq",
+ * right before the velocity command is published, and the other in its main cycles, at
+ * "recovery_manager.freq", after the rest of EasyNav has run.
  */
-class RecoveryManagerNode : public rclcpp_lifecycle::LifecycleNode
+class RecoveryManagerNode : public NodeBase
 {
 public:
-  RCLCPP_SMART_PTR_DEFINITIONS(RecoveryManagerNode)
-  using CallbackReturnT = rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
-
-  /// @brief Name of the plugin instance, and so the namespace of its own parameters.
   static constexpr char kManagerName[] = "recovery_manager";
-
-  /// @brief Recovery system loaded when "recovery_manager.plugin" is not set.
   static constexpr char kDefaultManager[] = "easynav_recovery/DummyRecoveryManager";
 
-  /**
-   * @brief Constructor.
-   * @param options Optional node configuration.
-   */
-  explicit RecoveryManagerNode(const rclcpp::NodeOptions & options = rclcpp::NodeOptions());
+  explicit RecoveryManagerNode(const NodeArguments & arguments = std::nullopt);
+  ~RecoveryManagerNode() override;
 
-  /// @brief Destructor.
-  ~RecoveryManagerNode();
+  /// @brief How often its real-time update runs: "recovery_manager.rt_freq" (Hz).
+  [[nodiscard]] double get_rt_frequency();
 
-  /// @brief Loads and initializes the recovery system ("recovery_manager.plugin").
-  CallbackReturnT on_configure(const rclcpp_lifecycle::State & state);
+  /// @brief How often its other update runs: "recovery_manager.freq" (Hz).
+  [[nodiscard]] double get_frequency();
 
-  /// @brief Forwards the activation to the recovery system.
-  CallbackReturnT on_activate(const rclcpp_lifecycle::State & state);
+  /// @brief One cycle of the recovery system that is not real-time.
+  void cycle(crom::Cycle & cycle, NavState & nav_state);
 
-  /// @brief Forwards the deactivation to the recovery system.
-  CallbackReturnT on_deactivate(const rclcpp_lifecycle::State & state);
+  /// @brief One real-time cycle of the recovery system.
+  /// @return Whether it commanded the robot in this cycle.
+  bool cycle_rt(crom::Cycle & cycle, NavState & nav_state);
 
-  /// @brief Releases the recovery system.
-  CallbackReturnT on_cleanup(const rclcpp_lifecycle::State & state);
-
-  /// @brief Releases the recovery system.
-  CallbackReturnT on_shutdown(const rclcpp_lifecycle::State & state);
-
-  /// @brief Releases the recovery system.
-  CallbackReturnT on_error(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Runs one non-RT cycle of the recovery system, after the rest of EasyNav.
-   * @param nav_state Shared navigation state.
-   */
-  void cycle(std::shared_ptr<NavState> nav_state);
-
-  /**
-   * @brief Runs one RT cycle of the recovery system, after the controller proposed its command
-   * and before ControllerNode publishes the velocity command.
-   * @param nav_state Shared navigation state.
-   * @return True if the recovery system commanded the robot this cycle.
-   */
-  bool cycle_rt(std::shared_ptr<NavState> nav_state);
-
-  /// @brief What the recovery system may ask of the navigation system (see SystemActions).
+  /// @brief What the recovery system can ask of EasyNav: set by the system node.
   void set_system_actions(std::weak_ptr<SystemActions> actions);
 
-  /// @brief The loaded recovery system, or nullptr if not configured.
+  /// @brief The recovery manager loaded, if any.
   [[nodiscard]] std::shared_ptr<RecoveryManagerBase> get_recovery_manager() const;
 
-private:
-  std::unique_ptr<pluginlib::ClassLoader<RecoveryManagerBase>> loader_;
+protected:
+  bool on_configure() override;
+  bool on_activate() override;
+  bool on_deactivate() override;
+  bool on_cleanup() override;
 
-  /// @brief Replaces the loaded recovery system. Releasing it (nullptr) also releases any hold it
-  /// left on the mission's progress (SystemActions::hold_mission_progress()).
+private:
   void set_manager(std::shared_ptr<RecoveryManagerBase> manager);
 
-  /// @brief Handed out as copies (get_recovery_manager()), so a cycle running in another thread
-  /// keeps it alive even if a transition releases it concurrently.
+  // Declared before manager_ so it is destroyed after it: the code of the instance lives
+  // in the library this loader keeps open.
+  std::unique_ptr<pluginlib::ClassLoader<RecoveryManagerBase>> loader_;
   std::shared_ptr<RecoveryManagerBase> manager_;
   mutable std::mutex manager_mutex_;
-
   std::weak_ptr<SystemActions> system_actions_;
 };
 

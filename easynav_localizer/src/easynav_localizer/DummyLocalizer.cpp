@@ -15,60 +15,46 @@
 /// \file
 /// \brief Implementation of the DummyLocalizer class.
 
-#include "easynav_common/Parameters.hpp"
-#include "easynav_localizer/DummyLocalizer.hpp"
+#include <chrono>
 
-#include "easynav_common/RTTFBuffer.hpp"
+#include "easynav_common/TFInfo.hpp"
+#include "easynav_localizer/DummyLocalizer.hpp"
 
 namespace easynav
 {
 
 void DummyLocalizer::on_initialize()
 {
-  auto node = get_node();
-  const auto & plugin_name = get_plugin_name();
+  cycle_time_rt_ = parameter("cycle_time_rt", 0.0);
+  cycle_time_nort_ = parameter("cycle_time_nort", 0.0);
 
-  easynav::declare_parameter_if_absent<double>(*node, plugin_name + ".cycle_time_rt", 0.0);
-  easynav::declare_parameter_if_absent<double>(*node, plugin_name + ".cycle_time_nort", 0.0);
-  node->get_parameter<double>(plugin_name + ".cycle_time_rt", cycle_time_rt_);
-  node->get_parameter<double>(plugin_name + ".cycle_time_nort", cycle_time_nort_);
-
-  tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*get_node());
+  tf_rt_.emplace(get_component().tf_broadcaster());
+  tf_.emplace(get_component().tf_broadcaster());
 }
 
-void DummyLocalizer::update_rt([[maybe_unused]] NavState & nav_state)
+void DummyLocalizer::tell(crom::TfBroadcaster & tf, std::int64_t now_ns)
+{
+  const auto tf_info = get_tf_info();
+  tf.send(tf_info.map_frame, tf_info.odom_frame, now_ns, crom::Transform());
+}
+
+void DummyLocalizer::update_rt(crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state)
 {
   namespace chr = std::chrono;
   auto start = chr::steady_clock::now();
 
-  const auto & tf_info = easynav::RTTFBuffer::getInstance()->get_tf_info();
-
-  geometry_msgs::msg::TransformStamped tf_msg;
-  tf_msg.header.stamp = get_node()->now();
-  tf_msg.header.frame_id = tf_info.map_frame;
-  tf_msg.child_frame_id = tf_info.odom_frame;
-
-  RTTFBuffer::getInstance()->setTransform(tf_msg, "easynav", false);
-  // tf_broadcaster_->sendTransform(tf_msg);
+  tell(*tf_rt_, cycle.now_ns());
 
   // Busy wait to simulate processing time
   while (chr::duration<double>(chr::steady_clock::now() - start).count() < cycle_time_rt_) {}
 }
 
-void DummyLocalizer::update([[maybe_unused]] NavState & nav_state)
+void DummyLocalizer::update(crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state)
 {
   namespace chr = std::chrono;
   auto start = chr::steady_clock::now();
 
-  const auto & tf_info = easynav::RTTFBuffer::getInstance()->get_tf_info();
-
-  geometry_msgs::msg::TransformStamped tf_msg;
-  tf_msg.header.stamp = get_node()->now();
-  tf_msg.header.frame_id = tf_info.map_frame;
-  tf_msg.child_frame_id = tf_info.odom_frame;
-
-  RTTFBuffer::getInstance()->setTransform(tf_msg, "easynav", false);
-  // tf_broadcaster_->sendTransform(tf_msg);
+  tell(*tf_, cycle.now_ns());
 
   // Busy wait to simulate processing time
   while (chr::duration<double>(chr::steady_clock::now() - start).count() < cycle_time_nort_) {}

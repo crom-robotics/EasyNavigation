@@ -6,12 +6,11 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 find_package(ament_cmake REQUIRED)
-find_package(rclcpp REQUIRED)
-find_package(rclcpp_lifecycle REQUIRED)
 find_package(easynav_core REQUIRED)
 find_package(easynav_common REQUIRED)
 find_package(pluginlib REQUIRED)
-find_package(lifecycle_msgs REQUIRED)
+find_package(crom_cpp REQUIRED)
+find_package(crom_geometry_msgs REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
   src/easynav_recovery/RecoveryManagerNode.cpp
@@ -21,12 +20,11 @@ target_include_directories(${PROJECT_NAME} PUBLIC
   $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
 )
 target_link_libraries(${PROJECT_NAME} PUBLIC
-  rclcpp::rclcpp
-  rclcpp_lifecycle::rclcpp_lifecycle
   easynav_common::easynav_common
   easynav_core::easynav_core
   pluginlib::pluginlib
-  ${lifecycle_msgs_TARGETS}
+  crom_cpp::crom_cpp
+  crom::geometry_msgs
 )
 
 add_library(dummy_recovery_manager SHARED
@@ -70,15 +68,13 @@ ament_export_libraries(
 )
 ament_export_targets(export_${PROJECT_NAME})
 
-# Register the recovery system plugins
 pluginlib_export_plugin_description_file(easynav_core easynav_recovery_plugins.xml)
 
 ament_export_dependencies(
-  rclcpp
-  rclcpp_lifecycle
   easynav_common
   easynav_core
   pluginlib
-  lifecycle_msgs
+  crom_cpp
+  crom_geometry_msgs
 )
 ament_package()

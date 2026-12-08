@@ -21,13 +21,15 @@ namespace easynav
 {
 
 void
-DummyRecoveryManager::update([[maybe_unused]] NavState & nav_state)
+DummyRecoveryManager::update(
+  [[maybe_unused]] crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state)
 {
   update_count_++;
 }
 
 bool
-DummyRecoveryManager::update_rt([[maybe_unused]] NavState & nav_state)
+DummyRecoveryManager::update_rt(
+  [[maybe_unused]] crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state)
 {
   update_rt_count_++;
   return false;

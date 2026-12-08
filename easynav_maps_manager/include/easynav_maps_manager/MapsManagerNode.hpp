@@ -13,17 +13,16 @@
 // limitations under the License.
 
 /// \file
-/// \brief Declaration of the MapsManagerNode class, a ROS 2 lifecycle node for map handling in Easy
-/// Navigation.
+/// \brief Declaration of the MapsManagerNode class, the node that keeps the maps.
 
 #ifndef EASYNAV_MAPS_MANAGER__MAPSMANAGERNODE_HPP_
 #define EASYNAV_MAPS_MANAGER__MAPSMANAGERNODE_HPP_
 
-#include <memory>
+#include <optional>
 
-#include "rclcpp/macros.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/MapsManagerBase.hpp"
+#include "easynav_core/NodeBase.hpp"
 #include "easynav_core/PluginSwitcher.hpp"
 
 namespace easynav
@@ -31,78 +30,30 @@ namespace easynav
 
 /**
  * @class MapsManagerNode
- * @brief ROS 2 lifecycle node that manages map-related plugins in Easy Navigation.
+ * @brief The node of EasyNav that keeps the maps: the component "maps_manager_node".
  *
- * Handles lifecycle transitions, plugin loading, and periodic map updates.
+ * It loads the maps manager plugins "map_types" names ("<name>.plugin" is the class of each)
+ * and runs every one of them, in that order, in each cycle of its stage. The rate of the
+ * stage is the highest "<name>.freq" of them.
  */
-class MapsManagerNode : public rclcpp_lifecycle::LifecycleNode
+class MapsManagerNode : public NodeBase
 {
 public:
-  RCLCPP_SMART_PTR_DEFINITIONS(MapsManagerNode)
-  using CallbackReturnT = rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
+  explicit MapsManagerNode(const NodeArguments & arguments = std::nullopt);
+  ~MapsManagerNode() override;
 
-  /**
-   * @brief Constructor.
-   * @param nav_state Shared pointer to navigation state.
-   * @param options Node options.
-   */
-  explicit MapsManagerNode(
-    const rclcpp::NodeOptions & options = rclcpp::NodeOptions());
+  /// @brief How often the maps are updated: the highest rate of its plugins, "<name>.freq"
+  /// (Hz). Known from the parameters before the plugins are loaded: the rate of its stage.
+  [[nodiscard]] double get_frequency() const {return maps_managers_.frequency("freq");}
 
-  /// @brief Destructor.
-  ~MapsManagerNode();
+  /// @brief One cycle: every maps manager updates its maps.
+  void cycle(crom::Cycle & cycle, NavState & nav_state);
 
-  /**
-   * @brief Configure the node.
-   * @param state Current lifecycle state.
-   * @return SUCCESS if configuration succeeds.
-   */
-  CallbackReturnT on_configure(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Activate the node.
-   * @param state Current lifecycle state.
-   * @return SUCCESS if activation succeeds.
-   */
-  CallbackReturnT on_activate(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Deactivate the node.
-   * @param state Current lifecycle state.
-   * @return SUCCESS if deactivation succeeds.
-   */
-  CallbackReturnT on_deactivate(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Cleanup the node.
-   * @param state Current lifecycle state.
-   * @return SUCCESS if cleanup succeeds.
-   */
-  CallbackReturnT on_cleanup(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Shutdown the node.
-   * @param state Current lifecycle state.
-   * @return SUCCESS if shutdown succeeds.
-   */
-  CallbackReturnT on_shutdown(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Handle errors during lifecycle transitions.
-   * @param state Current lifecycle state.
-   * @return SUCCESS if error was handled.
-   */
-  CallbackReturnT on_error(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Execute one update cycle (non real-time).
-   * @param nav_state Shared pointer to the navigation state structure.
-   */
-  void cycle(std::shared_ptr<NavState> nav_state);
+protected:
+  bool on_configure() override;
+  bool on_cleanup() override;
 
 private:
-  /// @brief Owns the map manager plugins. To change them: deactivate, cleanup, set
-  /// "map_types" and configure again.
   PluginSwitcher<MapsManagerBase> maps_managers_;
 };
 

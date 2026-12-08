@@ -19,11 +19,12 @@
 #ifndef EASYNAV_LOCALIZER__DUMMYLOCALIZER_HPP_
 #define EASYNAV_LOCALIZER__DUMMYLOCALIZER_HPP_
 
-#include <memory>
+#include <cstdint>
+#include <optional>
 
-#include "nav_msgs/msg/odometry.hpp"
+#include "crom/crom.hpp"
+
 #include "easynav_core/LocalizerMethodBase.hpp"
-#include "tf2_ros/transform_broadcaster.hpp"
 
 namespace easynav
 {
@@ -56,7 +57,7 @@ public:
    *
    * @param nav_state The current navigation state.
    */
-  void update_rt(NavState & nav_state) override;
+  void update_rt(crom::Cycle & cycle, NavState & nav_state) override;
 
   /**
    * @brief Update the localization using the current navigation state.
@@ -65,10 +66,15 @@ public:
    *
    * @param nav_state The current navigation state.
    */
-  void update(NavState & nav_state) override;
+  void update(crom::Cycle & cycle, NavState & nav_state) override;
 
 private:
-  std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
+  // Tells where the odometry frame is in the map: the identity. One for each of the two
+  // threads that tell it.
+  void tell(crom::TfBroadcaster & tf, std::int64_t now_ns);
+
+  std::optional<crom::TfBroadcaster> tf_rt_;
+  std::optional<crom::TfBroadcaster> tf_;
 
   double cycle_time_rt_ {0.0};
   double cycle_time_nort_ {0.0};

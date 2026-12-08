@@ -12,138 +12,70 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/// \file
-/// \brief Implementation of the LocalizerNode class.
+#include <iomanip>
+#include <sstream>
 
-#include "pluginlib/class_loader.hpp"
-
-#include "lifecycle_msgs/msg/transition.hpp"
-#include "lifecycle_msgs/msg/state.hpp"
 #include "nav_msgs/msg/odometry.hpp"
-#include "tf2/LinearMath/Transform.hpp"
 
+#include "easynav_common/Time.hpp"
+#include "easynav_common/Transforms.hpp"
 #include "easynav_localizer/LocalizerNode.hpp"
 
 namespace easynav
 {
 
-using namespace std::chrono_literals;
-
-LocalizerNode::LocalizerNode(
-  const rclcpp::NodeOptions & options)
-: LifecycleNode("localizer_node", options),
-  localizer_(*this, "easynav_core", "easynav::LocalizerMethodBase", "localizer_types")
+LocalizerNode::LocalizerNode(const NodeArguments & arguments)
+: NodeBase("localizer_node", arguments),
+  localizer_(component(), "easynav_core", "easynav::LocalizerMethodBase", "localizer_types")
 {
-  realtime_cbg_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-
   NavState::register_printer<nav_msgs::msg::Odometry>(
     [](const nav_msgs::msg::Odometry & odom) {
-      const double x = odom.pose.pose.position.x;
-      const double y = odom.pose.pose.position.y;
-      const double z = odom.pose.pose.position.z;
-
-      const tf2::Quaternion q(
-        odom.pose.pose.orientation.x,
-        odom.pose.pose.orientation.y,
-        odom.pose.pose.orientation.z,
-        odom.pose.pose.orientation.w);
-
-      double roll, pitch, yaw;
-      tf2::Matrix3x3(q).getRPY(roll, pitch, yaw);
-
+      const auto & p = odom.pose.pose.position;
       std::ostringstream ret;
       ret << std::fixed << std::setprecision(3);
-      ret << "{" << rclcpp::Time(odom.header.stamp).seconds() << " } Odometry with pose: (x: " <<
-        x << ", y: " << y << ", z: " << z << ", yaw: " << yaw << ")";
+      ret << "{" << to_seconds(to_ns(odom.header.stamp)) << " } Odometry with pose: (x: " <<
+        p.x << ", y: " << p.y << ", z: " << p.z << ", yaw: " <<
+        get_yaw(odom.pose.pose.orientation) << ")";
       return ret.str();
     });
 }
 
 LocalizerNode::~LocalizerNode()
 {
-  if (get_current_state().id() == lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE) {
-    trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_ACTIVE_SHUTDOWN);
-  }
-  if (get_current_state().id() == lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE) {
-    trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_INACTIVE_SHUTDOWN);
-  }
-  if (get_current_state().id() == lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED) {
-    trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_UNCONFIGURED_SHUTDOWN);
-  }
-
   localizer_.release();
 }
-
-using CallbackReturnT = rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
-
-CallbackReturnT
-LocalizerNode::on_configure([[maybe_unused]] const rclcpp_lifecycle::State & state)
-{
-  return localizer_.configure() ? CallbackReturnT::SUCCESS : CallbackReturnT::FAILURE;
-}
-
-CallbackReturnT
-LocalizerNode::on_activate([[maybe_unused]] const rclcpp_lifecycle::State & state)
-{
-  // The time inactive is not slowness
-  for (const auto & localizer : localizer_.get_all()) {
-    localizer->reset_rate_monitors();
-  }
-  return CallbackReturnT::SUCCESS;
-}
-
-CallbackReturnT
-LocalizerNode::on_deactivate([[maybe_unused]] const rclcpp_lifecycle::State & state)
-{
-  return CallbackReturnT::SUCCESS;
-}
-
-CallbackReturnT
-LocalizerNode::on_cleanup([[maybe_unused]] const rclcpp_lifecycle::State & state)
-{
-  localizer_.release();
-  return CallbackReturnT::SUCCESS;
-}
-
-CallbackReturnT
-LocalizerNode::on_shutdown([[maybe_unused]] const rclcpp_lifecycle::State & state)
-{
-  localizer_.release();
-  return CallbackReturnT::SUCCESS;
-}
-
-CallbackReturnT
-LocalizerNode::on_error([[maybe_unused]] const rclcpp_lifecycle::State & state)
-{
-  localizer_.release();
-  return CallbackReturnT::SUCCESS;
-}
-
-rclcpp::CallbackGroup::SharedPtr
-LocalizerNode::get_real_time_cbg()
-{
-  return realtime_cbg_;
-}
-
 
 bool
-LocalizerNode::cycle_rt(std::shared_ptr<NavState> nav_state, bool trigger)
+LocalizerNode::on_configure()
 {
-  // get() returns a copy, so the plugin stays alive for this call even if
-  // on_cleanup() releases it concurrently.
-  auto localizer_method = localizer_.get();
-  if (localizer_method == nullptr) {return false;}
+  return localizer_.configure();
+}
 
-  return localizer_method->internal_update_rt(*nav_state, trigger);
+bool
+LocalizerNode::on_cleanup()
+{
+  localizer_.release();
+  return true;
 }
 
 void
-LocalizerNode::cycle(std::shared_ptr<NavState> nav_state)
+LocalizerNode::cycle_rt(crom::Cycle & cycle, NavState & nav_state)
+{
+  // get() returns a copy, so the plugin stays alive for this call even if
+  // it is released meanwhile.
+  auto localizer_method = localizer_.get();
+  if (localizer_method == nullptr) {return;}
+
+  localizer_method->internal_update_rt(cycle, nav_state);
+}
+
+void
+LocalizerNode::cycle(crom::Cycle & cycle, NavState & nav_state)
 {
   auto localizer_method = localizer_.get();
   if (localizer_method == nullptr) {return;}
 
-  localizer_method->internal_update(*nav_state);
+  localizer_method->internal_update(cycle, nav_state);
 }
 
 }  // namespace easynav

@@ -48,10 +48,9 @@ public:
    * @brief Dummy update method.
    * @param nav_state The current navigation state.
    */
-  void update(NavState & nav_state) override;
+  void update(crom::Cycle & cycle, NavState & nav_state) override;
 
 private:
-  double cycle_time_rt_ {0.0};
   double cycle_time_nort_ {0.0};
 };
 

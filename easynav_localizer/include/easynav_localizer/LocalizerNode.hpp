@@ -13,114 +13,53 @@
 // limitations under the License.
 
 /// \file
-/// \brief Declaration of the LocalizerNode class, a ROS 2 lifecycle node for localization tasks in
-/// Easy Navigation.
+/// \brief Declaration of the LocalizerNode class, the node that knows where the robot is.
 
 #ifndef EASYNAV_LOCALIZER__LOCALIZERNODE_HPP_
 #define EASYNAV_LOCALIZER__LOCALIZERNODE_HPP_
 
-#include <memory>
+#include <optional>
 
-#include "rclcpp/macros.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
-#include "easynav_core/PluginSwitcher.hpp"
-#include "easynav_core/LocalizerMethodBase.hpp"
 #include "easynav_common/types/NavState.hpp"
+#include "easynav_core/LocalizerMethodBase.hpp"
+#include "easynav_core/NodeBase.hpp"
+#include "easynav_core/PluginSwitcher.hpp"
 
 namespace easynav
 {
 
 /**
  * @class LocalizerNode
- * @brief ROS 2 lifecycle node that manages localization in Easy Navigation.
+ * @brief The node of EasyNav that localizes the robot: the component "localizer_node".
  *
- * Handles lifecycle transitions, dynamic loading of the localization plugin,
- * and periodic update execution in real-time or non-real-time contexts.
+ * It loads one localizer plugin ("localizer_types" names it, "<name>.plugin" is its class)
+ * and runs its two updates, each in a stage of its own: the real-time one in the cycles "rt"
+ * of the component, at "<name>.rt_freq", and the other in its main cycles, at "<name>.freq".
  */
-class LocalizerNode : public rclcpp_lifecycle::LifecycleNode
+class LocalizerNode : public NodeBase
 {
 public:
-  RCLCPP_SMART_PTR_DEFINITIONS(LocalizerNode)
-  using CallbackReturnT = rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
+  explicit LocalizerNode(const NodeArguments & arguments = std::nullopt);
+  ~LocalizerNode() override;
 
-  /**
-   * @brief Constructor.
-   * @param options Optional node configuration.
-   */
-  explicit LocalizerNode(
-    const rclcpp::NodeOptions & options = rclcpp::NodeOptions());
+  /// @brief How often its real-time update runs: "<localizer>.rt_freq" (Hz). Known from the
+  /// parameters before the plugin is loaded: it is the rate of its real-time stage.
+  [[nodiscard]] double get_rt_frequency() const {return localizer_.frequency("rt_freq");}
 
-  /// @brief Destructor.
-  ~LocalizerNode();
+  /// @brief How often its other update runs: "<localizer>.freq" (Hz).
+  [[nodiscard]] double get_frequency() const {return localizer_.frequency("freq");}
 
-  /**
-   * @brief Configure the node.
-   * @param state Lifecycle state.
-   * @return SUCCESS if configuration succeeded.
-   */
-  CallbackReturnT on_configure(const rclcpp_lifecycle::State & state);
+  /// @brief One real-time cycle of localization.
+  void cycle_rt(crom::Cycle & cycle, NavState & nav_state);
 
-  /**
-   * @brief Activate the node.
-   * @param state Lifecycle state.
-   * @return SUCCESS if activation succeeded.
-   */
-  CallbackReturnT on_activate(const rclcpp_lifecycle::State & state);
+  /// @brief One cycle of the localization that is not real-time.
+  void cycle(crom::Cycle & cycle, NavState & nav_state);
 
-  /**
-   * @brief Deactivate the node.
-   * @param state Lifecycle state.
-   * @return SUCCESS if deactivation succeeded.
-   */
-  CallbackReturnT on_deactivate(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Clean up the node.
-   * @param state Lifecycle state.
-   * @return SUCCESS if cleanup succeeded.
-   */
-  CallbackReturnT on_cleanup(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Shutdown the node.
-   * @param state Lifecycle state.
-   * @return SUCCESS if shutdown succeeded.
-   */
-  CallbackReturnT on_shutdown(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Handle lifecycle error transition.
-   * @param state Lifecycle state.
-   * @return SUCCESS after handling error.
-   */
-  CallbackReturnT on_error(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Get the callback group for real-time execution.
-   * @return Shared pointer to the callback group.
-   */
-  rclcpp::CallbackGroup::SharedPtr get_real_time_cbg();
-
-  /**
-   * @brief Run a real-time localization cycle.
-   * @param nav_state Shared pointer to the navigation state structure.
-   * @param trigger Optional override to force execution.
-   * @return True if plugin update was executed.
-   */
-  bool cycle_rt(std::shared_ptr<NavState> nav_state, bool trigger = false);
-
-  /**
-   * @brief Run a non-real-time localization cycle.
-   * @param nav_state Shared pointer to the navigation state structure.
-   */
-  void cycle(std::shared_ptr<NavState> nav_state);
+protected:
+  bool on_configure() override;
+  bool on_cleanup() override;
 
 private:
-  /// @brief Callback group reserved for real-time operations.
-  rclcpp::CallbackGroup::SharedPtr realtime_cbg_;
-
-  /// @brief Owns the localizer plugin. To change it: deactivate, cleanup, set
-  /// "localizer_types" and configure again.
   PluginSwitcher<LocalizerMethodBase> localizer_;
 };
 

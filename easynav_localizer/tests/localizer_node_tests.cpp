@@ -12,284 +12,180 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <chrono>
 #include <memory>
 #include <string>
 #include <vector>
 
-#include "rclcpp/rclcpp.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
-#include "lifecycle_msgs/msg/transition.hpp"
-#include "lifecycle_msgs/msg/state.hpp"
-
-#include "easynav_localizer/LocalizerNode.hpp"
-#include "easynav_common/types/NavState.hpp"
-
 #include "gtest/gtest.h"
 
-class LocalizerNodeTestCase : public ::testing::Test
+#include "easynav_common/testing/Domain.hpp"
+#include "easynav_common/types/NavState.hpp"
+#include "easynav_localizer/LocalizerNode.hpp"
+
+using easynav::LocalizerNode;
+using easynav::testing::in_cycles;
+using easynav::testing::Parameters;
+using State = easynav::NodeBase::State;
+
+class LocalizerNodeTest : public ::testing::Test
 {
 protected:
-  ~LocalizerNodeTestCase()
+  // The parameters of a node with one plugin, the dummy one unless another class is said.
+  static Parameters with_plugin(const std::string & plugin = "easynav_localizer/DummyLocalizer")
   {
-    rclcpp::shutdown();
+    return Parameters().set("localizer_types", std::vector<std::string>{"mine"})
+           .set("mine.plugin", plugin);
   }
 
-  void SetUp() override
-  {
-    rclcpp::init(0, nullptr);
-  }
+  easynav::testing::Domain domain_;
+  easynav::NavState nav_state_;
 };
 
-// ---------------------------------------------------------------------------
-// 1. Constructor produces a node with the expected name.
-// ---------------------------------------------------------------------------
-
-TEST_F(LocalizerNodeTestCase, node_name)
+TEST_F(LocalizerNodeTest, ItIsTheComponentOfItsName)
 {
-  auto node = std::make_shared<easynav::LocalizerNode>();
-  EXPECT_EQ(std::string(node->get_name()), "localizer_node");
+  LocalizerNode node(Parameters().arguments());
+  EXPECT_EQ(node.get_name(), "localizer_node");
+  EXPECT_EQ(node.get_state(), State::UNCONFIGURED);
 }
 
-// ---------------------------------------------------------------------------
-// 2. Empty localizer_types list → configure succeeds.
-// ---------------------------------------------------------------------------
-
-TEST_F(LocalizerNodeTestCase, configure_no_plugins)
+TEST_F(LocalizerNodeTest, WithoutPluginsItConfiguresAndDoesNothing)
 {
-  auto node = std::make_shared<easynav::LocalizerNode>();
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-  EXPECT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  LocalizerNode node(Parameters().arguments());
+  EXPECT_TRUE(node.configure());
+  EXPECT_TRUE(node.activate());
+  nav_state_.set("marker", 7);
+  in_cycles(
+    node.component(), [&](crom::Cycle & cycle) {
+      node.cycle_rt(cycle, nav_state_);
+      node.cycle(cycle, nav_state_);
+    }, 3);
+  EXPECT_EQ(nav_state_.get<int>("marker"), 7);
 }
 
-// ---------------------------------------------------------------------------
-// 3. More than one localizer type → configure fails.
-// ---------------------------------------------------------------------------
-
-TEST_F(LocalizerNodeTestCase, configure_fails_when_more_than_one_plugin_type)
+TEST_F(LocalizerNodeTest, ThePluginIsLoadedWhenItIsConfigured)
 {
-  auto node = std::make_shared<easynav::LocalizerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "localizer_types", std::vector<std::string>{"loc1", "loc2"}));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-
-  EXPECT_NE(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  LocalizerNode node(with_plugin().arguments());
+  EXPECT_TRUE(node.configure());
+  EXPECT_EQ(node.get_state(), State::INACTIVE);
 }
 
-// ---------------------------------------------------------------------------
-// 4. Loading the built-in DummyLocalizer plugin succeeds.
-// ---------------------------------------------------------------------------
-
-TEST_F(LocalizerNodeTestCase, configure_succeeds_with_dummy_plugin)
+TEST_F(LocalizerNodeTest, MoreThanOnePluginIsRefused)
 {
-  auto node = std::make_shared<easynav::LocalizerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "localizer_types", std::vector<std::string>{"my_localizer"})
-    .append_parameter_override(
-      "my_localizer.plugin", std::string("easynav_localizer/DummyLocalizer")));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-
-  EXPECT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  LocalizerNode node(
+    Parameters().set("localizer_types", std::vector<std::string>{"p1", "p2"})
+    .set("p1.plugin", "easynav_localizer/DummyLocalizer").set("p2.plugin",
+    "easynav_localizer/DummyLocalizer").arguments());
+  EXPECT_FALSE(node.configure());
+  EXPECT_EQ(node.get_state(), State::UNCONFIGURED);
 }
 
-// ---------------------------------------------------------------------------
-// 5. Non-existent plugin class → configure fails.
-// ---------------------------------------------------------------------------
-
-TEST_F(LocalizerNodeTestCase, configure_fails_with_nonexistent_plugin)
+TEST_F(LocalizerNodeTest, APluginThatDoesNotExistRefusesTheConfiguration)
 {
-  auto node = std::make_shared<easynav::LocalizerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "localizer_types", std::vector<std::string>{"my_localizer"})
-    .append_parameter_override(
-      "my_localizer.plugin", std::string("easynav_localizer/NoSuchLocalizer")));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-
-  EXPECT_NE(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-}
-
-// ---------------------------------------------------------------------------
-// 6. Full lifecycle: configure → activate → deactivate → cleanup.
-// ---------------------------------------------------------------------------
-
-TEST_F(LocalizerNodeTestCase, complete_lifecycle_configure_activate_deactivate_cleanup)
-{
-  auto node = std::make_shared<easynav::LocalizerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "localizer_types", std::vector<std::string>{"my_localizer"})
-    .append_parameter_override(
-      "my_localizer.plugin", std::string("easynav_localizer/DummyLocalizer")));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_ACTIVATE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_DEACTIVATE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CLEANUP);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED);
-}
-
-// ---------------------------------------------------------------------------
-// 7. Shutdown transition from inactive state.
-// ---------------------------------------------------------------------------
-// Every valid lifecycle path can be repeated, ending in shutdown from any state.
-// ---------------------------------------------------------------------------
-
-TEST_F(LocalizerNodeTestCase, lifecycle_paths_can_be_repeated)
-{
-  using lifecycle_msgs::msg::State;
-  using lifecycle_msgs::msg::Transition;
-
-  auto node = std::make_shared<easynav::LocalizerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "localizer_types", std::vector<std::string>{"my_localizer"})
-    .append_parameter_override(
-      "my_localizer.plugin", std::string("easynav_localizer/DummyLocalizer")));
-
-  for (int i = 0; i < 3; ++i) {
-    node->trigger_transition(Transition::TRANSITION_CONFIGURE);
-    ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_INACTIVE) << "round " << i;
-    node->trigger_transition(Transition::TRANSITION_ACTIVATE);
-    ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_ACTIVE) << "round " << i;
-    node->trigger_transition(Transition::TRANSITION_DEACTIVATE);
-    ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_INACTIVE) << "round " << i;
-    node->trigger_transition(Transition::TRANSITION_CLEANUP);
-    ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_UNCONFIGURED) << "round " << i;
+  for (const char * plugin : {"easynav_localizer/NoSuchPlugin", "", "not even a class"}) {
+    LocalizerNode node(with_plugin(plugin).arguments());
+    EXPECT_FALSE(node.configure()) << plugin;
+    EXPECT_EQ(node.get_state(), State::UNCONFIGURED) << plugin;
+    // Nothing is left half loaded: it does nothing, and can be tried again.
+    in_cycles(
+      node.component(), [&](crom::Cycle & cycle) {
+        node.cycle_rt(cycle, nav_state_);
+        node.cycle(cycle, nav_state_);
+      });
+    EXPECT_FALSE(node.configure()) << plugin;
   }
-
-  node->trigger_transition(Transition::TRANSITION_CONFIGURE);
-  node->trigger_transition(Transition::TRANSITION_ACTIVATE);
-  ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_ACTIVE);
-  node->trigger_transition(Transition::TRANSITION_ACTIVE_SHUTDOWN);
-  EXPECT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_FINALIZED);
 }
 
-// ---------------------------------------------------------------------------
-
-TEST_F(LocalizerNodeTestCase, lifecycle_shutdown_from_inactive)
+TEST_F(LocalizerNodeTest, ARateThatIsNoneRefusesTheConfiguration)
 {
-  auto node = std::make_shared<easynav::LocalizerNode>();
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_INACTIVE_SHUTDOWN);
-  EXPECT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_FINALIZED);
+  for (const char * which : {"mine.freq", "mine.rt_freq"}) {
+    LocalizerNode node(with_plugin().set(which, 0.0).arguments());
+    EXPECT_FALSE(node.configure()) << which;
+  }
 }
 
-// ---------------------------------------------------------------------------
-// 8. cycle_rt returns false when no plugin is loaded.
-// ---------------------------------------------------------------------------
-
-TEST_F(LocalizerNodeTestCase, cycle_rt_returns_false_without_plugin)
+TEST_F(LocalizerNodeTest, EveryPathOfItsLifeCanBeRepeated)
 {
-  auto node = std::make_shared<easynav::LocalizerNode>();
-  auto nav_state = std::make_shared<easynav::NavState>();
-
-  EXPECT_FALSE(node->cycle_rt(nav_state));
-  EXPECT_FALSE(node->cycle_rt(nav_state, true));
+  LocalizerNode node(with_plugin().arguments());
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(node.configure()) << "round " << i;
+    ASSERT_TRUE(node.activate()) << "round " << i;
+    in_cycles(
+      node.component(), [&](crom::Cycle & cycle) {
+        node.cycle_rt(cycle, nav_state_);
+        node.cycle(cycle, nav_state_);
+      }, 2);
+    ASSERT_TRUE(node.deactivate()) << "round " << i;
+    ASSERT_TRUE(node.cleanup()) << "round " << i;
+    ASSERT_EQ(node.get_state(), State::UNCONFIGURED) << "round " << i;
+  }
+  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(node.activate());
+  node.shutdown();
+  EXPECT_EQ(node.get_state(), State::FINALIZED);
 }
 
-// ---------------------------------------------------------------------------
-// 9. cycle_rt with trigger=true executes the plugin without crashing.
-// ---------------------------------------------------------------------------
-
-TEST_F(LocalizerNodeTestCase, cycle_rt_with_trigger_executes)
+TEST_F(LocalizerNodeTest, ShutdownFromAnyStateEndsIt)
 {
-  auto node = std::make_shared<easynav::LocalizerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "localizer_types", std::vector<std::string>{"my_localizer"})
-    .append_parameter_override(
-      "my_localizer.plugin", std::string("easynav_localizer/DummyLocalizer")));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-
-  auto nav_state = std::make_shared<easynav::NavState>();
-  EXPECT_NO_THROW(node->cycle_rt(nav_state, true));
+  for (int stage = 0; stage < 3; ++stage) {
+    LocalizerNode node(with_plugin().arguments());
+    if (stage >= 1) {ASSERT_TRUE(node.configure());}
+    if (stage >= 2) {ASSERT_TRUE(node.activate());}
+    node.shutdown();
+    EXPECT_EQ(node.get_state(), State::FINALIZED) << stage;
+    EXPECT_FALSE(node.configure());
+    in_cycles(
+      node.component(), [&](crom::Cycle & cycle) {
+        node.cycle_rt(cycle, nav_state_);
+        node.cycle(cycle, nav_state_);
+      });
+  }
 }
 
-// ---------------------------------------------------------------------------
-// 10. cycle() with no plugin loaded does not crash.
-// ---------------------------------------------------------------------------
-
-TEST_F(LocalizerNodeTestCase, cycle_without_plugin_does_not_crash)
+TEST_F(LocalizerNodeTest, EachOfItsUpdatesHasTheRateOfThePlugin)
 {
-  auto node = std::make_shared<easynav::LocalizerNode>();
-  auto nav_state = std::make_shared<easynav::NavState>();
-
-  EXPECT_NO_THROW(node->cycle(nav_state));
+  LocalizerNode by_default(with_plugin().arguments());
+  EXPECT_DOUBLE_EQ(by_default.get_rt_frequency(), 10.0);
+  EXPECT_DOUBLE_EQ(by_default.get_frequency(), 10.0);
+  LocalizerNode node(with_plugin().set("mine.rt_freq", 50.0).set("mine.freq", 5.0).arguments());
+  EXPECT_DOUBLE_EQ(node.get_rt_frequency(), 50.0);
+  EXPECT_DOUBLE_EQ(node.get_frequency(), 5.0);
+  ASSERT_TRUE(node.configure());
+  EXPECT_DOUBLE_EQ(node.get_rt_frequency(), 50.0);
 }
 
-// ---------------------------------------------------------------------------
-// 11. cycle() with loaded plugin runs without crashing.
-// ---------------------------------------------------------------------------
-
-TEST_F(LocalizerNodeTestCase, cycle_with_plugin_does_not_crash)
+TEST_F(LocalizerNodeTest, TheDummyLocalizerTellsWhereTheOdometryFrameIs)
 {
-  auto node = std::make_shared<easynav::LocalizerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "localizer_types", std::vector<std::string>{"my_localizer"})
-    .append_parameter_override(
-      "my_localizer.plugin", std::string("easynav_localizer/DummyLocalizer")));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-
-  auto nav_state = std::make_shared<easynav::NavState>();
-  EXPECT_NO_THROW(node->cycle(nav_state));
-  EXPECT_NO_THROW(node->cycle_rt(nav_state, true));
+  LocalizerNode node(with_plugin().arguments());
+  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(node.activate());
+  crom::Component asker("asker", "/", Parameters().arguments());
+  auto tf = asker.tf();
+  std::int64_t now_ns = 0;
+  in_cycles(
+    node.component(), [&](crom::Cycle & cycle) {
+      now_ns = cycle.now_ns();
+      node.cycle_rt(cycle, nav_state_);
+    });
+  tf.update();
+  const auto found = tf.latest("map", "odom");
+  ASSERT_TRUE(found) << tf.why();
+  EXPECT_EQ(found->stamp_ns, now_ns) << "stamped with the time of the cycle";
+  EXPECT_DOUBLE_EQ(found->transform.translation[0], 0.0);
+  EXPECT_DOUBLE_EQ(found->transform.rotation[3], 1.0);
 }
 
-// ---------------------------------------------------------------------------
-// 12. get_real_time_cbg returns a non-null callback group.
-// ---------------------------------------------------------------------------
-
-TEST_F(LocalizerNodeTestCase, get_real_time_cbg_returns_valid)
+TEST_F(LocalizerNodeTest, EachUpdateTakesTheTimeItIsToldTo)
 {
-  auto node = std::make_shared<easynav::LocalizerNode>();
-  EXPECT_NE(node->get_real_time_cbg(), nullptr);
-}
-
-int main(int argc, char ** argv)
-{
-  testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
+  LocalizerNode node(
+    with_plugin().set("mine.cycle_time_rt", 0.01).set("mine.cycle_time_nort", 0.03).arguments());
+  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(node.activate());
+  auto report = in_cycles(
+    node.component(), [&](crom::Cycle & cycle) {node.cycle_rt(cycle, nav_state_);}, 2);
+  EXPECT_GE(report.max_step, std::chrono::milliseconds(10));
+  EXPECT_LT(report.max_step, std::chrono::milliseconds(30));
+  report = in_cycles(
+    node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);}, 2);
+  EXPECT_GE(report.max_step, std::chrono::milliseconds(30));
 }

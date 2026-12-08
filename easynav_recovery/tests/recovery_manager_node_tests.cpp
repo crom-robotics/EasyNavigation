@@ -12,35 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/// \file
-/// \brief Tests for RecoveryManagerNode, the host of the recovery system (a RecoveryManagerBase
-/// plugin): loading, lifecycle, forwarding of EasyNav's cycles and releasing the plugin.
-
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "gtest/gtest.h"
 
-#include "lifecycle_msgs/msg/state.hpp"
-#include "lifecycle_msgs/msg/transition.hpp"
-#include "rclcpp/rclcpp.hpp"
-
+#include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_core/SystemActions.hpp"
 #include "easynav_recovery/DummyRecoveryManager.hpp"
 #include "easynav_recovery/RecoveryManagerNode.hpp"
 
-using lifecycle_msgs::msg::State;
-using lifecycle_msgs::msg::Transition;
+using easynav::RecoveryManagerNode;
+using easynav::testing::in_cycles;
+using easynav::testing::Parameters;
+using State = easynav::NodeBase::State;
 
 namespace
 {
 
-std::shared_ptr<easynav::DummyRecoveryManager> dummy_manager(
-  const std::shared_ptr<easynav::RecoveryManagerNode> & node)
+std::shared_ptr<easynav::DummyRecoveryManager> dummy_manager(RecoveryManagerNode & node)
 {
-  return std::dynamic_pointer_cast<easynav::DummyRecoveryManager>(node->get_recovery_manager());
+  return std::dynamic_pointer_cast<easynav::DummyRecoveryManager>(node.get_recovery_manager());
 }
 
 // Records what the recovery system asks of the navigation system.
@@ -50,120 +44,125 @@ public:
   void abort_mission(const std::string & reason) override {aborted.push_back(reason);}
   void request_shutdown(const std::string & reason) override {shutdowns.push_back(reason);}
   void hold_mission_progress(bool hold) override {holds.push_back(hold);}
-  bool request_reconfigure(
-    const std::vector<easynav::ParameterChange> & changes, const std::string &) override
-  {
-    reconfigures.push_back(changes);
-    return accept;
-  }
-  bool request_restore_parameters(const std::string &) override
-  {
-    ++restores;
-    return accept;
-  }
-  bool accept {true};
+
   std::vector<std::string> aborted;
   std::vector<std::string> shutdowns;
   std::vector<bool> holds;
-  std::vector<std::vector<easynav::ParameterChange>> reconfigures;
-  int restores {0};
 };
 
 }  // namespace
 
-class RecoveryManagerNodeTestCase : public ::testing::Test
+class RecoveryManagerNodeTest : public ::testing::Test
 {
 protected:
-  void SetUp() override
-  {
-    if (!rclcpp::ok()) {
-      rclcpp::init(0, nullptr);
-    }
-  }
+  easynav::testing::Domain domain_;
+  easynav::NavState nav_state_;
 };
 
-TEST_F(RecoveryManagerNodeTestCase, NodeName)
+TEST_F(RecoveryManagerNodeTest, ItIsTheComponentRecoveryNode)
 {
-  auto node = std::make_shared<easynav::RecoveryManagerNode>();
-  EXPECT_EQ(std::string(node->get_name()), "recovery_node");
+  RecoveryManagerNode node(Parameters().arguments());
+  EXPECT_EQ(node.get_name(), "recovery_node");
 }
 
-TEST_F(RecoveryManagerNodeTestCase, LoadsTheDummyRecoveryManagerUnlessConfigured)
+TEST_F(RecoveryManagerNodeTest, LoadsTheDummyRecoveryManagerUnlessConfigured)
 {
-  auto node = std::make_shared<easynav::RecoveryManagerNode>();
-  EXPECT_EQ(node->get_recovery_manager(), nullptr) << "nothing loaded before configure";
+  RecoveryManagerNode node(Parameters().arguments());
+  EXPECT_EQ(node.get_recovery_manager(), nullptr) << "nothing loaded before configure";
 
-  node->trigger_transition(Transition::TRANSITION_CONFIGURE);
-  ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_INACTIVE);
+  ASSERT_TRUE(node.configure());
   ASSERT_NE(dummy_manager(node), nullptr);
-  EXPECT_EQ(node->get_recovery_manager()->get_plugin_name(), "recovery_manager");
+  EXPECT_EQ(node.get_recovery_manager()->get_plugin_name(), "recovery_manager");
 
-  node->trigger_transition(Transition::TRANSITION_CLEANUP);
-  EXPECT_EQ(node->get_recovery_manager(), nullptr) << "released on cleanup";
+  ASSERT_TRUE(node.cleanup());
+  EXPECT_EQ(node.get_recovery_manager(), nullptr) << "released on cleanup";
 }
 
-TEST_F(RecoveryManagerNodeTestCase, FailsToConfigureWithAnUnknownRecoveryManager)
+TEST_F(RecoveryManagerNodeTest, FailsToConfigureWithAnUnknownRecoveryManager)
 {
-  auto node = std::make_shared<easynav::RecoveryManagerNode>(
-    rclcpp::NodeOptions().append_parameter_override(
-      "recovery_manager.plugin", std::string("no_such_pkg/NoSuchRecoveryManager")));
-  node->trigger_transition(Transition::TRANSITION_CONFIGURE);
-  EXPECT_NE(node->get_current_state().id(), State::PRIMARY_STATE_INACTIVE);
-  EXPECT_EQ(node->get_recovery_manager(), nullptr);
+  for (const char * plugin : {"no_such_pkg/NoSuchRecoveryManager", "", "not a class"}) {
+    RecoveryManagerNode node(Parameters().set("recovery_manager.plugin", plugin).arguments());
+    EXPECT_FALSE(node.configure()) << plugin;
+    EXPECT_EQ(node.get_state(), State::UNCONFIGURED) << plugin;
+    EXPECT_EQ(node.get_recovery_manager(), nullptr) << plugin;
+  }
 }
 
-TEST_F(RecoveryManagerNodeTestCase, ForwardsCyclesAndActivation)
+TEST_F(RecoveryManagerNodeTest, ForwardsCyclesAndActivation)
 {
-  auto node = std::make_shared<easynav::RecoveryManagerNode>();
-  auto nav_state = std::make_shared<easynav::NavState>();
+  RecoveryManagerNode node(Parameters().arguments());
 
   // Without a recovery system, the cycles do nothing.
-  node->cycle(nav_state);
-  EXPECT_FALSE(node->cycle_rt(nav_state));
+  in_cycles(
+    node.component(), [&](crom::Cycle & cycle) {
+      node.cycle(cycle, nav_state_);
+      EXPECT_FALSE(node.cycle_rt(cycle, nav_state_));
+    });
 
-  node->trigger_transition(Transition::TRANSITION_CONFIGURE);
+  ASSERT_TRUE(node.configure());
   auto manager = dummy_manager(node);
   ASSERT_NE(manager, nullptr);
+  EXPECT_FALSE(manager->is_active());
 
-  node->trigger_transition(Transition::TRANSITION_ACTIVATE);
+  ASSERT_TRUE(node.activate());
   EXPECT_TRUE(manager->is_active());
-
-  node->cycle(nav_state);
-  node->cycle(nav_state);
-  EXPECT_FALSE(node->cycle_rt(nav_state)) << "the dummy never commands the robot";
+  in_cycles(
+    node.component(), [&](crom::Cycle & cycle) {
+      node.cycle(cycle, nav_state_);
+      if (cycle.number() == 1) {
+        EXPECT_FALSE(node.cycle_rt(cycle, nav_state_)) << "the dummy never commands the robot";
+      }
+    }, 2);
   EXPECT_EQ(manager->get_update_count(), 2u);
   EXPECT_EQ(manager->get_update_rt_count(), 1u);
 
-  node->trigger_transition(Transition::TRANSITION_DEACTIVATE);
+  ASSERT_TRUE(node.deactivate());
   EXPECT_FALSE(manager->is_active());
 }
 
-TEST_F(RecoveryManagerNodeTestCase, ReconfigureLoadsANewInstance)
+TEST_F(RecoveryManagerNodeTest, ConfiguredAgainItIsANewInstance)
 {
-  auto node = std::make_shared<easynav::RecoveryManagerNode>();
-  node->trigger_transition(Transition::TRANSITION_CONFIGURE);
-  auto first = node->get_recovery_manager();
-
-  node->trigger_transition(Transition::TRANSITION_CLEANUP);
-  node->trigger_transition(Transition::TRANSITION_CONFIGURE);
-  ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_INACTIVE);
-  ASSERT_NE(node->get_recovery_manager(), nullptr);
-  EXPECT_NE(node->get_recovery_manager(), first);
+  RecoveryManagerNode node(Parameters().arguments());
+  ASSERT_TRUE(node.configure());
+  std::weak_ptr<easynav::RecoveryManagerBase> first = node.get_recovery_manager();
+  ASSERT_TRUE(node.cleanup());
+  EXPECT_TRUE(first.expired()) << "the old one is gone";
+  ASSERT_TRUE(node.configure());
+  ASSERT_NE(dummy_manager(node), nullptr);
+  EXPECT_EQ(dummy_manager(node)->get_update_count(), 0u);
 }
 
-TEST_F(RecoveryManagerNodeTestCase, ReleasingTheRecoveryManagerReleasesTheMissionHold)
+TEST_F(RecoveryManagerNodeTest, ItsRatesAreThoseOfTheRecoveryManager)
+{
+  RecoveryManagerNode by_default(Parameters().arguments());
+  EXPECT_DOUBLE_EQ(by_default.get_rt_frequency(), 10.0);
+  EXPECT_DOUBLE_EQ(by_default.get_frequency(), 10.0);
+  RecoveryManagerNode node(
+    Parameters().set("recovery_manager.rt_freq", 50.0).set("recovery_manager.freq", 1.0)
+    .arguments());
+  EXPECT_DOUBLE_EQ(node.get_rt_frequency(), 50.0);
+  EXPECT_DOUBLE_EQ(node.get_frequency(), 1.0);
+  RecoveryManagerNode wrong(Parameters().set("recovery_manager.freq", -1.0).arguments());
+  EXPECT_FALSE(wrong.configure()) << "a rate that is none";
+}
+
+TEST_F(RecoveryManagerNodeTest, ReleasingTheRecoveryManagerReleasesTheMissionHold)
 {
   auto actions = std::make_shared<RecordingSystemActions>();
-  auto node = std::make_shared<easynav::RecoveryManagerNode>();
-  node->set_system_actions(actions);
+  RecoveryManagerNode node(Parameters().arguments());
+  node.set_system_actions(actions);
 
   // Nothing loaded yet: nothing to release.
-  node->trigger_transition(Transition::TRANSITION_CONFIGURE);
+  ASSERT_TRUE(node.configure());
   EXPECT_TRUE(actions->holds.empty());
 
   // A recovery system that goes away cannot release a hold it may have left.
-  node->trigger_transition(Transition::TRANSITION_CLEANUP);
+  ASSERT_TRUE(node.cleanup());
   EXPECT_EQ(actions->holds, std::vector<bool>({false}));
   EXPECT_TRUE(actions->aborted.empty());
   EXPECT_TRUE(actions->shutdowns.empty());
+  // And so when the node is shut down with a recovery system loaded.
+  ASSERT_TRUE(node.configure());
+  node.shutdown();
+  EXPECT_EQ(actions->holds, std::vector<bool>({false, false}));
 }

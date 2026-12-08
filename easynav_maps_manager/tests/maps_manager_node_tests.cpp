@@ -12,266 +12,160 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <chrono>
 #include <memory>
 #include <string>
 #include <vector>
 
-#include "rclcpp/rclcpp.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
-#include "lifecycle_msgs/msg/transition.hpp"
-#include "lifecycle_msgs/msg/state.hpp"
-
-#include "easynav_maps_manager/MapsManagerNode.hpp"
-#include "easynav_common/types/NavState.hpp"
-
 #include "gtest/gtest.h"
 
-class MapsManagerNodeTestCase : public ::testing::Test
+#include "easynav_common/testing/Domain.hpp"
+#include "easynav_common/types/NavState.hpp"
+#include "easynav_maps_manager/MapsManagerNode.hpp"
+
+using easynav::MapsManagerNode;
+using easynav::testing::in_cycles;
+using easynav::testing::Parameters;
+using State = easynav::NodeBase::State;
+
+class MapsManagerNodeTest : public ::testing::Test
 {
 protected:
-  ~MapsManagerNodeTestCase()
+  // The parameters of a node with one plugin, the dummy one unless another class is said.
+  static Parameters with_plugin(
+    const std::string & plugin = "easynav_maps_manager/DummyMapsManager")
   {
-    rclcpp::shutdown();
+    return Parameters().set("map_types", std::vector<std::string>{"mine"})
+           .set("mine.plugin", plugin);
   }
 
-  void SetUp() override
-  {
-    rclcpp::init(0, nullptr);
-  }
+  easynav::testing::Domain domain_;
+  easynav::NavState nav_state_;
 };
 
-// ---------------------------------------------------------------------------
-// 1. Constructor produces a node with the expected name.
-// ---------------------------------------------------------------------------
-
-TEST_F(MapsManagerNodeTestCase, node_name)
+TEST_F(MapsManagerNodeTest, ItIsTheComponentOfItsName)
 {
-  auto node = std::make_shared<easynav::MapsManagerNode>();
-  EXPECT_EQ(std::string(node->get_name()), "maps_manager_node");
+  MapsManagerNode node(Parameters().arguments());
+  EXPECT_EQ(node.get_name(), "maps_manager_node");
+  EXPECT_EQ(node.get_state(), State::UNCONFIGURED);
 }
 
-// ---------------------------------------------------------------------------
-// 2. Empty map_types list → configure succeeds (no maps is valid).
-// ---------------------------------------------------------------------------
-
-TEST_F(MapsManagerNodeTestCase, configure_no_plugins)
+TEST_F(MapsManagerNodeTest, WithoutPluginsItConfiguresAndDoesNothing)
 {
-  auto node = std::make_shared<easynav::MapsManagerNode>();
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-  EXPECT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  MapsManagerNode node(Parameters().arguments());
+  EXPECT_TRUE(node.configure());
+  EXPECT_TRUE(node.activate());
+  nav_state_.set("marker", 7);
+  in_cycles(
+    node.component(), [&](crom::Cycle & cycle) {
+      node.cycle(cycle, nav_state_);
+    }, 3);
+  EXPECT_EQ(nav_state_.get<int>("marker"), 7);
 }
 
-// ---------------------------------------------------------------------------
-// 3. Loading a single DummyMapsManager plugin succeeds.
-// ---------------------------------------------------------------------------
-
-TEST_F(MapsManagerNodeTestCase, configure_succeeds_with_one_plugin)
+TEST_F(MapsManagerNodeTest, ThePluginIsLoadedWhenItIsConfigured)
 {
-  auto node = std::make_shared<easynav::MapsManagerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "map_types", std::vector<std::string>{"my_map"})
-    .append_parameter_override(
-      "my_map.plugin", std::string("easynav_maps_manager/DummyMapsManager")));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-
-  EXPECT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  MapsManagerNode node(with_plugin().arguments());
+  EXPECT_TRUE(node.configure());
+  EXPECT_EQ(node.get_state(), State::INACTIVE);
 }
 
-// ---------------------------------------------------------------------------
-// 4. MapsManagerNode allows more than one plugin (unlike controller/planner).
-// ---------------------------------------------------------------------------
-
-TEST_F(MapsManagerNodeTestCase, configure_succeeds_with_two_plugins)
+TEST_F(MapsManagerNodeTest, SeveralPluginsRunInEveryCycleEachForItsTime)
 {
-  auto node = std::make_shared<easynav::MapsManagerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "map_types", std::vector<std::string>{"map_a", "map_b"})
-    .append_parameter_override(
-      "map_a.plugin", std::string("easynav_maps_manager/DummyMapsManager"))
-    .append_parameter_override(
-      "map_b.plugin", std::string("easynav_maps_manager/DummyMapsManager")));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-
-  EXPECT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  // Each dummy takes the time it is told to: a cycle takes the sum.
+  MapsManagerNode node(
+    Parameters().set("map_types", std::vector<std::string>{"p1", "p2"})
+    .set("p1.plugin", "easynav_maps_manager/DummyMapsManager").set("p1.cycle_time_nort", 0.01)
+    .set("p2.plugin", "easynav_maps_manager/DummyMapsManager").set("p2.cycle_time_nort",
+    0.02).arguments());
+  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(node.activate());
+  const auto report = in_cycles(
+    node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);}, 2);
+  EXPECT_EQ(report.steps, 2u);
+  EXPECT_GE(report.max_step, std::chrono::milliseconds(30));
+  EXPECT_LT(report.max_step, std::chrono::milliseconds(300));
 }
 
-// ---------------------------------------------------------------------------
-// 5. Non-existent plugin class → configure fails.
-// ---------------------------------------------------------------------------
-
-TEST_F(MapsManagerNodeTestCase, configure_fails_with_nonexistent_plugin)
+TEST_F(MapsManagerNodeTest, OnePluginThatCannotBeLoadedRefusesAllOfThem)
 {
-  auto node = std::make_shared<easynav::MapsManagerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "map_types", std::vector<std::string>{"my_map"})
-    .append_parameter_override(
-      "my_map.plugin", std::string("easynav_maps_manager/NoSuchMapsManager")));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-
-  EXPECT_NE(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  MapsManagerNode node(
+    Parameters().set("map_types", std::vector<std::string>{"good", "bad"})
+    .set("good.plugin", "easynav_maps_manager/DummyMapsManager").set("bad.plugin",
+    "easynav_maps_manager/NoSuchPlugin").arguments());
+  EXPECT_FALSE(node.configure());
+  EXPECT_EQ(node.get_state(), State::UNCONFIGURED);
 }
 
-// ---------------------------------------------------------------------------
-// 6. Full lifecycle: configure → activate → deactivate → cleanup.
-// ---------------------------------------------------------------------------
-
-TEST_F(MapsManagerNodeTestCase, complete_lifecycle_configure_activate_deactivate_cleanup)
+TEST_F(MapsManagerNodeTest, APluginThatDoesNotExistRefusesTheConfiguration)
 {
-  auto node = std::make_shared<easynav::MapsManagerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "map_types", std::vector<std::string>{"my_map"})
-    .append_parameter_override(
-      "my_map.plugin", std::string("easynav_maps_manager/DummyMapsManager")));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_ACTIVATE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_DEACTIVATE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CLEANUP);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED);
-}
-
-// ---------------------------------------------------------------------------
-// 7. Shutdown transition from inactive state.
-// ---------------------------------------------------------------------------
-// Every valid lifecycle path can be repeated, ending in shutdown from any state.
-// ---------------------------------------------------------------------------
-
-TEST_F(MapsManagerNodeTestCase, lifecycle_paths_can_be_repeated)
-{
-  using lifecycle_msgs::msg::State;
-  using lifecycle_msgs::msg::Transition;
-
-  auto node = std::make_shared<easynav::MapsManagerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "map_types", std::vector<std::string>{"my_map"})
-    .append_parameter_override(
-      "my_map.plugin", std::string("easynav_maps_manager/DummyMapsManager")));
-
-  for (int i = 0; i < 3; ++i) {
-    node->trigger_transition(Transition::TRANSITION_CONFIGURE);
-    ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_INACTIVE) << "round " << i;
-    node->trigger_transition(Transition::TRANSITION_ACTIVATE);
-    ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_ACTIVE) << "round " << i;
-    node->trigger_transition(Transition::TRANSITION_DEACTIVATE);
-    ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_INACTIVE) << "round " << i;
-    node->trigger_transition(Transition::TRANSITION_CLEANUP);
-    ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_UNCONFIGURED) << "round " << i;
+  for (const char * plugin : {"easynav_maps_manager/NoSuchPlugin", "", "not even a class"}) {
+    MapsManagerNode node(with_plugin(plugin).arguments());
+    EXPECT_FALSE(node.configure()) << plugin;
+    EXPECT_EQ(node.get_state(), State::UNCONFIGURED) << plugin;
+    // Nothing is left half loaded: it does nothing, and can be tried again.
+    in_cycles(
+      node.component(), [&](crom::Cycle & cycle) {
+        node.cycle(cycle, nav_state_);
+      });
+    EXPECT_FALSE(node.configure()) << plugin;
   }
-
-  node->trigger_transition(Transition::TRANSITION_CONFIGURE);
-  node->trigger_transition(Transition::TRANSITION_ACTIVATE);
-  ASSERT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_ACTIVE);
-  node->trigger_transition(Transition::TRANSITION_ACTIVE_SHUTDOWN);
-  EXPECT_EQ(node->get_current_state().id(), State::PRIMARY_STATE_FINALIZED);
 }
 
-// ---------------------------------------------------------------------------
-
-TEST_F(MapsManagerNodeTestCase, lifecycle_shutdown_from_inactive)
+TEST_F(MapsManagerNodeTest, ARateThatIsNoneRefusesTheConfiguration)
 {
-  auto node = std::make_shared<easynav::MapsManagerNode>();
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_INACTIVE_SHUTDOWN);
-  EXPECT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_FINALIZED);
+  for (const char * which : {"mine.freq", "mine.rt_freq"}) {
+    MapsManagerNode node(with_plugin().set(which, 0.0).arguments());
+    EXPECT_FALSE(node.configure()) << which;
+  }
 }
 
-// ---------------------------------------------------------------------------
-// 8. cycle() with no managers loaded does not crash.
-// ---------------------------------------------------------------------------
-
-TEST_F(MapsManagerNodeTestCase, cycle_with_no_managers)
+TEST_F(MapsManagerNodeTest, EveryPathOfItsLifeCanBeRepeated)
 {
-  auto node = std::make_shared<easynav::MapsManagerNode>();
-  auto nav_state = std::make_shared<easynav::NavState>();
-
-  EXPECT_NO_THROW(node->cycle(nav_state));
+  MapsManagerNode node(with_plugin().arguments());
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(node.configure()) << "round " << i;
+    ASSERT_TRUE(node.activate()) << "round " << i;
+    in_cycles(
+      node.component(), [&](crom::Cycle & cycle) {
+        node.cycle(cycle, nav_state_);
+      }, 2);
+    ASSERT_TRUE(node.deactivate()) << "round " << i;
+    ASSERT_TRUE(node.cleanup()) << "round " << i;
+    ASSERT_EQ(node.get_state(), State::UNCONFIGURED) << "round " << i;
+  }
+  ASSERT_TRUE(node.configure());
+  ASSERT_TRUE(node.activate());
+  node.shutdown();
+  EXPECT_EQ(node.get_state(), State::FINALIZED);
 }
 
-// ---------------------------------------------------------------------------
-// 9. cycle() with loaded managers runs without crashing.
-// ---------------------------------------------------------------------------
-
-TEST_F(MapsManagerNodeTestCase, cycle_with_managers_does_not_crash)
+TEST_F(MapsManagerNodeTest, ShutdownFromAnyStateEndsIt)
 {
-  auto node = std::make_shared<easynav::MapsManagerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "map_types", std::vector<std::string>{"my_map"})
-    .append_parameter_override(
-      "my_map.plugin", std::string("easynav_maps_manager/DummyMapsManager")));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-
-  auto nav_state = std::make_shared<easynav::NavState>();
-  EXPECT_NO_THROW(node->cycle(nav_state));
+  for (int stage = 0; stage < 3; ++stage) {
+    MapsManagerNode node(with_plugin().arguments());
+    if (stage >= 1) {ASSERT_TRUE(node.configure());}
+    if (stage >= 2) {ASSERT_TRUE(node.activate());}
+    node.shutdown();
+    EXPECT_EQ(node.get_state(), State::FINALIZED) << stage;
+    EXPECT_FALSE(node.configure());
+    in_cycles(
+      node.component(), [&](crom::Cycle & cycle) {
+        node.cycle(cycle, nav_state_);
+      });
+  }
 }
 
-// ---------------------------------------------------------------------------
-// 10. cycle() with two managers iterates over all of them.
-// ---------------------------------------------------------------------------
-
-TEST_F(MapsManagerNodeTestCase, cycle_with_multiple_managers_does_not_crash)
+TEST_F(MapsManagerNodeTest, ItsRateIsTheHighestOfItsPlugins)
 {
-  auto node = std::make_shared<easynav::MapsManagerNode>(
-    rclcpp::NodeOptions()
-    .append_parameter_override(
-      "map_types", std::vector<std::string>{"map_a", "map_b"})
-    .append_parameter_override(
-      "map_a.plugin", std::string("easynav_maps_manager/DummyMapsManager"))
-    .append_parameter_override(
-      "map_b.plugin", std::string("easynav_maps_manager/DummyMapsManager")));
-
-  node->trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_CONFIGURE);
-  ASSERT_EQ(
-    node->get_current_state().id(),
-    lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
-
-  auto nav_state = std::make_shared<easynav::NavState>();
-  EXPECT_NO_THROW(node->cycle(nav_state));
-}
-
-int main(int argc, char ** argv)
-{
-  testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
+  MapsManagerNode by_default(with_plugin().arguments());
+  EXPECT_DOUBLE_EQ(by_default.get_frequency(), 10.0);
+  MapsManagerNode node(
+    Parameters().set("map_types", std::vector<std::string>{"slow", "fast"})
+    .set("slow.plugin", "easynav_maps_manager/DummyMapsManager").set("slow.freq", 2.0)
+    .set("fast.plugin", "easynav_maps_manager/DummyMapsManager").set("fast.freq",
+    20.0).arguments());
+  EXPECT_DOUBLE_EQ(node.get_frequency(), 20.0);
+  ASSERT_TRUE(node.configure());
+  EXPECT_DOUBLE_EQ(node.get_frequency(), 20.0);
 }

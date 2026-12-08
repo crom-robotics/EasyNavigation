@@ -59,10 +59,10 @@ public:
 
 protected:
   /// @brief Does nothing.
-  void update(NavState & nav_state) override;
+  void update(crom::Cycle & cycle, NavState & nav_state) override;
 
   /// @brief Does nothing: never commands the robot.
-  bool update_rt(NavState & nav_state) override;
+  bool update_rt(crom::Cycle & cycle, NavState & nav_state) override;
 
 private:
   std::atomic<bool> active_ {false};

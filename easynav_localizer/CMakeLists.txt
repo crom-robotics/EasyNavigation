@@ -6,14 +6,12 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 find_package(ament_cmake REQUIRED)
-find_package(rclcpp REQUIRED)
-find_package(rclcpp_lifecycle REQUIRED)
 find_package(easynav_core REQUIRED)
 find_package(easynav_common REQUIRED)
 find_package(pluginlib REQUIRED)
-find_package(nav_msgs REQUIRED)
-find_package(lifecycle_msgs REQUIRED)
-
+find_package(crom_cpp REQUIRED)
+find_package(crom_nav_msgs REQUIRED)
+find_package(crom_geometry_msgs REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
   src/easynav_localizer/LocalizerNode.cpp
@@ -23,13 +21,12 @@ target_include_directories(${PROJECT_NAME} PUBLIC
   $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
 )
 target_link_libraries(${PROJECT_NAME} PUBLIC
-  rclcpp::rclcpp
-  rclcpp_lifecycle::rclcpp_lifecycle
   easynav_common::easynav_common
   easynav_core::easynav_core
   pluginlib::pluginlib
-  ${nav_msgs_TARGETS}
-  ${lifecycle_msgs_TARGETS}
+  crom_cpp::crom_cpp
+  crom::nav_msgs
+  crom::geometry_msgs
 )
 
 add_library(dummy_localizer SHARED
@@ -42,9 +39,7 @@ target_include_directories(dummy_localizer PUBLIC
 target_link_libraries(dummy_localizer PUBLIC
   easynav_core::easynav_core
   pluginlib::pluginlib
-  ${nav_msgs_TARGETS}
 )
-
 
 install(
   DIRECTORY include/
@@ -75,16 +70,14 @@ ament_export_libraries(
 )
 ament_export_targets(export_${PROJECT_NAME})
 
-# Register the localization plugins
 pluginlib_export_plugin_description_file(easynav_core easynav_localizer_plugins.xml)
 
 ament_export_dependencies(
-  rclcpp
-  rclcpp_lifecycle
-  easynav_core
   easynav_common
+  easynav_core
   pluginlib
-  nav_msgs
-  lifecycle_msgs
+  crom_cpp
+  crom_nav_msgs
+  crom_geometry_msgs
 )
 ament_package()

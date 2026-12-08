@@ -1,5 +1,2 @@
 ament_add_gtest(localizer_node_tests localizer_node_tests.cpp)
-target_link_libraries(localizer_node_tests
-  easynav_localizer
-)
-
+target_link_libraries(localizer_node_tests easynav_localizer)

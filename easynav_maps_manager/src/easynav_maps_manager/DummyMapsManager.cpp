@@ -15,7 +15,8 @@
 /// \file
 /// \brief Implementation of the DummyMapsManager class.
 
-#include "easynav_common/Parameters.hpp"
+#include <chrono>
+
 #include "easynav_maps_manager/DummyMapsManager.hpp"
 
 namespace easynav
@@ -23,15 +24,12 @@ namespace easynav
 
 void DummyMapsManager::on_initialize()
 {
-  auto node = get_node();
-  const auto & plugin_name = get_plugin_name();
-
-  easynav::declare_parameter_if_absent<double>(*node, plugin_name + ".cycle_time_nort", 0.0);
-  node->get_parameter<double>(plugin_name + ".cycle_time_nort", cycle_time_nort_);
+  cycle_time_nort_ = parameter("cycle_time_nort", 0.0);
 }
 
 void
-DummyMapsManager::update([[maybe_unused]] NavState & nav_state)
+DummyMapsManager::update(
+  [[maybe_unused]] crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state)
 {
   // Busy wait to simulate processing time
   namespace chr = std::chrono;
