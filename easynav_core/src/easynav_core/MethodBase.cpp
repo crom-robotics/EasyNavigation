@@ -28,6 +28,8 @@ MethodBase::initialize(crom::Component & component, const std::string & plugin_n
 {
   component_ = &component;
   plugin_name_ = plugin_name;
+  update_span_.emplace(plugin_name + ".update");
+  update_rt_span_.emplace(plugin_name + ".update_rt");
   tf_.reset();
   rt_tf_.reset();
 
@@ -42,6 +44,24 @@ MethodBase::initialize(crom::Component & component, const std::string & plugin_n
   }
 
   on_initialize();
+}
+
+const crom::SpanName &
+MethodBase::update_span() const
+{
+  if (!update_span_) {
+    throw std::runtime_error("the plugin was not initialized: it has no component yet");
+  }
+  return *update_span_;
+}
+
+const crom::SpanName &
+MethodBase::update_rt_span() const
+{
+  if (!update_rt_span_) {
+    throw std::runtime_error("the plugin was not initialized: it has no component yet");
+  }
+  return *update_rt_span_;
 }
 
 crom::Component &

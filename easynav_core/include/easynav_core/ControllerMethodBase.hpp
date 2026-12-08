@@ -23,7 +23,6 @@
 
 #include "geometry_msgs/msg/twist_stamped.hpp"
 
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/MethodBase.hpp"
 #include "easynav_core/RobotLimits.hpp"
 
@@ -33,7 +32,7 @@ namespace easynav
 /**
  * @class ControllerMethodBase
  * @brief Base class for control methods: they compute the velocity command of each
- * real-time cycle ("cmd_vel" in the NavState), at "<plugin>.rt_freq".
+ * real-time cycle, which they give to their node (set_command()), at "<plugin>.rt_freq".
  */
 class ControllerMethodBase : public MethodBase
 {
@@ -49,7 +48,7 @@ public:
   /// @return The command it gave (set_command()); a stop if update_rt() failed; nothing if
   /// it gave none.
   std::optional<geometry_msgs::msg::TwistStamped> internal_update_rt(
-    crom::Cycle & cycle, NavState & nav_state);
+    crom::Cycle & cycle);
 
   /// @brief Who owns the robot limits: the controller node. Null: the defaults.
   void set_robot_limits_provider(RobotLimitsProvider * provider) {limits_provider_ = provider;}
@@ -77,11 +76,11 @@ protected:
     const std::string & name, const std::string & replacement, double & value);
 
   /**
-   * @brief The control law: writes "cmd_vel" (a geometry_msgs/TwistStamped) in the NavState.
+   * @brief The control law: gives the command of this cycle with set_command().
    * @param cycle The cycle it runs in: its time, and its trace.
    */
   virtual void update_rt(
-    [[maybe_unused]] crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state) {}
+    [[maybe_unused]] crom::Cycle & cycle) {}
 
 private:
   bool read_deprecated_parameter(const std::string & name, double & value);

@@ -32,7 +32,6 @@
 #include <vector>
 
 #include "crom/crom.hpp"
-#include "easynav_common/types/NavState.hpp"
 
 namespace easynav
 {
@@ -111,8 +110,8 @@ get_perceptions(const std::vector<PerceptionBasePtr> & src)
 /// can implement a new sensor input handler by deriving from this class and registering it as a
 /// plugin in the corresponding package's plugin XML file. The handler is the owner of the sensor
 /// data. It is also responsible for reserving memory to hold the sensor data and must keep the data
-/// address consistent during the whole execution. The handler must populate the NavState with the
-/// sensor data
+/// address consistent during the whole execution. Its perception (get_perception()) is what the
+/// sensors node publishes.
 class PerceptionHandler
 {
 public:
@@ -139,12 +138,11 @@ public:
 
   /// @brief Run one real-time sensor processing cycle.
   /// Called by the SensorsNode in each of its real-time cycles. Here the handler reads its
-  /// input (there are no callbacks: what arrived is looked at now) and updates the NavState
-  /// with the sensor data.
+  /// input (there are no callbacks: what arrived is looked at now) and updates its
+  /// perception (get_perception()).
   ///
   /// @param cycle The cycle it runs in.
-  /// @param nav_state The NavState to store the sensor data in.
-  virtual void cycle_rt([[maybe_unused]] crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state)
+  virtual void cycle_rt([[maybe_unused]] crom::Cycle & cycle)
   {
   }
 

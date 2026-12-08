@@ -61,21 +61,21 @@ PlannerNode::on_cleanup()
 }
 
 void
-PlannerNode::cycle(crom::Cycle & cycle, NavState & nav_state)
+PlannerNode::cycle(crom::Cycle & cycle)
 {
   auto planner_method = planner_.get();
   if (planner_method == nullptr) {return;}
 
-  planner_method->internal_update(cycle, nav_state);
+  planner_method->internal_update(cycle);
   if (auto path = planner_method->take_path()) {
-    give(std::move(*path), nav_state);
+    give(std::move(*path));
   }
 }
 
 void
-PlannerNode::give(nav_msgs::msg::Path path, NavState & nav_state)
+PlannerNode::give(nav_msgs::msg::Path path)
 {
-  check_path(path, nav_state);
+  check_path(path);
   publish(path);
 }
 
@@ -100,7 +100,7 @@ PlannerNode::publish(const nav_msgs::msg::Path & path)
 }
 
 void
-PlannerNode::check_path(nav_msgs::msg::Path & path, NavState & nav_state)
+PlannerNode::check_path(nav_msgs::msg::Path & path)
 {
   using diagnostic_msgs::msg::DiagnosticStatus;
   const bool finite = std::all_of(
@@ -130,7 +130,6 @@ PlannerNode::check_path(nav_msgs::msg::Path & path, NavState & nav_state)
     status.message = "The planner produced a non-finite path: discarded";
     component().error(status.message);
   }
-  (void)nav_state;
   if (diagnostics_) {
     diagnostic_msgs::msg::DiagnosticArray array;
     array.header.stamp = to_stamp(component().now_ns());

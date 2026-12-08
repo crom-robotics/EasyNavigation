@@ -22,7 +22,6 @@
 
 #include "nav_msgs/msg/odometry.hpp"
 
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/LocalizerMethodBase.hpp"
 #include "easynav_core/NodeBase.hpp"
 #include "easynav_core/PluginSwitcher.hpp"
@@ -52,10 +51,10 @@ public:
   [[nodiscard]] double get_frequency() const {return localizer_.frequency("freq");}
 
   /// @brief One real-time cycle of localization.
-  void cycle_rt(crom::Cycle & cycle, NavState & nav_state);
+  void cycle_rt(crom::Cycle & cycle);
 
   /// @brief One cycle of the localization that is not real-time.
-  void cycle(crom::Cycle & cycle, NavState & nav_state);
+  void cycle(crom::Cycle & cycle);
 
   /// @brief What cycle_rt() (`realtime`) and cycle() do with the pose their method gives:
   /// a valid one (LocalizerMethodBase::is_valid_pose) is published on "/odometry/filtered";

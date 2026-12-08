@@ -36,36 +36,9 @@ namespace easynav
 
 using namespace std::chrono_literals;
 
-namespace
-{
-
-// The whole NavState as text is for looking at it: a few readers, and room for it.
-crom::Options navstate_options()
-{
-  crom::Options options = crom::Options::with_capacity(1024 * 1024);
-  options.max_readers = 2;
-  return options;
-}
-
-}  // namespace
-
 SystemNode::SystemNode(const NodeArguments & arguments)
-: NodeBase("system_node", arguments),
-  nav_state_(std::make_shared<NavState>()),
-  navstate_pub_(component().connect_out<std_msgs::msg::String>(
-      "easynav_navstate", navstate_options()))
+: NodeBase("system_node", arguments)
 {
-  NavState::register_printer<nav_msgs::msg::Goals>(
-    [](const nav_msgs::msg::Goals & goals) {
-      std::ostringstream ret;
-      ret << "{ " << to_seconds(to_ns(goals.header.stamp)) << " } Goals " <<
-        goals.goals.size() << " with :\n";
-      for (const auto & goal : goals.goals) {
-        ret << "\t--> (" << goal.pose.position.x << ", " << goal.pose.position.y << ")\n";
-      }
-      return ret.str();
-    });
-
   controller_node_ = std::make_unique<ControllerNode>(arguments);
   localizer_node_ = std::make_unique<LocalizerNode>(arguments);
   maps_manager_node_ = std::make_unique<MapsManagerNode>(arguments);
@@ -153,9 +126,9 @@ SystemNode::on_configure()
 
   // Kept across cleanup and configure: a reconfiguration does not lose the mission.
   if (!goal_manager_) {
-    goal_manager_ = std::make_unique<GoalManager>(*nav_state_, component());
+    goal_manager_ = std::make_unique<GoalManager>(component());
   } else {
-    goal_manager_->read_parameters(*nav_state_);
+    goal_manager_->read_parameters();
   }
   return true;
 }
@@ -347,21 +320,6 @@ SystemNode::supervise(crom::Cycle & cycle)
   // An unrecoverable problem, found by the recovery system: EasyNav ends.
   if (shutdown_requested_) {
     cycle.stop();
-    return;
-  }
-
-  // The whole NavState, only while somebody looks.
-  if (navstate_pub_.readers() > 0) {
-    std_msgs::msg::String msg;
-    msg.data = nav_state_->debug_string();
-    try {
-      navstate_pub_.set(msg);
-    } catch (const crom::Error & e) {
-      static crom::Throttle rarely(5s);
-      if (rarely()) {
-        component().warn("The NavState could not be published: %s", e.what());
-      }
-    }
   }
 }
 
@@ -372,7 +330,6 @@ SystemNode::run_rt(bool realtime)
   auto & localizer = *localizer_node_;
   auto & controller = *controller_node_;
   auto & recovery = *recovery_node_;
-  auto & nav_state = *nav_state_;
 
   crom::Sequence sequence;
   sequence.add(
@@ -380,25 +337,25 @@ SystemNode::run_rt(bool realtime)
       if (stop_) {
         cycle.stop();
       }
-      sensors.cycle_rt(cycle, nav_state);
+      sensors.cycle_rt(cycle);
     }).cycle(kRealTimeCycle);
   sequence.add(
     localizer.component(), crom::Inputs(), [&](crom::Cycle & cycle) {
-      localizer.cycle_rt(cycle, nav_state);
+      localizer.cycle_rt(cycle);
     }).cycle(kRealTimeCycle).hz(localizer.get_rt_frequency());
   sequence.add(
     controller.component(), crom::Inputs(), [&](crom::Cycle & cycle) {
-      controller.cycle_rt(cycle, nav_state);
+      controller.cycle_rt(cycle);
     }).cycle(kRealTimeCycle).hz(controller.get_rt_frequency());
   // The recovery system may take over or override the command before it is published.
   sequence.add(
     recovery.component(), crom::Inputs(), [&](crom::Cycle & cycle) {
-      recovery.cycle_rt(cycle, nav_state);
+      recovery.cycle_rt(cycle);
     }).cycle(kRealTimeCycle).hz(recovery.get_rt_frequency());
   // Selected, smoothed within the robot limits, and published.
   sequence.add(
     controller.component(), crom::Inputs(), [&](crom::Cycle & cycle) {
-      controller.publish_cmd_vel_rt(cycle, nav_state);
+      controller.publish_cmd_vel_rt(cycle);
     }).cycle(ControllerNode::kCommandCycle);
 
   auto schedule = crom::Schedule::hz(rt_freq_);
@@ -440,7 +397,6 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
     });
 
   try {
-    auto & nav_state = *nav_state_;
     crom::Sequence sequence;
     sequence.add(
       component(), crom::Inputs(), [&](crom::Cycle & cycle) {supervise(cycle);},
@@ -463,30 +419,30 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
       });
     sequence.add(
       sensors_node_->component(), crom::Inputs(), [&](crom::Cycle & cycle) {
-        sensors_node_->cycle(cycle, nav_state);
+        sensors_node_->cycle(cycle);
       });
     sequence.add(
       localizer_node_->component(), crom::Inputs(), [&](crom::Cycle & cycle) {
-        localizer_node_->cycle(cycle, nav_state);
+        localizer_node_->cycle(cycle);
       }).hz(localizer_node_->get_frequency());
     sequence.add(
       maps_manager_node_->component(), crom::Inputs(), [&](crom::Cycle & cycle) {
-        maps_manager_node_->cycle(cycle, nav_state);
+        maps_manager_node_->cycle(cycle);
       }).hz(maps_manager_node_->get_frequency());
     sequence.add(
       component(), crom::Inputs(), [&](crom::Cycle & cycle) {
         if (goal_manager_) {
-          goal_manager_->update(cycle, nav_state);
+          goal_manager_->update(cycle);
         }
       }).cycle(kGoalsCycle);
     sequence.add(
       planner_node_->component(), crom::Inputs(), [&](crom::Cycle & cycle) {
-        planner_node_->cycle(cycle, nav_state);
+        planner_node_->cycle(cycle);
       }).hz(planner_node_->get_frequency());
     // Last: the recovery system diagnoses what the cycle above just produced.
     sequence.add(
       recovery_node_->component(), crom::Inputs(), [&](crom::Cycle & cycle) {
-        recovery_node_->cycle(cycle, nav_state);
+        recovery_node_->cycle(cycle);
       }).hz(recovery_node_->get_frequency());
 
     auto schedule = crom::Schedule::hz(freq_);
@@ -569,5 +525,4 @@ SystemNode::request_shutdown(const std::string & reason)
   shutdown_requested_ = true;
   component().fatal("Shutdown requested: %s", reason.c_str());
 }
-
 }  // namespace easynav

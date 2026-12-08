@@ -26,7 +26,6 @@ from rcl_interfaces.msg import Log
 
 from rich.markup import escape
 
-from std_msgs.msg import String
 
 
 class TwistProcessor():
@@ -222,26 +221,6 @@ class GoalManagerInfoProcessor():
             first_goal_line = 'First goal: —'
 
         return '\n'.join([status_line, pos_line, ang_line, goals_line, first_goal_line])
-
-
-class NavStateProcessor():
-
-    def __init__(self, node, callback):
-        self.node = node
-        self.navstate_sub = node.create_subscription(
-            String,
-            'easynav_navstate',
-            callback,
-            10)
-
-        self.navstate_sub
-
-    @staticmethod
-    def msg2text(msg: String) -> str:
-        return msg.data
-
-    def destroy(self):
-        self.node.destroy_subscription(self.navstate_sub)
 
 
 # Mapping of DiagnosticStatus.level (uint8) to (label, color)

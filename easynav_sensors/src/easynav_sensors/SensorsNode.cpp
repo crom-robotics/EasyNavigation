@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -76,8 +77,6 @@ SensorsNode::release_handlers()
     std::lock_guard<std::mutex> lock(handler_list_mutex_);
     handler_list_.clear();
   }
-  groups_.clear();
-  groups_initialized = false;
 }
 
 bool
@@ -93,7 +92,6 @@ SensorsNode::on_configure()
   }
 
   std::vector<std::shared_ptr<PerceptionHandler>> handlers;
-  std::map<std::string, std::vector<std::string>> groups;
   for (const auto & sensor_id : sensors) {
     const std::string topic = component().param(sensor_id + ".topic", std::string()).get();
     const std::string msg_type = component().param(sensor_id + ".type", std::string()).get();
@@ -133,12 +131,6 @@ SensorsNode::on_configure()
 
     const std::string group = component().param(sensor_id + ".group", std::string()).get();
     handlers.push_back(handler);
-    // Store group only if specified (if param exists)
-    if (!group.empty()) {
-      // TODO(butakus): This assumes that the handler uses the sensor name to write in the
-      // NavState and it assumes it sets only one value
-      groups[group].emplace_back(handler->get_sensor_name());
-    }
 
     component().info(
       "Configured sensor [%s] with plugin [%s] on topic [%s] in group [%s]", sensor_id.c_str(),
@@ -171,21 +163,43 @@ SensorsNode::on_configure()
           crom::Options::with_capacity(PointPerceptionHandler::kCloudCapacity)));
     }
   }
-  groups_ = std::move(groups);
-  groups_initialized = false;
+  // One reader per topic of perceptions, for the fused points.
+  std::set<std::string> topics;
+  for (const auto & out : perception_outs_) {
+    if (out) {topics.insert(out->topic());}
+  }
+  {
+    std::lock_guard<std::mutex> lock(fused_readers_mutex_);
+    fused_readers_.clear();
+    for (const auto & topic : topics) {
+      fused_readers_.emplace_back(component(), topic);
+    }
+  }
 
   return true;
+}
+
+std::shared_ptr<PerceptionBase>
+SensorsNode::get_perception(const std::string & sensor)
+{
+  std::lock_guard<std::mutex> lock(handler_list_mutex_);
+  for (const auto & handler : handler_list_) {
+    if (handler->get_sensor_name() == sensor) {return handler->get_perception();}
+  }
+  return nullptr;
 }
 
 bool
 SensorsNode::on_cleanup()
 {
   release_handlers();
+  std::lock_guard<std::mutex> lock(fused_readers_mutex_);
+  fused_readers_.clear();
   return true;
 }
 
 void
-SensorsNode::cycle_rt(crom::Cycle & cycle, NavState & nav_state)
+SensorsNode::cycle_rt(crom::Cycle & cycle)
 {
   // Copy the list so handlers stay alive for this call even if on_cleanup()
   // clears handler_list_ right after we release the lock.
@@ -196,10 +210,10 @@ SensorsNode::cycle_rt(crom::Cycle & cycle, NavState & nav_state)
   }
 
   for (auto & handler : handlers) {
-    handler->cycle_rt(cycle, nav_state);
+    handler->cycle_rt(cycle);
   }
 
-  check_data_age(handlers, cycle.now_ns(), nav_state);
+  check_data_age(handlers, cycle.now_ns());
   publish_perceptions(handlers);
 }
 
@@ -241,8 +255,7 @@ SensorsNode::publish_perceptions(const std::vector<std::shared_ptr<PerceptionHan
 
 void
 SensorsNode::check_data_age(
-  const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, std::int64_t now_ns,
-  NavState & nav_state)
+  const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, std::int64_t now_ns)
 {
   if (data_states_.size() != handlers.size()) {
     return;  // Reconfiguring.
@@ -274,13 +287,13 @@ SensorsNode::check_data_age(
   }
 
   if (changed) {
-    report_data_age(handlers, nav_state);
+    report_data_age(handlers);
   }
 }
 
 void
 SensorsNode::report_data_age(
-  const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, NavState & nav_state)
+  const std::vector<std::shared_ptr<PerceptionHandler>> & handlers)
 {
   using diagnostic_msgs::msg::DiagnosticStatus;
   data_age_reported_ = true;
@@ -319,7 +332,6 @@ SensorsNode::report_data_age(
   no_data_kv.value = no_data;
   status.values.push_back(no_data_kv);
 
-  (void)nav_state;
   if (diagnostics_) {
     diagnostic_msgs::msg::DiagnosticArray array;
     array.header.stamp = to_stamp(component().now_ns());
@@ -329,22 +341,22 @@ SensorsNode::report_data_age(
 }
 
 void
-SensorsNode::cycle([[maybe_unused]] crom::Cycle & cycle, NavState & nav_state)
+SensorsNode::cycle([[maybe_unused]] crom::Cycle & cycle)
 {
-  // Initialize groups in the NavState
-  if (!groups_initialized) {
-    for (const auto & group : groups_) {
-      component().info("Initializing sensor group [%s] in NavState", group.first.c_str());
-      nav_state.set_group(group.first, group.second);
-    }
-    groups_initialized = true;
-  }
-
   // The points of every sensor together, only while somebody looks.
   if (percept_pub_.readers() == 0) {
     return;
   }
-  auto points_perceptions = nav_state.get_by_type<PointPerception>();
+  // As published: copies of their own, and the empty ones of sensors grown old left out.
+  PointPerceptions points_perceptions;
+  {
+    std::lock_guard<std::mutex> lock(fused_readers_mutex_);
+    for (auto & reader : fused_readers_) {
+      for (const auto & perception : reader.read()) {
+        if (perception && !perception->data.empty()) {points_perceptions.push_back(perception);}
+      }
+    }
+  }
   if (points_perceptions.empty()) {
     return;
   }

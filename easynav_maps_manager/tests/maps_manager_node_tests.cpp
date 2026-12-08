@@ -19,8 +19,9 @@
 
 #include "gtest/gtest.h"
 
+#include "nav_msgs/msg/occupancy_grid.hpp"
+
 #include "easynav_common/testing/Domain.hpp"
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_maps_manager/MapsManagerNode.hpp"
 
 using easynav::MapsManagerNode;
@@ -40,7 +41,6 @@ protected:
   }
 
   easynav::testing::Domain domain_;
-  easynav::NavState nav_state_;
 };
 
 TEST_F(MapsManagerNodeTest, ItIsTheComponentOfItsName)
@@ -55,12 +55,13 @@ TEST_F(MapsManagerNodeTest, WithoutPluginsItConfiguresAndDoesNothing)
   MapsManagerNode node(Parameters().arguments());
   EXPECT_TRUE(node.configure());
   EXPECT_TRUE(node.activate());
-  nav_state_.set("marker", 7);
+  crom::Component localizer("localizer_node", "/", Parameters().arguments());
+  auto map = localizer.connect<nav_msgs::msg::OccupancyGrid>("/map");
   in_cycles(
     node.component(), [&](crom::Cycle & cycle) {
-      node.cycle(cycle, nav_state_);
+      node.cycle(cycle);
     }, 3);
-  EXPECT_EQ(nav_state_.get<int>("marker"), 7);
+  EXPECT_EQ(map.get(), nullptr) << "no map";
 }
 
 TEST_F(MapsManagerNodeTest, ThePluginIsLoadedWhenItIsConfigured)
@@ -81,7 +82,7 @@ TEST_F(MapsManagerNodeTest, SeveralPluginsRunInEveryCycleEachForItsTime)
   ASSERT_TRUE(node.configure());
   ASSERT_TRUE(node.activate());
   const auto report = in_cycles(
-    node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);}, 2);
+    node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
   EXPECT_EQ(report.steps, 2u);
   EXPECT_GE(report.max_step, std::chrono::milliseconds(30));
   EXPECT_LT(report.max_step, std::chrono::milliseconds(300));
@@ -106,7 +107,7 @@ TEST_F(MapsManagerNodeTest, APluginThatDoesNotExistRefusesTheConfiguration)
     // Nothing is left half loaded: it does nothing, and can be tried again.
     in_cycles(
       node.component(), [&](crom::Cycle & cycle) {
-        node.cycle(cycle, nav_state_);
+        node.cycle(cycle);
       });
     EXPECT_FALSE(node.configure()) << plugin;
   }
@@ -128,7 +129,7 @@ TEST_F(MapsManagerNodeTest, EveryPathOfItsLifeCanBeRepeated)
     ASSERT_TRUE(node.activate()) << "round " << i;
     in_cycles(
       node.component(), [&](crom::Cycle & cycle) {
-        node.cycle(cycle, nav_state_);
+        node.cycle(cycle);
       }, 2);
     ASSERT_TRUE(node.deactivate()) << "round " << i;
     ASSERT_TRUE(node.cleanup()) << "round " << i;
@@ -151,7 +152,7 @@ TEST_F(MapsManagerNodeTest, ShutdownFromAnyStateEndsIt)
     EXPECT_FALSE(node.configure());
     in_cycles(
       node.component(), [&](crom::Cycle & cycle) {
-        node.cycle(cycle, nav_state_);
+        node.cycle(cycle);
       });
   }
 }

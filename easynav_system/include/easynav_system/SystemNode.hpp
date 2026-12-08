@@ -26,9 +26,7 @@
 #include <string>
 #include <vector>
 
-#include "std_msgs/msg/string.hpp"
 
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_controller/ControllerNode.hpp"
 #include "easynav_core/NodeBase.hpp"
 #include "easynav_core/SystemActions.hpp"
@@ -73,8 +71,8 @@ namespace easynav
  *       /planner_node            <plan>.freq     the path to the goals
  *       /recovery_node           <rec>.freq      the recovery system looks at it all
  *
- * A stage works on what the stages before it left in this very cycle (the NavState, and
- * for inputs and transforms the picture of when its step began). Nothing runs because a
+ * A stage works on what the stages before it published in this very cycle (for inputs
+ * and transforms, the picture of when its step began). Nothing runs because a
  * message arrived: every stage runs when the schedule says.
  *
  * It is also what the recovery system asks things of (SystemActions).
@@ -118,8 +116,6 @@ public:
    */
   bool on_transition(crom::Transition transition);
 
-  /// @brief The NavState every node works on.
-  [[nodiscard]] std::shared_ptr<NavState> get_nav_state() const {return nav_state_;}
 
   /// @brief Whether a shutdown was requested (see request_shutdown()).
   [[nodiscard]] bool is_shutdown_requested() const {return shutdown_requested_;}
@@ -170,7 +166,6 @@ private:
   crom::SequenceReport run_rt(bool realtime);
 
   // Declared first: the nodes below are destroyed before it.
-  std::shared_ptr<NavState> nav_state_;
 
   std::unique_ptr<ControllerNode> controller_node_;
   std::unique_ptr<LocalizerNode> localizer_node_;
@@ -195,9 +190,6 @@ private:
 
   // Tells the real-time loop to end when the other one did.
   std::atomic<bool> stop_ {false};
-
-  // The whole NavState as text, for whoever looks ("easynav_navstate").
-  crom::Out<std_msgs::msg::String> navstate_pub_;
 };
 
 }  // namespace easynav

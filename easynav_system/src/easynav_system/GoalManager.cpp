@@ -30,7 +30,6 @@
 
 namespace easynav
 {
-
 /** Internal utility functions */
 /**
   * @brief Get the x/y distance between two poses
@@ -74,7 +73,6 @@ double calculate_angle(
 
 namespace
 {
-
 /// @brief A span of time as messages carry it.
 builtin_interfaces::msg::Duration to_duration(std::int64_t ns)
 {
@@ -92,10 +90,9 @@ crom::Options event_options()
   options.history = 100;
   return options;
 }
-
 }  // namespace
 
-GoalManager::GoalManager(NavState & nav_state, crom::Component & component)
+GoalManager::GoalManager(crom::Component & component)
 : component_(component),
   control_out_(component.connect_out<easynav_interfaces::msg::NavigationControl>(
       "easynav_control", event_options())),
@@ -111,25 +108,14 @@ GoalManager::GoalManager(NavState & nav_state, crom::Component & component)
   // No goals yet: what a previous instance left on /goals is not followed any more.
   publish_goals();
 
-  read_parameters(nav_state);
+  read_parameters();
   publish_navigation_state(component_.now_ns());
 
   id_ = "easynav_system";
-
-  NavState::register_printer<State>(
-    [](const State & state) {
-      std::ostringstream ret;
-      if (state == State::IDLE) {
-        ret << "State IDLE\n";
-      } else {
-        ret << "State ACTIVE\n";
-      }
-      return ret.str();
-    });
 }
 
 void
-GoalManager::read_parameters(NavState & nav_state)
+GoalManager::read_parameters()
 {
   const GoalTolerance defaults;
   allow_preempt_goal_ = component_.param("allow_preempt_goal", true).get();
@@ -144,7 +130,6 @@ GoalManager::read_parameters(NavState & nav_state)
     update_frequency_ = 20.0;
   }
   update_period_ = from_seconds(1.0 / update_frequency_);
-  (void)nav_state;
 }
 
 void
@@ -379,9 +364,9 @@ GoalManager::tell(const easynav_interfaces::msg::NavigationControl & msg)
 }
 
 void
-GoalManager::update(crom::Cycle & cycle, NavState & nav_state)
+GoalManager::update(crom::Cycle & cycle)
 {
-  attend(cycle, nav_state);
+  attend(cycle);
   // Whatever this update decided, the planner and the controller see it in this cycle.
   publish_goals();
   publish_navigation_state(cycle.now_ns());
@@ -423,7 +408,7 @@ GoalManager::publish_goals()
 }
 
 void
-GoalManager::attend(crom::Cycle & cycle, NavState & nav_state)
+GoalManager::attend(crom::Cycle & cycle)
 {
   // The same instant for everything this update does.
   const std::int64_t now = cycle.now_ns();
@@ -556,5 +541,4 @@ GoalManager::check_goals(
     ++goals_revision_;
   }
 }
-
 }  // namespace easynav

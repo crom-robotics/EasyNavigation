@@ -73,7 +73,7 @@ void PointPerceptionHandler::on_initialize()
 }
 
 void PointPerceptionHandler::cycle_rt(
-  [[maybe_unused]] crom::Cycle & cycle, NavState & nav_state)
+  [[maybe_unused]] crom::Cycle & cycle)
 {
   // What arrived since the last cycle, if anything: the latest one.
   std::optional<pcl::PointCloud<pcl::PointXYZ>> cloud;
@@ -108,9 +108,6 @@ void PointPerceptionHandler::cycle_rt(
   // Also without a new message: one that waited for its transform may have it now.
   perception_data_->integrate_pending_perceptions(*tf_);
   perception_data_->consume_new_data();
-
-  // Store the perception in the NavState
-  nav_state.set(get_sensor_name(), perception_data_);
 }
 
 void

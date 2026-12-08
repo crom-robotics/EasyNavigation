@@ -23,12 +23,13 @@ namespace easynav
 using namespace std::chrono_literals;
 
 void
-PlannerMethodBase::internal_update(crom::Cycle & cycle, NavState & nav_state)
+PlannerMethodBase::internal_update(crom::Cycle & cycle)
 {
   // A path is only for the update that gave it.
   path_.reset();
   try {
-    update(cycle, nav_state);
+    auto traced = cycle.span(update_span());
+    update(cycle);
   } catch (const std::exception & e) {
     // A faulty plugin must not bring down EasyNav; what it gave in this update is dropped.
     path_.reset();

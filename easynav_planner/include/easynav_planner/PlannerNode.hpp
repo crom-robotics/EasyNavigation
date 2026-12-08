@@ -24,7 +24,6 @@
 #include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "nav_msgs/msg/path.hpp"
 
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/NodeBase.hpp"
 #include "easynav_core/PlannerMethodBase.hpp"
 #include "easynav_core/PluginSwitcher.hpp"
@@ -52,11 +51,11 @@ public:
   [[nodiscard]] double get_frequency() const {return planner_.frequency("freq");}
 
   /// @brief One cycle of planning: runs the planner and checks its path.
-  void cycle(crom::Cycle & cycle, NavState & nav_state);
+  void cycle(crom::Cycle & cycle);
 
   /// @brief What cycle() does with the path its method gives: checks it (a path that is not
   /// finite is emptied, and reported) and publishes it on "/plan".
-  void give(nav_msgs::msg::Path path, NavState & nav_state);
+  void give(nav_msgs::msg::Path path);
 
 protected:
   bool on_configure() override;
@@ -67,7 +66,7 @@ private:
   static constexpr std::size_t kPlanCapacity = 4 * 1024 * 1024;
 
   // Empties a path that is not finite, and reports it ("diagnostics.path").
-  void check_path(nav_msgs::msg::Path & path, NavState & nav_state);
+  void check_path(nav_msgs::msg::Path & path);
 
   // Publishes on "/plan"; a path that cannot be published is replaced by an empty one.
   void publish(const nav_msgs::msg::Path & path);

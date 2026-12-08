@@ -26,7 +26,6 @@
 #include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/RecoveryManagerBase.hpp"
 #include "easynav_core/SystemActions.hpp"
 #include "easynav_core/VelocityCommand.hpp"
@@ -73,19 +72,19 @@ public:
   using RecoveryManagerBase::request_shutdown;
 
 protected:
-  void update(crom::Cycle & cycle, easynav::NavState &) override
+  void update(crom::Cycle & cycle) override
   {
     ++updates;
     last_now_ns = cycle.now_ns();
     if (throw_in_update) {throw std::runtime_error("update failed");}
   }
 
-  bool update_rt(crom::Cycle &, easynav::NavState & nav_state) override
+  bool update_rt(crom::Cycle &) override
   {
     ++updates_rt;
     switch (rt_action) {
-      case Rt::TAKEOVER: command_velocity(nav_state, twist(0.2, 0.1)); return true;
-      case Rt::OVERRIDE: override_velocity(nav_state, twist(-0.1, 0.0)); return true;
+      case Rt::TAKEOVER: command_velocity(twist(0.2, 0.1)); return true;
+      case Rt::OVERRIDE: override_velocity(twist(-0.1, 0.0)); return true;
       case Rt::THROW_STD: throw std::runtime_error("update_rt failed");
       case Rt::THROW_OTHER: throw std::logic_error("update_rt logic failed");
       default: return false;
@@ -112,20 +111,19 @@ protected:
     in_cycles(
       node_, [&](crom::Cycle & cycle) {
         cycle_now_ns_ = cycle.now_ns();
-        commanded = manager_->internal_update_rt(cycle, nav_state_);
+        commanded = manager_->internal_update_rt(cycle);
       });
     return commanded;
   }
 
   void update()
   {
-    in_cycles(node_, [&](crom::Cycle & cycle) {manager_->internal_update(cycle, nav_state_);});
+    in_cycles(node_, [&](crom::Cycle & cycle) {manager_->internal_update(cycle);});
   }
 
   easynav::testing::Domain domain_;
   crom::Component node_ {"recovery_base_test_node"};
   std::shared_ptr<TestRecoveryManager> manager_;
-  easynav::NavState nav_state_;
   std::int64_t cycle_now_ns_ {0};
 
   // What the controller node takes: each proposal once.
@@ -227,7 +225,7 @@ TEST_F(RecoveryManagerBaseTest, TheUpdateSeesTheTimeOfItsCycle)
 {
   in_cycles(
     node_, [&](crom::Cycle & cycle) {
-      manager_->internal_update(cycle, nav_state_);
+      manager_->internal_update(cycle);
       EXPECT_EQ(manager_->last_now_ns, cycle.now_ns());
     }, 3);
   EXPECT_EQ(manager_->updates, 3);

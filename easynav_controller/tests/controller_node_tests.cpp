@@ -29,7 +29,6 @@
 #include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_controller/ControllerNode.hpp"
 #include "easynav_core/VelocityCommand.hpp"
 #include "easynav_interfaces/msg/navigation_state.hpp"
@@ -91,7 +90,7 @@ protected:
     in_rt_cycles(
       node.component(), [&](crom::Cycle & cycle) {
         propose(cycle);
-        node.publish_cmd_vel_rt(cycle, nav_state_);
+        node.publish_cmd_vel_rt(cycle);
         const bool news = cmd_vel_.updated();
         const auto * twist = cmd_vel_.get();
         published.push_back(news && twist ? std::optional<Twist>(*twist) : std::nullopt);
@@ -100,7 +99,6 @@ protected:
   }
 
   easynav::testing::Domain domain_;
-  easynav::NavState nav_state_;
   crom::Component robot_ {"robot", "/", Parameters().arguments()};
   // What the robot is sent.
   crom::In<Twist> cmd_vel_ {robot_.connect<Twist>("cmd_vel")};
@@ -166,8 +164,8 @@ TEST_F(ControllerNodeTest, AControllerThatGivesNoCommandProposesNothing)
   std::size_t said = 0;
   in_rt_cycles(
     node->component(), [&](crom::Cycle & cycle) {
-      EXPECT_FALSE(node->cycle_rt(cycle, nav_state_).has_value());
-      node->publish_cmd_vel_rt(cycle, nav_state_);
+      EXPECT_FALSE(node->cycle_rt(cycle).has_value());
+      node->publish_cmd_vel_rt(cycle);
       said += cmd_vel_.updated() ? 1 : 0;
     }, 5);
   EXPECT_EQ(said, 0u);
@@ -277,7 +275,7 @@ TEST_F(ControllerNodeTest, PausedTheRobotBrakesWhateverTheControllerSaysAndThenG
       in_rt_cycles(
         node->component(), [&](crom::Cycle & cycle) {
           node->propose(VelocitySource::CONTROLLER, command(1.0));
-          node->publish_cmd_vel_rt(cycle, nav_state_);
+          node->publish_cmd_vel_rt(cycle);
           if (const auto * twist = cmd_vel_.get()) {
             speeds.push_back(twist->linear.x);
           }
@@ -423,7 +421,6 @@ TEST_F(ControllerNodeTest, DeactivatedOrShutDownTheRobotIsBrakedAndTheLastWordIs
     crom::Component robot("robot", "/", Parameters().arguments());
     crom::Options keeping;
     keeping.history = 64;
-    easynav::NavState nav_state;
     // Its decelerations are gentle: half a metre per second takes half a second to stop.
     ControllerNode node(
       with_controller().set("robot_limits.max_linear_acc", 1000.0).arguments());
@@ -433,7 +430,7 @@ TEST_F(ControllerNodeTest, DeactivatedOrShutDownTheRobotIsBrakedAndTheLastWordIs
     in_rt_cycles(
       node.component(), [&](crom::Cycle & cycle) {
         node.propose(VelocitySource::CONTROLLER, command(0.5));
-        node.publish_cmd_vel_rt(cycle, nav_state);
+        node.publish_cmd_vel_rt(cycle);
       }, 20);
     ASSERT_NE(cmd_vel.get(), nullptr);
     EXPECT_NEAR(cmd_vel.get()->linear.x, 0.5, 1e-9);
@@ -465,7 +462,7 @@ TEST_F(ControllerNodeTest, WithStampedCommandsTheTimeOfTheCycleGoesWithThem)
       auto cmd = command(0.4);
       cmd.header.frame_id = "base_link";
       node->propose(VelocitySource::CONTROLLER, cmd);
-      node->publish_cmd_vel_rt(cycle, nav_state_);
+      node->publish_cmd_vel_rt(cycle);
     }, 3);
   const auto * cmd = stamped.get();
   ASSERT_NE(cmd, nullptr);
@@ -483,8 +480,8 @@ TEST_F(ControllerNodeTest, EveryPathOfItsLifeCanBeRepeated)
     ASSERT_TRUE(node.activate()) << "round " << i;
     in_rt_cycles(
       node.component(), [&](crom::Cycle & cycle) {
-        node.cycle_rt(cycle, nav_state_);
-        node.publish_cmd_vel_rt(cycle, nav_state_);
+        node.cycle_rt(cycle);
+        node.publish_cmd_vel_rt(cycle);
       }, 3);
     ASSERT_TRUE(node.deactivate()) << "round " << i;
     ASSERT_TRUE(node.cleanup()) << "round " << i;

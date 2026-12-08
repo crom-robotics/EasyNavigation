@@ -32,8 +32,8 @@
 #include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "sensor_msgs/msg/point_cloud2.hpp"
 
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/NodeBase.hpp"
+#include "easynav_sensors/PointPerceptionsReader.hpp"
 #include "easynav_sensors/types/Perceptions.hpp"
 
 namespace easynav
@@ -45,8 +45,8 @@ namespace easynav
  *
  * "sensors" lists them. Each one has a topic ("<sensor>.topic"), a type ("<sensor>.type") and
  * a handler plugin ("<sensor>.plugin", or the one that goes with its type) that reads its
- * input and keeps its perception in the NavState, under the name of the sensor and, if
- * "<sensor>.group" says so, in a group.
+ * input and keeps its perception. A sensor of points publishes it, with a writer of its own,
+ * on "/perceptions/points", or on "/perceptions/<group>" if "<sensor>.group" says so.
  *
  * There are no callbacks. In each real-time cycle of the node (its cycles "rt") every
  * handler looks at what arrived on its input, and the node checks how old each perception
@@ -61,17 +61,20 @@ public:
   ~SensorsNode() override;
 
   /// @brief One real-time cycle: every sensor is read, and how old its data is is checked.
-  void cycle_rt(crom::Cycle & cycle, NavState & nav_state);
+  void cycle_rt(crom::Cycle & cycle);
 
-  /// @brief One cycle that is not real-time: the groups of sensors, and the points of all
-  /// of them for whoever looks.
-  void cycle(crom::Cycle & cycle, NavState & nav_state);
+  /// @brief One cycle that is not real-time: the points of all the sensors together, for
+  /// whoever looks.
+  void cycle(crom::Cycle & cycle);
+
+  /// @brief The perception the handler of \p sensor keeps, or nullptr if no such sensor is
+  /// configured.
+  [[nodiscard]] std::shared_ptr<PerceptionBase> get_perception(const std::string & sensor);
 
 protected:
   bool on_configure() override;
   bool on_cleanup() override;
 
-  std::map<std::string, std::vector<std::string>> groups_;
   // Declared before the handlers so it is destroyed after them: their code lives in the
   // libraries this loader keeps open.
   std::unique_ptr<pluginlib::ClassLoader<PerceptionHandler>> handler_loader_;
@@ -86,18 +89,20 @@ private:
 
   // Invalidates the perceptions older than "forget_time" and reports the changes.
   void check_data_age(
-    const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, std::int64_t now_ns,
-    NavState & nav_state);
+    const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, std::int64_t now_ns);
   void report_data_age(
-    const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, NavState & nav_state);
+    const std::vector<std::shared_ptr<PerceptionHandler>> & handlers);
 
   std::vector<DataState> data_states_;
   // How up to date the sensors are, when it changes: "/diagnostics".
   std::optional<crom::Out<diagnostic_msgs::msg::DiagnosticArray>> diagnostics_;
   bool data_age_reported_ {false};
 
-  // The points of every sensor, in the frame of the robot, for whoever looks.
+  // The points of every sensor, in the frame of the robot, for whoever looks: fused from
+  // what was published on each topic of perceptions, read in the main cycles.
   crom::Out<sensor_msgs::msg::PointCloud2> percept_pub_;
+  std::vector<PointPerceptionsReader> fused_readers_;
+  std::mutex fused_readers_mutex_;
 
   // The perception of each sensor of points, on "/perceptions/points" (or "/perceptions/<group>"),
   // one writer per sensor; by the index of its handler, none for the others. Published from the
@@ -110,7 +115,6 @@ private:
   crom::Tf tf_;
 
   double forget_time_ {1.0};
-  bool groups_initialized = false;
 
   std::unordered_map<std::string, std::string> type_to_plugin_;
 };

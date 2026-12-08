@@ -35,7 +35,7 @@ void DummyPlanner::on_initialize()
 }
 
 void DummyPlanner::update(
-  [[maybe_unused]] crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state)
+  [[maybe_unused]] crom::Cycle & cycle)
 {
   namespace chr = std::chrono;
   auto start = chr::steady_clock::now();

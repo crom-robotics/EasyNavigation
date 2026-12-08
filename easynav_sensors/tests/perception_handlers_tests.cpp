@@ -30,7 +30,6 @@
 #include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_sensors/types/OdometryPerception.hpp"
 #include "easynav_sensors/types/PointPerception.hpp"
 
@@ -62,7 +61,6 @@ protected:
   void SetUp() override {easynav::set_tf_info(easynav::TFInfo());}
 
   easynav::testing::Domain domain_;
-  easynav::NavState nav_state_;
   crom::Component driver_ {"driver", "/", Parameters().arguments()};
 };
 
@@ -100,20 +98,19 @@ TEST_F(PerceptionHandlersTest, ACloudIsReadInTheCycleAfterItArrives)
   msg.header.frame_id = "camera_link";
   msg.header.stamp = easynav::to_stamp(taken);
   clouds.set(msg);
-  in_rt_cycles(node, [&](crom::Cycle & cycle) {handler.cycle_rt(cycle, nav_state_);});
+  in_rt_cycles(node, [&](crom::Cycle & cycle) {handler.cycle_rt(cycle);});
   EXPECT_TRUE(perception->valid);
   EXPECT_EQ(perception->data.size(), 1000u);
   EXPECT_FLOAT_EQ(perception->data.points[999].x, 999.0f);
   EXPECT_EQ(perception->frame_id, "camera_link");
   EXPECT_EQ(perception->stamp, taken);
-  EXPECT_EQ(nav_state_.get_ptr<easynav::PointPerception>("camera"), perception);
 
   // A camera that sees nothing: a perception of nothing, not an error.
   auto nothing = easynav::points_to_rosmsg(line(0));
   nothing.header.frame_id = "camera_link";
   nothing.header.stamp = easynav::to_stamp(taken + kMs);
   clouds.set(nothing);
-  in_rt_cycles(node, [&](crom::Cycle & cycle) {handler.cycle_rt(cycle, nav_state_);});
+  in_rt_cycles(node, [&](crom::Cycle & cycle) {handler.cycle_rt(cycle);});
   EXPECT_TRUE(perception->valid);
   EXPECT_TRUE(perception->data.empty());
   EXPECT_EQ(perception->stamp, taken + kMs);
@@ -134,7 +131,7 @@ TEST_F(PerceptionHandlersTest, AMessageThatCannotBeReadLeavesTheLastGoodOne)
   auto good = easynav::points_to_rosmsg(line(5));
   good.header.stamp = easynav::to_stamp(driver_.now_ns());
   clouds.set(good);
-  in_rt_cycles(node, [&](crom::Cycle & cycle) {handler.cycle_rt(cycle, nav_state_);});
+  in_rt_cycles(node, [&](crom::Cycle & cycle) {handler.cycle_rt(cycle);});
   ASSERT_EQ(perception->data.size(), 5u);
 
   easynav::testing::LogCapture log;
@@ -143,7 +140,7 @@ TEST_F(PerceptionHandlersTest, AMessageThatCannotBeReadLeavesTheLastGoodOne)
   broken.fields.pop_back();  // No z
   clouds.set(broken);
   EXPECT_NO_THROW(
-    in_rt_cycles(node, [&](crom::Cycle & cycle) {handler.cycle_rt(cycle, nav_state_);}));
+    in_rt_cycles(node, [&](crom::Cycle & cycle) {handler.cycle_rt(cycle);}));
   EXPECT_EQ(perception->data.size(), 5u);
   EXPECT_EQ(perception->stamp, easynav::to_ns(good.header.stamp));
   EXPECT_EQ(log.count({"Sensor [camera]: a message could not be read", "no x, y and z"}), 1u);
@@ -208,7 +205,7 @@ TEST_F(PerceptionHandlersTest, APerceptionWaitsForItsTransformAndTheNewestWithOn
       return msg;
     };
   const auto cycle = [&] {
-      in_rt_cycles(node, [&](crom::Cycle & c) {handler.cycle_rt(c, nav_state_);});
+      in_rt_cycles(node, [&](crom::Cycle & c) {handler.cycle_rt(c);});
     };
   const std::int64_t t0 = driver_.now_ns();
 
@@ -252,7 +249,7 @@ TEST_F(PerceptionHandlersTest, WithoutAnyTransformTheNewestPerceptionIsShown)
     msg.range_max = 10.0f;
     msg.ranges.assign(i, 1.0f);
     scans.set(msg);
-    in_rt_cycles(node, [&](crom::Cycle & c) {handler.cycle_rt(c, nav_state_);});
+    in_rt_cycles(node, [&](crom::Cycle & c) {handler.cycle_rt(c);});
     // More than it keeps waiting for a transform: the newest is always the one shown.
     EXPECT_EQ(perception->data.size(), i);
     EXPECT_TRUE(perception->valid);

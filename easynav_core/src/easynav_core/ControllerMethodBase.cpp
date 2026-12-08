@@ -94,12 +94,13 @@ ControllerMethodBase::read_deprecated_parameter(const std::string & name, double
 }
 
 std::optional<geometry_msgs::msg::TwistStamped>
-ControllerMethodBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_state)
+ControllerMethodBase::internal_update_rt(crom::Cycle & cycle)
 {
   command_.reset();
   bool failed = false;
   try {
-    update_rt(cycle, nav_state);
+    auto traced = cycle.span(update_rt_span());
+    update_rt(cycle);
   } catch (const std::exception & e) {
     // A faulty plugin must not bring down EasyNav.
     static crom::Throttle rarely(1s);

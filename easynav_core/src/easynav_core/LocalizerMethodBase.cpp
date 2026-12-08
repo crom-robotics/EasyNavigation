@@ -103,13 +103,14 @@ LocalizerMethodBase::check_last_known_pose()
 }
 
 std::optional<nav_msgs::msg::Odometry>
-LocalizerMethodBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_state)
+LocalizerMethodBase::internal_update_rt(crom::Cycle & cycle)
 {
   check_last_known_pose();
   std::optional<nav_msgs::msg::Odometry> pose;
   const GivenPose giving(pose);
   try {
-    update_rt(cycle, nav_state);
+    auto traced = cycle.span(update_rt_span());
+    update_rt(cycle);
   } catch (const std::exception & e) {
     // A faulty plugin must not bring down EasyNav; what it gave in this update is dropped.
     pose.reset();
@@ -130,13 +131,14 @@ LocalizerMethodBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_stat
 }
 
 std::optional<nav_msgs::msg::Odometry>
-LocalizerMethodBase::internal_update(crom::Cycle & cycle, NavState & nav_state)
+LocalizerMethodBase::internal_update(crom::Cycle & cycle)
 {
   check_last_known_pose();
   std::optional<nav_msgs::msg::Odometry> pose;
   const GivenPose giving(pose);
   try {
-    update(cycle, nav_state);
+    auto traced = cycle.span(update_span());
+    update(cycle);
   } catch (const std::exception & e) {
     // A faulty plugin must not bring down EasyNav; what it gave in this update is dropped.
     pose.reset();

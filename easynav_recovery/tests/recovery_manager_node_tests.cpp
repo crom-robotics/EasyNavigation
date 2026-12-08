@@ -19,7 +19,6 @@
 #include "gtest/gtest.h"
 
 #include "easynav_common/testing/Domain.hpp"
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/SystemActions.hpp"
 #include "easynav_recovery/DummyRecoveryManager.hpp"
 #include "easynav_recovery/RecoveryManagerNode.hpp"
@@ -56,7 +55,6 @@ class RecoveryManagerNodeTest : public ::testing::Test
 {
 protected:
   easynav::testing::Domain domain_;
-  easynav::NavState nav_state_;
 };
 
 TEST_F(RecoveryManagerNodeTest, ItIsTheComponentRecoveryNode)
@@ -95,8 +93,8 @@ TEST_F(RecoveryManagerNodeTest, ForwardsCyclesAndActivation)
   // Without a recovery system, the cycles do nothing.
   in_cycles(
     node.component(), [&](crom::Cycle & cycle) {
-      node.cycle(cycle, nav_state_);
-      EXPECT_FALSE(node.cycle_rt(cycle, nav_state_));
+      node.cycle(cycle);
+      EXPECT_FALSE(node.cycle_rt(cycle));
     });
 
   ASSERT_TRUE(node.configure());
@@ -108,9 +106,9 @@ TEST_F(RecoveryManagerNodeTest, ForwardsCyclesAndActivation)
   EXPECT_TRUE(manager->is_active());
   in_cycles(
     node.component(), [&](crom::Cycle & cycle) {
-      node.cycle(cycle, nav_state_);
+      node.cycle(cycle);
       if (cycle.number() == 1) {
-        EXPECT_FALSE(node.cycle_rt(cycle, nav_state_)) << "the dummy never commands the robot";
+        EXPECT_FALSE(node.cycle_rt(cycle)) << "the dummy never commands the robot";
       }
     }, 2);
   EXPECT_EQ(manager->get_update_count(), 2u);

@@ -30,7 +30,6 @@ void OdometryPerceptionHandler::on_initialize()
 
   const std::string topic = parameter("topic", "");
   const std::string msg_type = parameter("type", "");
-  odom_ns_key_ = parameter("nav_state_key", get_sensor_name());
 
   if (msg_type != "nav_msgs/msg/Odometry") {
     throw std::runtime_error("Unsupported message type for OdometryPerceptionHandler: " + msg_type);
@@ -44,7 +43,7 @@ void OdometryPerceptionHandler::on_initialize()
 }
 
 void OdometryPerceptionHandler::cycle_rt(
-  [[maybe_unused]] crom::Cycle & cycle, NavState & nav_state)
+  [[maybe_unused]] crom::Cycle & cycle)
 {
   // What arrived since the last cycle, if anything: the latest one.
   if (odom_in_->updated()) {
@@ -56,11 +55,6 @@ void OdometryPerceptionHandler::cycle_rt(
     }
   }
   perception_data_->new_data = false;
-
-  // Store the data in the NavState
-  // NOTE: We store the actual Odometry message, not the Perception object.
-  //       This is so this handler can be a replacement of the localizer plugin.
-  nav_state.set(odom_ns_key_, perception_data_->data);
 }
 
 std::int64_t get_latest_odometry_perceptions_stamp(const OdometryPerceptions & perceptions)

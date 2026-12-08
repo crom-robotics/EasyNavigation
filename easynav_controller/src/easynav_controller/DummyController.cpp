@@ -31,7 +31,7 @@ void DummyController::on_initialize()
   cycle_time_rt_ = parameter("cycle_time_rt", 0.0);
 }
 
-void DummyController::update_rt(crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state)
+void DummyController::update_rt(crom::Cycle & cycle)
 {
   namespace chr = std::chrono;
   auto start = chr::steady_clock::now();

@@ -29,7 +29,6 @@
 #include "easynav_interfaces/msg/navigation_state.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
 
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_controller/VelocityMux.hpp"
 #include "easynav_controller/VelocitySmoother.hpp"
 #include "easynav_core/ControllerMethodBase.hpp"
@@ -79,7 +78,7 @@ public:
   /// @return The command proposed in this cycle: none if the controller gave none, or the
   /// one it gave is not new (same stamp as the last one).
   std::optional<geometry_msgs::msg::TwistStamped> cycle_rt(
-    crom::Cycle & cycle, NavState & nav_state);
+    crom::Cycle & cycle);
 
   /// @brief Proposes \p source's command for the next publish_cmd_vel_rt(): what the node
   /// does with the controller's command and with what arrives on the takeover and override
@@ -99,7 +98,7 @@ public:
    * Nothing is published when there is nothing new and the robot already is at the last
    * target.
    */
-  void publish_cmd_vel_rt(crom::Cycle & cycle, NavState & nav_state);
+  void publish_cmd_vel_rt(crom::Cycle & cycle);
 
   /// @brief Current robot limits (thread-safe: read from both loops).
   RobotLimits get_robot_limits() const override;

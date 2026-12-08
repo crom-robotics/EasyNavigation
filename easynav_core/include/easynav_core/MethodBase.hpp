@@ -24,7 +24,6 @@
 
 #include "crom/crom.hpp"
 
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_common/types/RobotGeometry.hpp"
 
 namespace easynav
@@ -98,6 +97,12 @@ public:
   [[nodiscard]] double get_frequency() const {return frequency_;}
 
 protected:
+  /// @brief The names its updates are traced with ("<plugin>.update", "<plugin>.update_rt"):
+  /// `crom trace` shows each update of the plugin within the step of its node.
+  /// They throw if the plugin was not initialized.
+  [[nodiscard]] const crom::SpanName & update_span() const;
+  [[nodiscard]] const crom::SpanName & update_rt_span() const;
+
   /**
    * @brief The value of a parameter of this plugin: "<plugin>.<name>", the one given from
    * outside or the default. A double, an int, a bool, text, or a vector of them.
@@ -124,6 +129,9 @@ private:
   std::optional<crom::Tf> tf_;
   std::optional<crom::Tf> rt_tf_;
   std::string plugin_name_;
+  // Made at initialize(): the spans of the cycles copy nothing.
+  std::optional<crom::SpanName> update_span_;
+  std::optional<crom::SpanName> update_rt_span_;
   double rt_frequency_ {10.0};
   double frequency_ {10.0};
 };

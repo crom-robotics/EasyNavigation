@@ -242,10 +242,8 @@ private:
    * Hands the class loader over to a holder that is never destroyed, so the plugin libraries
    * are not unloaded while the nodes are created, released and destroyed.
    *
-   * Plugins leave code of their library in global state: for instance the printers they
-   * register with NavState::register_printer() are std::function objects in a process-wide
-   * map, whose code lives in the plugin library. If that library is unloaded and another
-   * plugin then registers a printer for the same type, replacing the old one calls code that is
+   * Plugins may leave code of their library in global state (e.g. std::function objects in a
+   * process-wide registry); if that library is unloaded, calling it later calls code that is
    * gone. Loading a plugin right after unloading the library of another one also crashed
    * inside class_loader (seen with easynav_vff_controller after easynav_simple_controller).
    * Reloading the very same library usually hides the problem because it lands at the same

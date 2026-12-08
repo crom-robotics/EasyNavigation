@@ -46,9 +46,8 @@ public:
 
   /**
    * @brief Dummy update method.
-   * @param nav_state Current navigation state.
    */
-  void update(crom::Cycle & cycle, NavState & nav_state) override;
+  void update(crom::Cycle & cycle) override;
 
 private:
   /// @brief Stored path message (unused in dummy).

@@ -20,7 +20,6 @@
 
 #include <optional>
 
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/MapsManagerBase.hpp"
 #include "easynav_core/NodeBase.hpp"
 #include "easynav_core/PluginSwitcher.hpp"
@@ -47,7 +46,7 @@ public:
   [[nodiscard]] double get_frequency() const {return maps_managers_.frequency("freq");}
 
   /// @brief One cycle: every maps manager updates its maps.
-  void cycle(crom::Cycle & cycle, NavState & nav_state);
+  void cycle(crom::Cycle & cycle);
 
 protected:
   bool on_configure() override;

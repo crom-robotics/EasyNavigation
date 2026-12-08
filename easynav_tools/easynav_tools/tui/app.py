@@ -35,7 +35,6 @@ from ..controller.ros_controllers import (
     GoalManagerInfoProcessor,
     LogReader,
     MitigationProcessor,
-    NavStateProcessor,
     TwistProcessor,
     TwistStampedProcessor,
 )
@@ -48,7 +47,7 @@ if os.path.isdir(_vendor_dir) and _vendor_dir not in sys.path:
 
 
 class EasyNavTabbedApp(App):
-    """TUI with Tabs: 'Status' (Navigation Status + NavState/Time stats) and 'Commanding'."""
+    """TUI with Tabs: 'Status' (Navigation Status + Time stats) and 'Commanding'."""
 
     CSS = """
     Screen {
@@ -77,7 +76,7 @@ class EasyNavTabbedApp(App):
         layout: vertical;
     }
 
-    /* Right 65%: NavState (top), Time stats (bottom) */
+    /* Right 65%: Time stats */
     #right_col {
         width: 65%;
         height: 100%;
@@ -118,13 +117,11 @@ class EasyNavTabbedApp(App):
 
     /* Left column: Navigation Status takes what its sub-boxes need; Diagnostics (a per-key
        state snapshot) and Mitigation (a scrolling narrative log) share the rest below it.
-       Right column: NavState stays the biggest single block, Time stats below it. */
+       Right column: Time stats. */
     #diagnostics_block { height: 1fr; }
     #mitigation_block { height: 1fr; }
-    #navstate_block { height: 2fr; }
-    #timestats_block { height: 1fr; margin-top: 1; }
+    #timestats_block { height: 1fr; }
 
-    #navstate_wrap { height: 100%; }
     #diagnostics_wrap { height: 100%; }
     #mitigation_wrap { height: 100%; }
     #timestats_wrap { height: 100%; }
@@ -171,7 +168,6 @@ class EasyNavTabbedApp(App):
         self.subs['goal_info'] = GoalManagerInfoProcessor(self.node, self.goal_info_callback)
 
         # Widget refs
-        self.st_navstate: Static | None = None
         self.st_diagnostics: Static | None = None
         self.rl_mitigation: RichLog | None = None
         self.st_timestats: Static | None = None
@@ -183,11 +179,9 @@ class EasyNavTabbedApp(App):
         self.box_twist: Static | None = None
 
         # Switch state and buffers
-        self.navstate_enabled = True
         self.diagnostics_enabled = True
         self.mitigation_enabled = True
         self.timestats_enabled = True
-        self._last_navstate_text: Text | str = ''
         self._last_diagnostics_text: Text | str = ''
         self._last_timestats_text: Text | str = ''
 
@@ -266,18 +260,8 @@ class EasyNavTabbedApp(App):
                                     max_lines=500)
                                 yield self.rl_mitigation
 
-                    # RIGHT column: NavState + Time stats
+                    # RIGHT column: Time stats
                     with Vertical(id='right_col'):
-                        # NavState (switch inside border)
-                        with Vertical(id='navstate_block', classes='titled'):
-                            with Vertical(id='navstate_wrap', classes='box'):
-                                with Horizontal(classes='hdr'):
-                                    yield Label('NavState', classes='title')
-                                    yield Static('', classes='spacer')
-                                    yield Switch(value=True, id='sw_navstate')
-                                self.st_navstate = Static('NavState: esperando…')
-                                yield self.st_navstate
-
                         # Time stats (switch inside border)
                         with Vertical(id='timestats_block', classes='titled'):
                             with Vertical(id='timestats_wrap', classes='box'):
@@ -304,9 +288,6 @@ class EasyNavTabbedApp(App):
         self._show_page('status')
         # ROS polling
         self.set_interval(0.05, self._ros_spin_once)
-        # create NavState sub if switch is ON
-        if self.query_one('#sw_navstate', Switch).value:
-            self.subs['navstate'] = NavStateProcessor(self.node, self.navstate_callback)
         # create Diagnostics sub if switch is ON
         if self.query_one('#sw_diagnostics', Switch).value:
             self.subs['diagnostics'] = DiagnosticsProcessor(
@@ -345,26 +326,7 @@ class EasyNavTabbedApp(App):
 
     # ---------- Switch handling ----------
     def on_switch_changed(self, event: Switch.Changed) -> None:
-        if event.switch.id == 'sw_navstate':
-            self.navstate_enabled = event.value
-            if event.value:
-                # ON: (re)create subscriber and restore last content
-                self.subs['navstate'] = NavStateProcessor(self.node, self.navstate_callback)
-                if self.st_navstate:
-                    self.st_navstate.update(self._last_navstate_text)
-            else:
-                # OFF: clear UI and destroy subscriber to free resources
-                if self.st_navstate:
-                    self.st_navstate.update('')
-                # try to destroy wrapper and remove
-                sub = self.subs.pop('navstate', None)
-                if sub is not None and hasattr(sub, 'destroy'):
-                    try:
-                        sub.destroy()
-                    except Exception:
-                        pass
-
-        elif event.switch.id == 'sw_diagnostics':
+        if event.switch.id == 'sw_diagnostics':
             self.diagnostics_enabled = event.value
             if event.value:
                 # ON: (re)create subscriber and restore last content
@@ -386,7 +348,7 @@ class EasyNavTabbedApp(App):
         elif event.switch.id == 'sw_mitigation':
             self.mitigation_enabled = event.value
             if event.value:
-                # ON: (re)create subscriber. Unlike Diagnostics/NavState there is no single
+                # ON: (re)create subscriber. Unlike Diagnostics there is no single
                 # "last text" to restore -- Mitigation is a running log, not a state snapshot --
                 # so it simply starts collecting new lines again.
                 self.subs['mitigation'] = MitigationProcessor(
@@ -416,14 +378,6 @@ class EasyNavTabbedApp(App):
                 rclpy.spin_once(self.node, timeout_sec=0.0)
         except (KeyboardInterrupt, ExternalShutdownException):
             pass
-
-    def set_navstate_text(self, text: str) -> None:
-        self._last_navstate_text = text
-        if self.st_navstate is not None:
-            if self.navstate_enabled:
-                self.st_navstate.update(text)
-            else:
-                self.st_navstate.update('')
 
     def set_time_stats_rows(self, rows) -> None:
         table = self._render_time_stats_table(rows)
@@ -498,12 +452,6 @@ class EasyNavTabbedApp(App):
     def twist_stamped_callback(self, msg) -> None:
         self._last_twiststamped_text = TwistStampedProcessor.msg2text(msg)
         self._update_twist_box()
-
-    def navstate_callback(self, msg) -> None:
-        text = NavStateProcessor.msg2text(msg)
-        self._last_navstate_text = text
-        if self.navstate_enabled and self.st_navstate is not None:
-            self.st_navstate.update(text)
 
     def diagnostics_callback(self, msg) -> None:
         text = DiagnosticsProcessor.msg2text(msg)

@@ -24,7 +24,6 @@
 
 #include "pluginlib/class_loader.hpp"
 
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/NodeBase.hpp"
 #include "easynav_core/RecoveryManagerBase.hpp"
 #include "easynav_core/SystemActions.hpp"
@@ -58,11 +57,11 @@ public:
   [[nodiscard]] double get_frequency();
 
   /// @brief One cycle of the recovery system that is not real-time.
-  void cycle(crom::Cycle & cycle, NavState & nav_state);
+  void cycle(crom::Cycle & cycle);
 
   /// @brief One real-time cycle of the recovery system.
   /// @return Whether it commanded the robot in this cycle.
-  bool cycle_rt(crom::Cycle & cycle, NavState & nav_state);
+  bool cycle_rt(crom::Cycle & cycle);
 
   /// @brief What the recovery system can ask of EasyNav: set by the system node.
   void set_system_actions(std::weak_ptr<SystemActions> actions);

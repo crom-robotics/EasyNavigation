@@ -31,7 +31,6 @@
 
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_planner/PlannerNode.hpp"
 
 using diagnostic_msgs::msg::DiagnosticArray;
@@ -64,7 +63,7 @@ protected:
     return path;
   }
 
-  void give(const std::vector<double> & xs) {node_->give(make_path(xs), *nav_state_);}
+  void give(const std::vector<double> & xs) {node_->give(make_path(xs));}
 
   // What the controllers read.
   std::optional<nav_msgs::msg::Path> plan()
@@ -90,7 +89,6 @@ protected:
 
   easynav::testing::Domain domain_;
   std::unique_ptr<easynav::PlannerNode> node_;
-  std::shared_ptr<easynav::NavState> nav_state_ = std::make_shared<easynav::NavState>();
   crom::Component controller_ {"controller_node", "/", Parameters().arguments()};
   crom::In<nav_msgs::msg::Path> plan_ {controller_.connect<nav_msgs::msg::Path>("/plan")};
   crom::In<DiagnosticArray> diagnostics_ {controller_.connect<DiagnosticArray>("/diagnostics")};
@@ -124,12 +122,12 @@ TEST_F(PlannerPathCheckTest, InfiniteOrientationsOrPositionsAreNotFiniteEither)
 {
   auto bad = make_path({0.0, 1.0});
   bad.poses[1].pose.orientation.z = std::numeric_limits<double>::infinity();
-  node_->give(bad, *nav_state_);
+  node_->give(bad);
   EXPECT_TRUE(plan()->poses.empty());
 
   bad = make_path({0.0, 1.0});
   bad.poses[0].pose.position.y = -std::numeric_limits<double>::infinity();
-  node_->give(bad, *nav_state_);
+  node_->give(bad);
   EXPECT_TRUE(plan()->poses.empty());
 }
 
@@ -191,7 +189,7 @@ TEST_F(PlannerPathCheckTest, APathThatDoesNotFitGoesOutEmptyNotStale)
 TEST_F(PlannerPathCheckTest, AMethodThatGivesNoPathPublishesNothing)
 {
   easynav::testing::in_cycles(
-    node_->component(), [&](crom::Cycle & cycle) {node_->cycle(cycle, *nav_state_);}, 3);
+    node_->component(), [&](crom::Cycle & cycle) {node_->cycle(cycle);}, 3);
   EXPECT_FALSE(plan()) << "the Dummy planner gives nothing";
 }
 
@@ -205,6 +203,6 @@ TEST_F(PlannerPathCheckTest, NotConfiguredOrCleanedUpNothingIsPublished)
   EXPECT_EQ(plan()->poses.size(), 2u) << "/plan is closed after cleanup";
 
   easynav::PlannerNode fresh(Parameters().arguments());
-  fresh.give(make_path({0.0, 1.0, 2.0, 3.0}), *nav_state_);
+  fresh.give(make_path({0.0, 1.0, 2.0, 3.0}));
   EXPECT_EQ(plan()->poses.size(), 2u) << "/plan is opened when the node is configured";
 }

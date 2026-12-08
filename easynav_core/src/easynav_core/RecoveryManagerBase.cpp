@@ -41,10 +41,11 @@ RecoveryManagerBase::initialize(crom::Component & component, const std::string &
 }
 
 void
-RecoveryManagerBase::internal_update(crom::Cycle & cycle, NavState & nav_state)
+RecoveryManagerBase::internal_update(crom::Cycle & cycle)
 {
   try {
-    update(cycle, nav_state);
+    auto traced = cycle.span(update_span());
+    update(cycle);
   } catch (const std::exception & e) {
     static crom::Throttle rarely(1s);
     if (rarely()) {
@@ -56,10 +57,11 @@ RecoveryManagerBase::internal_update(crom::Cycle & cycle, NavState & nav_state)
 }
 
 bool
-RecoveryManagerBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_state)
+RecoveryManagerBase::internal_update_rt(crom::Cycle & cycle)
 {
   try {
-    return update_rt(cycle, nav_state);
+    auto traced = cycle.span(update_rt_span());
+    return update_rt(cycle);
   } catch (const std::exception & e) {
     static crom::Throttle rarely(1s);
     if (rarely()) {
@@ -70,22 +72,20 @@ RecoveryManagerBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_stat
     geometry_msgs::msg::TwistStamped stop;
     stop.header.stamp = to_stamp(cycle.now_ns());
     stop.header.frame_id = get_tf_info().robot_frame;
-    override_velocity(nav_state, stop);
+    override_velocity(stop);
     return true;
   }
 }
 
 void
-RecoveryManagerBase::command_velocity(
-  [[maybe_unused]] NavState & nav_state, const geometry_msgs::msg::TwistStamped & cmd)
+RecoveryManagerBase::command_velocity(const geometry_msgs::msg::TwistStamped & cmd)
 {
   if (!takeover_out_) {throw std::runtime_error("the recovery manager was not initialized");}
   takeover_out_->set(cmd);
 }
 
 void
-RecoveryManagerBase::override_velocity(
-  [[maybe_unused]] NavState & nav_state, const geometry_msgs::msg::TwistStamped & cmd)
+RecoveryManagerBase::override_velocity(const geometry_msgs::msg::TwistStamped & cmd)
 {
   if (!override_out_) {throw std::runtime_error("the recovery manager was not initialized");}
   override_out_->set(cmd);

@@ -3,7 +3,7 @@
 
 ROS 2 tools for EasyNav:
 - **TUI**: `ros2 run easynav_tools tui`
-- **CLI ros2cli**: `ros2 easynav goal_info|nav_state|twist|navigation_control|timestat`
+- **CLI ros2cli**: `ros2 easynav goal_info|twist|navigation_control|timestat`
 
 ## Run
 ```bash

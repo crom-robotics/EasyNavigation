@@ -25,7 +25,6 @@
 #include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/MethodBase.hpp"
 
 namespace easynav
@@ -48,12 +47,11 @@ public:
   /// cycle of the plugin. A method that throws does not bring EasyNav down.
   /// @return The pose of the robot it gave (set_pose()), if it gave one.
   std::optional<nav_msgs::msg::Odometry> internal_update_rt(
-    crom::Cycle & cycle,
-    NavState & nav_state);
+    crom::Cycle & cycle);
 
   /// @brief Runs the update that is not real-time, in every cycle of the plugin for it.
   /// @return The pose of the robot it gave (set_pose()), if it gave one.
-  std::optional<nav_msgs::msg::Odometry> internal_update(crom::Cycle & cycle, NavState & nav_state);
+  std::optional<nav_msgs::msg::Odometry> internal_update(crom::Cycle & cycle);
 
   /// @brief Also opens what it reads the last known pose from: here, never in a cycle.
   void initialize(crom::Component & component, const std::string & plugin_name) override;
@@ -68,10 +66,10 @@ protected:
   void set_pose(const nav_msgs::msg::Odometry & pose);
 
   /// @brief The real-time part of the localization (e.g. prediction from odometry).
-  virtual void update_rt(crom::Cycle & cycle, NavState & nav_state) = 0;
+  virtual void update_rt(crom::Cycle & cycle) = 0;
 
   /// @brief The part that is not real-time (e.g. correction against the map).
-  virtual void update(crom::Cycle & cycle, NavState & nav_state) = 0;
+  virtual void update(crom::Cycle & cycle) = 0;
 
   /**
    * @brief Hook called once, before the first update, with the pose EasyNav last knew the

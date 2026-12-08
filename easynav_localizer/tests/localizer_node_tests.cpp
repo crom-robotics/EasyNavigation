@@ -25,7 +25,6 @@
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_localizer/LocalizerNode.hpp"
 
 using easynav::LocalizerNode;
@@ -44,7 +43,6 @@ protected:
   }
 
   easynav::testing::Domain domain_;
-  easynav::NavState nav_state_;
 };
 
 TEST_F(LocalizerNodeTest, ItIsTheComponentOfItsName)
@@ -59,13 +57,14 @@ TEST_F(LocalizerNodeTest, WithoutPluginsItConfiguresAndDoesNothing)
   LocalizerNode node(Parameters().arguments());
   EXPECT_TRUE(node.configure());
   EXPECT_TRUE(node.activate());
-  nav_state_.set("marker", 7);
+  crom::Component controller("controller_node", "/", Parameters().arguments());
+  auto pose = controller.connect<nav_msgs::msg::Odometry>("/odometry/filtered");
   in_cycles(
     node.component(), [&](crom::Cycle & cycle) {
-      node.cycle_rt(cycle, nav_state_);
-      node.cycle(cycle, nav_state_);
+      node.cycle_rt(cycle);
+      node.cycle(cycle);
     }, 3);
-  EXPECT_EQ(nav_state_.get<int>("marker"), 7);
+  EXPECT_EQ(pose.get(), nullptr) << "no pose";
 }
 
 TEST_F(LocalizerNodeTest, ThePluginIsLoadedWhenItIsConfigured)
@@ -94,8 +93,8 @@ TEST_F(LocalizerNodeTest, APluginThatDoesNotExistRefusesTheConfiguration)
     // Nothing is left half loaded: it does nothing, and can be tried again.
     in_cycles(
       node.component(), [&](crom::Cycle & cycle) {
-        node.cycle_rt(cycle, nav_state_);
-        node.cycle(cycle, nav_state_);
+        node.cycle_rt(cycle);
+        node.cycle(cycle);
       });
     EXPECT_FALSE(node.configure()) << plugin;
   }
@@ -117,8 +116,8 @@ TEST_F(LocalizerNodeTest, EveryPathOfItsLifeCanBeRepeated)
     ASSERT_TRUE(node.activate()) << "round " << i;
     in_cycles(
       node.component(), [&](crom::Cycle & cycle) {
-        node.cycle_rt(cycle, nav_state_);
-        node.cycle(cycle, nav_state_);
+        node.cycle_rt(cycle);
+        node.cycle(cycle);
       }, 2);
     ASSERT_TRUE(node.deactivate()) << "round " << i;
     ASSERT_TRUE(node.cleanup()) << "round " << i;
@@ -141,8 +140,8 @@ TEST_F(LocalizerNodeTest, ShutdownFromAnyStateEndsIt)
     EXPECT_FALSE(node.configure());
     in_cycles(
       node.component(), [&](crom::Cycle & cycle) {
-        node.cycle_rt(cycle, nav_state_);
-        node.cycle(cycle, nav_state_);
+        node.cycle_rt(cycle);
+        node.cycle(cycle);
       });
   }
 }
@@ -170,7 +169,7 @@ TEST_F(LocalizerNodeTest, TheDummyLocalizerTellsWhereTheOdometryFrameIs)
   in_cycles(
     node.component(), [&](crom::Cycle & cycle) {
       now_ns = cycle.now_ns();
-      node.cycle_rt(cycle, nav_state_);
+      node.cycle_rt(cycle);
     });
   tf.update();
   const auto found = tf.latest("map", "odom");
@@ -187,11 +186,11 @@ TEST_F(LocalizerNodeTest, EachUpdateTakesTheTimeItIsToldTo)
   ASSERT_TRUE(node.configure());
   ASSERT_TRUE(node.activate());
   auto report = in_cycles(
-    node.component(), [&](crom::Cycle & cycle) {node.cycle_rt(cycle, nav_state_);}, 2);
+    node.component(), [&](crom::Cycle & cycle) {node.cycle_rt(cycle);}, 2);
   EXPECT_GE(report.max_step, std::chrono::milliseconds(10));
   EXPECT_LT(report.max_step, std::chrono::milliseconds(30));
   report = in_cycles(
-    node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);}, 2);
+    node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
   EXPECT_GE(report.max_step, std::chrono::milliseconds(30));
 }
 

@@ -35,13 +35,11 @@
 #include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/ControllerMethodBase.hpp"
 #include "easynav_core/LocalizerMethodBase.hpp"
 #include "easynav_core/MapsManagerBase.hpp"
 #include "easynav_core/PlannerMethodBase.hpp"
 
-using easynav::NavState;
 using easynav::testing::in_cycles;
 using easynav::testing::LogCapture;
 using easynav::testing::Parameters;
@@ -71,6 +69,8 @@ public:
   }
 
   using MethodBase::get_robot_geometry;
+  using MethodBase::update_rt_span;
+  using MethodBase::update_span;
 
   int initialized {0};
   double gain {0.0};
@@ -95,7 +95,7 @@ public:
   using LocalizerMethodBase::set_pose;
 
 protected:
-  void update_rt(crom::Cycle & cycle, NavState &) override
+  void update_rt(crom::Cycle & cycle) override
   {
     ++updates_rt;
     now_ns = cycle.now_ns();
@@ -103,7 +103,7 @@ protected:
     act(does, "update_rt");
   }
 
-  void update(crom::Cycle &, NavState &) override
+  void update(crom::Cycle &) override
   {
     ++updates;
     if (gives) {set_pose(*gives);}
@@ -126,7 +126,7 @@ public:
   std::optional<nav_msgs::msg::Path> gives;  // Given before it does what `does` says.
 
 protected:
-  void update(crom::Cycle &, NavState &) override
+  void update(crom::Cycle &) override
   {
     ++updates;
     if (gives) {set_path(*gives);}
@@ -141,7 +141,7 @@ public:
   int updates {0};
 
 protected:
-  void update(crom::Cycle &, NavState &) override
+  void update(crom::Cycle &) override
   {
     ++updates;
     act(does, "update");
@@ -160,7 +160,7 @@ public:
   using ControllerMethodBase::get_deprecated_parameter;
 
 protected:
-  void update_rt(crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state) override
+  void update_rt(crom::Cycle & cycle) override
   {
     ++updates;
     if (gives_nothing) {return;}
@@ -220,8 +220,6 @@ protected:
 
   easynav::testing::Domain domain_;
   std::vector<std::unique_ptr<crom::Component>> nodes_;
-  NavState nav_state_;
-  NavState nav_state_other_;  // For a second thread.
   // What was published as the robot's pose, by a localizer that was there before.
   crom::Component localizer_node_ {"localizer_node", "/", Parameters().arguments()};
   crom::Out<nav_msgs::msg::Odometry> pose_out_ {localizer_node_.connect_out<nav_msgs::msg::Odometry>
@@ -236,7 +234,35 @@ TEST_F(CoreMethodTest, BeforeItIsInitializedAPluginHasNoComponent)
   MockMethod method;
   EXPECT_EQ(method.get_plugin_name(), "");
   EXPECT_THROW((void)method.get_component(), std::runtime_error);
+  EXPECT_THROW((void)method.update_span(), std::runtime_error);
+  EXPECT_THROW((void)method.update_rt_span(), std::runtime_error);
   EXPECT_EQ(method.initialized, 0);
+}
+
+TEST_F(CoreMethodTest, UpdatingAPluginThatWasNotInitializedIsAnError)
+{
+  auto & component = node();
+  TestPlanner planner;
+  TestController controller;
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      EXPECT_THROW(planner.internal_update(cycle), std::runtime_error);
+      EXPECT_THROW((void)controller.internal_update_rt(cycle), std::runtime_error);
+    });
+  EXPECT_EQ(planner.updates, 0) << "the plugin itself is never called";
+  EXPECT_EQ(controller.updates, 0);
+}
+
+TEST_F(CoreMethodTest, ItsUpdatesAreTracedWithItsName)
+{
+  auto & component = node();
+  MockMethod method;
+  method.initialize(component, "mpc");
+  EXPECT_EQ(method.update_span().str(), "mpc.update");
+  EXPECT_EQ(method.update_rt_span().str(), "mpc.update_rt");
+  // Initialized again, with another name: the new one.
+  method.initialize(component, "other");
+  EXPECT_EQ(method.update_span().str(), "other.update");
 }
 
 TEST_F(CoreMethodTest, InitializeGivesItsComponentItsNameAndItsParameters)
@@ -400,12 +426,12 @@ TEST_F(CoreMethodTest, UpdatesRunInTheirCycleAndSeeItsTime)
   controller.initialize(component, "controller");
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      localizer.internal_update_rt(cycle, nav_state_);
+      localizer.internal_update_rt(cycle);
       EXPECT_EQ(localizer.now_ns, cycle.now_ns());
-      localizer.internal_update(cycle, nav_state_);
-      maps.internal_update(cycle, nav_state_);
-      planner.internal_update(cycle, nav_state_);
-      const auto cmd = controller.internal_update_rt(cycle, nav_state_);
+      localizer.internal_update(cycle);
+      maps.internal_update(cycle);
+      planner.internal_update(cycle);
+      const auto cmd = controller.internal_update_rt(cycle);
       ASSERT_TRUE(cmd.has_value());
       EXPECT_EQ(easynav::to_ns(cmd->header.stamp), cycle.now_ns());
       EXPECT_DOUBLE_EQ(cmd->twist.linear.x, 0.4);
@@ -434,11 +460,11 @@ TEST_F(CoreMethodTest, ExceptionsOfAnyKindAreContainedAndThePluginKeepsBeingCall
     LogCapture log;
     in_cycles(
       component, [&](crom::Cycle & cycle) {
-        EXPECT_NO_THROW(localizer.internal_update_rt(cycle, nav_state_));
-        EXPECT_NO_THROW(localizer.internal_update(cycle, nav_state_));
-        EXPECT_NO_THROW(maps.internal_update(cycle, nav_state_));
-        EXPECT_NO_THROW(planner.internal_update(cycle, nav_state_));
-        EXPECT_NO_THROW(controller.internal_update_rt(cycle, nav_state_));
+        EXPECT_NO_THROW(localizer.internal_update_rt(cycle));
+        EXPECT_NO_THROW(localizer.internal_update(cycle));
+        EXPECT_NO_THROW(maps.internal_update(cycle));
+        EXPECT_NO_THROW(planner.internal_update(cycle));
+        EXPECT_NO_THROW(controller.internal_update_rt(cycle));
       }, 3);
     EXPECT_EQ(localizer.updates_rt, 3);
     EXPECT_EQ(localizer.updates, 3);
@@ -461,7 +487,7 @@ TEST_F(CoreMethodTest, APlannerGivesItsPathForOneUpdateOnly)
   three.header.frame_id = "map";
   three.poses.resize(3);
   planner.gives = three;
-  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle, nav_state_);});
+  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle);});
   auto taken = planner.take_path();
   ASSERT_TRUE(taken);
   EXPECT_EQ(taken->poses.size(), 3u);
@@ -469,9 +495,9 @@ TEST_F(CoreMethodTest, APlannerGivesItsPathForOneUpdateOnly)
   EXPECT_FALSE(planner.take_path()) << "taken once";
 
   // Given and not taken, then an update that gives nothing: nothing, not the old one.
-  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle, nav_state_);});
+  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle);});
   planner.gives.reset();
-  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle, nav_state_);});
+  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle);});
   EXPECT_FALSE(planner.take_path());
 
   // Given and then failed: what it gave in that update is not published.
@@ -479,11 +505,11 @@ TEST_F(CoreMethodTest, APlannerGivesItsPathForOneUpdateOnly)
   for (const Does does : {Does::THROW_STD, Does::THROW_OTHER}) {
     planner.does = does;
     LogCapture log;
-    in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle, nav_state_);});
+    in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle);});
     EXPECT_FALSE(planner.take_path());
   }
   planner.does = Does::WORK;
-  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle, nav_state_);});
+  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle);});
   EXPECT_TRUE(planner.take_path()) << "and when it works again, it gives again";
 }
 
@@ -496,7 +522,7 @@ TEST_F(CoreMethodTest, WhatFailedIsToldWithTheNameOfThePlugin)
   LogCapture log;
   // (A message of this kind may have gone out less than a second ago, in another test.)
   std::this_thread::sleep_for(std::chrono::milliseconds(1100));
-  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle, nav_state_);});
+  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle);});
   EXPECT_EQ(log.count({"Exception in update() of planner [astar]: update failed"}, "ERROR"), 1u);
 }
 
@@ -515,7 +541,7 @@ TEST_F(CoreMethodTest, AControllerThatFailsStopsTheRobot)
     in_cycles(
       component, [&](crom::Cycle & cycle) {
         // The command it gave before failing is not the one that goes out: a stop.
-        const auto cmd = controller.internal_update_rt(cycle, nav_state_);
+        const auto cmd = controller.internal_update_rt(cycle);
         ASSERT_TRUE(cmd.has_value());
         EXPECT_EQ(cmd->twist, geometry_msgs::msg::Twist());
         EXPECT_EQ(cmd->header.frame_id, "base");
@@ -533,7 +559,7 @@ TEST_F(CoreMethodTest, AControllerRecoversInTheCycleAfterAFailure)
   std::vector<double> speeds;
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      const auto cmd = controller.internal_update_rt(cycle, nav_state_);
+      const auto cmd = controller.internal_update_rt(cycle);
       speeds.push_back(cmd ? cmd->twist.linear.x : -1.0);
     }, 7);
   EXPECT_EQ(speeds, (std::vector<double>{0.4, 0.4, 0.0, 0.4, 0.4, 0.0, 0.4}));
@@ -546,18 +572,18 @@ TEST_F(CoreMethodTest, AControllerGivesItsCommandForOneUpdateOnly)
   controller.initialize(component, "controller");
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      EXPECT_TRUE(controller.internal_update_rt(cycle, nav_state_).has_value());
+      EXPECT_TRUE(controller.internal_update_rt(cycle).has_value());
     });
   // An update that gives nothing proposes nothing, not the last one.
   controller.gives_nothing = true;
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      EXPECT_FALSE(controller.internal_update_rt(cycle, nav_state_).has_value());
+      EXPECT_FALSE(controller.internal_update_rt(cycle).has_value());
     }, 2);
   controller.gives_nothing = false;
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      EXPECT_TRUE(controller.internal_update_rt(cycle, nav_state_).has_value());
+      EXPECT_TRUE(controller.internal_update_rt(cycle).has_value());
     });
 }
 
@@ -646,11 +672,11 @@ TEST_F(CoreMethodTest, TheLastKnownPoseIsHandedBeforeTheFirstUpdate)
     in_cycles(
       component, [&](crom::Cycle & cycle) {
         if (realtime_first) {
-          localizer.internal_update_rt(cycle, nav_state_);
-          localizer.internal_update(cycle, nav_state_);
+          localizer.internal_update_rt(cycle);
+          localizer.internal_update(cycle);
         } else {
-          localizer.internal_update(cycle, nav_state_);
-          localizer.internal_update_rt(cycle, nav_state_);
+          localizer.internal_update(cycle);
+          localizer.internal_update_rt(cycle);
         }
       }, 3);
     // Once, whichever of its updates comes first, and before it.
@@ -671,7 +697,7 @@ TEST_F(CoreMethodTest, EachNewLocalizerGetsTheLastKnownPoseOfThen)
     localizer.initialize(component, "localizer");
     pose_out_.set(pose_at(x, 0.0));
     in_cycles(
-      component, [&](crom::Cycle & cycle) {localizer.internal_update(cycle, nav_state_);});
+      component, [&](crom::Cycle & cycle) {localizer.internal_update(cycle);});
     ASSERT_EQ(localizer.last_known.size(), 1u);
     EXPECT_DOUBLE_EQ(localizer.last_known[0].pose.pose.position.x, x);
   }
@@ -684,7 +710,7 @@ TEST_F(CoreMethodTest, OnAFreshStartThereIsNoLastKnownPose)
   localizer.initialize(component, "localizer");
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      localizer.internal_update_rt(cycle, nav_state_);
+      localizer.internal_update_rt(cycle);
       // A pose that appears later (the localizer's own) is not a last known one.
       pose_out_.set(pose_at(1.0, 1.0));
     }, 3);
@@ -709,7 +735,7 @@ TEST_F(CoreMethodTest, LastKnownPosesThatMakeNoSenseAreIgnored)
     localizer.initialize(component, "localizer");
     pose_out_.set(pose);
     in_cycles(
-      component, [&](crom::Cycle & cycle) {localizer.internal_update_rt(cycle, nav_state_);});
+      component, [&](crom::Cycle & cycle) {localizer.internal_update_rt(cycle);});
     EXPECT_TRUE(localizer.last_known.empty());
     EXPECT_EQ(localizer.updates_rt, 1) << "and it runs all the same";
   }
@@ -721,7 +747,7 @@ TEST_F(CoreMethodTest, LastKnownPosesThatMakeNoSenseAreIgnored)
   turned.pose.pose.orientation.z = 1.0;
   pose_out_.set(turned);
   in_cycles(
-    component, [&](crom::Cycle & cycle) {localizer.internal_update_rt(cycle, nav_state_);});
+    component, [&](crom::Cycle & cycle) {localizer.internal_update_rt(cycle);});
   EXPECT_EQ(localizer.last_known.size(), 1u);
 }
 
@@ -735,7 +761,7 @@ TEST_F(CoreMethodTest, AHookThatThrowsDoesNotStopTheLocalizer)
   LogCapture log;
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      EXPECT_NO_THROW(localizer.internal_update_rt(cycle, nav_state_));
+      EXPECT_NO_THROW(localizer.internal_update_rt(cycle));
     }, 2);
   EXPECT_EQ(localizer.last_known.size(), 1u) << "not tried again";
   EXPECT_EQ(localizer.updates_rt, 2);
@@ -752,8 +778,8 @@ TEST_F(CoreMethodTest, AnUpdateGivesItsOwnPoseAndNoOther)
   localizer.gives = pose_at(2.0, 0.0);
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      const auto rt = localizer.internal_update_rt(cycle, nav_state_);
-      const auto other = localizer.internal_update(cycle, nav_state_);
+      const auto rt = localizer.internal_update_rt(cycle);
+      const auto other = localizer.internal_update(cycle);
       ASSERT_TRUE(rt && other);
       EXPECT_DOUBLE_EQ(rt->pose.pose.position.x, 1.0);
       EXPECT_DOUBLE_EQ(other->pose.pose.position.x, 2.0);
@@ -763,8 +789,8 @@ TEST_F(CoreMethodTest, AnUpdateGivesItsOwnPoseAndNoOther)
   localizer.gives_rt.reset();
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      EXPECT_FALSE(localizer.internal_update_rt(cycle, nav_state_));
-      EXPECT_TRUE(localizer.internal_update(cycle, nav_state_));
+      EXPECT_FALSE(localizer.internal_update_rt(cycle));
+      EXPECT_TRUE(localizer.internal_update(cycle));
     });
 
   // Given and then failed: dropped, and the next one that works gives again.
@@ -774,14 +800,14 @@ TEST_F(CoreMethodTest, AnUpdateGivesItsOwnPoseAndNoOther)
     LogCapture log;
     in_cycles(
       component, [&](crom::Cycle & cycle) {
-        EXPECT_FALSE(localizer.internal_update_rt(cycle, nav_state_));
-        EXPECT_FALSE(localizer.internal_update(cycle, nav_state_));
+        EXPECT_FALSE(localizer.internal_update_rt(cycle));
+        EXPECT_FALSE(localizer.internal_update(cycle));
       });
   }
   localizer.does = Does::WORK;
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      EXPECT_TRUE(localizer.internal_update_rt(cycle, nav_state_));
+      EXPECT_TRUE(localizer.internal_update_rt(cycle));
     });
 }
 
@@ -793,7 +819,7 @@ TEST_F(CoreMethodTest, APoseIsOnlyGivenFromAnUpdate)
   EXPECT_THROW(localizer.set_pose(pose_at(1.0, 0.0)), std::logic_error);
   // And after an update, the same: nothing is left pointing at it.
   in_cycles(
-    component, [&](crom::Cycle & cycle) {(void)localizer.internal_update_rt(cycle, nav_state_);});
+    component, [&](crom::Cycle & cycle) {(void)localizer.internal_update_rt(cycle);});
   EXPECT_THROW(localizer.set_pose(pose_at(1.0, 0.0)), std::logic_error);
 }
 
@@ -811,13 +837,13 @@ TEST_F(CoreMethodTest, TheRealTimeAndTheOtherUpdateNeverMixTheirPoses)
   std::thread other([&] {
       in_cycles(
         other_component, [&](crom::Cycle & cycle) {
-          const auto pose = localizer.internal_update(cycle, nav_state_other_);
+          const auto pose = localizer.internal_update(cycle);
           if (!pose || pose->pose.pose.position.x != 2.0) {++wrong;}
         }, kUpdates);
     });
   in_cycles(
     rt_component, [&](crom::Cycle & cycle) {
-      const auto pose = localizer.internal_update_rt(cycle, nav_state_);
+      const auto pose = localizer.internal_update_rt(cycle);
       if (!pose || pose->pose.pose.position.x != 1.0) {++wrong;}
     }, kUpdates);
   other.join();

@@ -20,7 +20,6 @@
 
 #include <optional>
 
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/MethodBase.hpp"
 #include "nav_msgs/msg/path.hpp"
 
@@ -40,7 +39,7 @@ public:
 
   /// @brief Runs the method: what its node calls in every cycle of the plugin. A method
   /// that throws does not bring EasyNav down.
-  void internal_update(crom::Cycle & cycle, NavState & nav_state);
+  void internal_update(crom::Cycle & cycle);
 
   /// @brief The path the method gave in its last update, if it gave one.
   [[nodiscard]] std::optional<nav_msgs::msg::Path> take_path();
@@ -52,7 +51,7 @@ protected:
 
   /// @brief The work of the method.
   /// @param cycle The cycle it runs in: its time, and its trace.
-  virtual void update(crom::Cycle & cycle, NavState & nav_state) = 0;
+  virtual void update(crom::Cycle & cycle) = 0;
 
 private:
   std::optional<nav_msgs::msg::Path> path_;

@@ -32,7 +32,6 @@
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "nav_msgs/msg/goals.hpp"
 #include "nav_msgs/msg/odometry.hpp"
-#include "easynav_common/types/NavState.hpp"
 
 namespace easynav
 {
@@ -44,7 +43,7 @@ namespace easynav
  * It is the server side of the navigation control protocol ("easynav_control"): update(),
  * called in every cycle of the system, attends the control messages and the goal poses
  * ("goal_pose") that arrived since the last one, follows the progress of the mission against
- * the robot pose in the NavState, and tells about it: feedback and the end of the mission on
+ * the robot pose on "/odometry/filtered", and tells about it: feedback and the end of the mission on
  * "easynav_control", and a summary on "easynav_manager_info".
  */
 class GoalManager
@@ -76,11 +75,10 @@ public:
 
   /**
    * @brief Constructor.
-   * @param nav_state Navigation state.
    * @param component Component of the system: its parameters, topics, clock and log are the
    * ones used. It must outlive the manager.
    */
-  GoalManager(NavState & nav_state, crom::Component & component);
+  explicit GoalManager(crom::Component & component);
 
   /**
    * @brief Get current goals.
@@ -138,12 +136,11 @@ public:
    * @brief Attends the control messages and goal poses that arrived since the last call, and
    * then updates the mission: feedback, goals reached and its end.
    * @param cycle Cycle it is called in: its time is the time of the whole update.
-   * @param nav_state Navigation state.
    */
-  void update(crom::Cycle & cycle, NavState & nav_state);
+  void update(crom::Cycle & cycle);
 
   /// @brief (Re)reads the parameters (on every configure: the GoalManager outlives cleanup).
-  void read_parameters(NavState & nav_state);
+  void read_parameters();
 
   /**
    * @brief Check if the robot is currently at the first goal.
@@ -264,7 +261,7 @@ private:
   void publish_goals();
 
   /// @brief What update() does before the goals are published.
-  void attend(crom::Cycle & cycle, NavState & nav_state);
+  void attend(crom::Cycle & cycle);
 
   /// @brief Latest GoalManagerInfo, updated every active cycle (published throttled).
   easynav_interfaces::msg::GoalManagerInfo info_;

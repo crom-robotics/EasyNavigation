@@ -25,23 +25,12 @@
 
 namespace easynav
 {
-
 LocalizerNode::LocalizerNode(const NodeArguments & arguments)
 : NodeBase("localizer_node", arguments),
   localizer_(component(), "easynav_core", "easynav::LocalizerMethodBase", "localizer_types"),
   pose_rt_out_(component().connect_out<nav_msgs::msg::Odometry>("/odometry/filtered")),
   pose_out_(component().connect_out<nav_msgs::msg::Odometry>("/odometry/filtered"))
 {
-  NavState::register_printer<nav_msgs::msg::Odometry>(
-    [](const nav_msgs::msg::Odometry & odom) {
-      const auto & p = odom.pose.pose.position;
-      std::ostringstream ret;
-      ret << std::fixed << std::setprecision(3);
-      ret << "{" << to_seconds(to_ns(odom.header.stamp)) << " } Odometry with pose: (x: " <<
-        p.x << ", y: " << p.y << ", z: " << p.z << ", yaw: " <<
-        get_yaw(odom.pose.pose.orientation) << ")";
-      return ret.str();
-    });
 }
 
 LocalizerNode::~LocalizerNode()
@@ -63,25 +52,25 @@ LocalizerNode::on_cleanup()
 }
 
 void
-LocalizerNode::cycle_rt(crom::Cycle & cycle, NavState & nav_state)
+LocalizerNode::cycle_rt(crom::Cycle & cycle)
 {
   // get() returns a copy, so the plugin stays alive for this call even if
   // it is released meanwhile.
   auto localizer_method = localizer_.get();
   if (localizer_method == nullptr) {return;}
 
-  if (const auto pose = localizer_method->internal_update_rt(cycle, nav_state)) {
+  if (const auto pose = localizer_method->internal_update_rt(cycle)) {
     give(*pose, true);
   }
 }
 
 void
-LocalizerNode::cycle(crom::Cycle & cycle, NavState & nav_state)
+LocalizerNode::cycle(crom::Cycle & cycle)
 {
   auto localizer_method = localizer_.get();
   if (localizer_method == nullptr) {return;}
 
-  if (const auto pose = localizer_method->internal_update(cycle, nav_state)) {
+  if (const auto pose = localizer_method->internal_update(cycle)) {
     give(*pose, false);
   }
 }
@@ -108,5 +97,4 @@ LocalizerNode::give(const nav_msgs::msg::Odometry & pose, bool realtime)
     if (rarely()) {component().error("Pose not published on /odometry/filtered: %s", e.what());}
   }
 }
-
 }  // namespace easynav

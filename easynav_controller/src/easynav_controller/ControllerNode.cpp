@@ -30,7 +30,6 @@
 
 namespace easynav
 {
-
 using namespace std::chrono_literals;
 
 namespace
@@ -83,20 +82,6 @@ ControllerNode::ControllerNode(const NodeArguments & arguments)
 : NodeBase("controller_node", arguments),
   controller_(component(), "easynav_core", "easynav::ControllerMethodBase", "controller_types")
 {
-  NavState::register_printer<geometry_msgs::msg::TwistStamped>(
-    [](const geometry_msgs::msg::TwistStamped & twist) {
-      std::ostringstream ret;
-
-      ret << "{ " << to_seconds(to_ns(twist.header.stamp)) << "} Twist with (" <<
-        twist.twist.linear.x << ", " <<
-        twist.twist.linear.y << ", " <<
-        twist.twist.linear.z << ") (" << twist.twist.angular.x << ", " <<
-        twist.twist.angular.y << ", " << twist.twist.angular.z << ")";
-
-      return ret.str();
-    });
-
-
   read_parameters();
 }
 
@@ -186,7 +171,7 @@ ControllerNode::on_shutdown()
 }
 
 std::optional<geometry_msgs::msg::TwistStamped>
-ControllerNode::cycle_rt(crom::Cycle & cycle, NavState & nav_state)
+ControllerNode::cycle_rt(crom::Cycle & cycle)
 {
   // get() returns a copy, so the plugin stays alive for this call even if
   // it is released meanwhile.
@@ -194,7 +179,7 @@ ControllerNode::cycle_rt(crom::Cycle & cycle, NavState & nav_state)
   if (controller_method == nullptr) {return std::nullopt;}
 
   // The command the plugin gave: proposed if it is a new one.
-  auto cmd = controller_method->internal_update_rt(cycle, nav_state);
+  auto cmd = controller_method->internal_update_rt(cycle);
   if (!cmd) {return std::nullopt;}
   const std::int64_t stamp = to_ns(cmd->header.stamp);
   if (last_controller_stamp_ && stamp == *last_controller_stamp_) {return std::nullopt;}
@@ -211,7 +196,7 @@ ControllerNode::get_loaded_controller() const
 }
 
 void
-ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle, NavState & nav_state)
+ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
 {
   // Whoever is stopping the robot is the only one that commands it.
   if (stopping_.load()) {
@@ -394,5 +379,4 @@ ControllerNode::stop_robot()
   last_smoother_step_.reset();
   stopping_.store(false);
 }
-
 }  // namespace easynav

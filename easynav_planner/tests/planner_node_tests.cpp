@@ -21,7 +21,6 @@
 #include "nav_msgs/msg/path.hpp"
 
 #include "easynav_common/testing/Domain.hpp"
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_planner/PlannerNode.hpp"
 
 using easynav::PlannerNode;
@@ -40,7 +39,6 @@ protected:
   }
 
   easynav::testing::Domain domain_;
-  easynav::NavState nav_state_;
 };
 
 TEST_F(PlannerNodeTest, ItIsTheComponentPlannerNode)
@@ -57,12 +55,10 @@ TEST_F(PlannerNodeTest, WithoutPlannersItConfiguresAndDoesNothing)
   EXPECT_TRUE(node.configure());
   EXPECT_EQ(node.get_state(), State::INACTIVE);
   EXPECT_TRUE(node.activate());
-  nav_state_.set("marker", 7);
   crom::Component controller("controller_node", "/", Parameters().arguments());
   auto plan = controller.connect<nav_msgs::msg::Path>("/plan");
-  in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);}, 3);
+  in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle);}, 3);
   EXPECT_EQ(plan.get(), nullptr);
-  EXPECT_EQ(nav_state_.get<int>("marker"), 7);
 }
 
 TEST_F(PlannerNodeTest, MoreThanOnePlannerIsRefused)
@@ -89,7 +85,7 @@ TEST_F(PlannerNodeTest, APluginThatDoesNotExistRefusesTheConfiguration)
     EXPECT_FALSE(node.configure()) << plugin;
     EXPECT_EQ(node.get_state(), State::UNCONFIGURED) << plugin;
     // And nothing is left half loaded: it does nothing, and can be tried again.
-    in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);});
+    in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle);});
     EXPECT_FALSE(node.configure()) << plugin;
   }
 }
@@ -101,7 +97,7 @@ TEST_F(PlannerNodeTest, EveryPathOfItsLifeCanBeRepeated)
     ASSERT_TRUE(node.configure()) << "round " << i;
     ASSERT_TRUE(node.activate()) << "round " << i;
     ASSERT_EQ(node.get_state(), State::ACTIVE) << "round " << i;
-    in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);}, 2);
+    in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
     ASSERT_TRUE(node.deactivate()) << "round " << i;
     ASSERT_TRUE(node.cleanup()) << "round " << i;
     ASSERT_EQ(node.get_state(), State::UNCONFIGURED) << "round " << i;
@@ -142,7 +138,7 @@ TEST_F(PlannerNodeTest, ShutdownFromAnyStateEndsIt)
     EXPECT_FALSE(node.configure());
     EXPECT_FALSE(node.activate());
     node.shutdown();
-    in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);});
+    in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle);});
   }
 }
 
@@ -174,7 +170,7 @@ TEST_F(PlannerNodeTest, ThePlannerRunsOnceInEveryCycleOfTheNode)
   ASSERT_TRUE(node.configure());
   ASSERT_TRUE(node.activate());
   const auto report = in_cycles(
-    node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);}, 3);
+    node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle);}, 3);
   EXPECT_EQ(report.steps, 3u);
   EXPECT_GE(report.max_step, std::chrono::milliseconds(20));
   EXPECT_LT(report.max_step, std::chrono::milliseconds(200));

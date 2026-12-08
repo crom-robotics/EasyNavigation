@@ -21,7 +21,6 @@
 #include "gtest/gtest.h"
 
 #include "geometry_msgs/msg/twist.hpp"
-#include "std_msgs/msg/string.hpp"
 
 #include "easynav_common/RobotGeometry.hpp"
 #include "easynav_common/TFInfo.hpp"
@@ -330,18 +329,6 @@ TEST_F(SystemNodeTest, WhenItEndsTheRobotIsLeftStopped)
   EXPECT_NEAR(top.load(), 0.5, 1e-9) << "it was moving";
   ASSERT_NE(cmd_vel.get(), nullptr);
   EXPECT_EQ(*cmd_vel.get(), geometry_msgs::msg::Twist()) << "and the last word is a stop";
-}
-
-TEST_F(SystemNodeTest, TheNavStateIsPublishedWhileSomebodyLooks)
-{
-  SystemNode system(arguments());
-  crom::Component viewer("viewer", "/", Parameters().arguments());
-  auto navstate = viewer.connect<std_msgs::msg::String>(
-    "easynav_navstate", crom::Options::with_capacity(1024 * 1024));
-  const auto result = system.run(20);
-  EXPECT_TRUE(result.ok) << result.reason;
-  // What is still in the NavState: it goes away with the NavState.
-  ASSERT_NE(navstate.get(), nullptr);
 }
 
 TEST_F(SystemNodeTest, TheRecoverySystemWorksInBothLoopsAndAsksThingsOfTheSystem)

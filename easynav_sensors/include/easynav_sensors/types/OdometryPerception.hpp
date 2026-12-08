@@ -58,29 +58,7 @@ public:
     return t == "nav_msgs/msg/Odometry";
   }
 
-  OdometryPerception()
-  {
-    [[maybe_unused]] static const bool _ = [] {
-        ::easynav::NavState::register_printer<OdometryPerception>(
-          [](const OdometryPerception & perception) {
-            std::ostringstream ret;
-            const auto & pose = perception.data.pose.pose;
-            const auto & twist = perception.data.twist.twist;
-            ret << "{ " << to_seconds(perception.stamp)
-                << " } OdometryPerception pose = ("
-                << pose.position.x << ", "
-                << pose.position.y << ", "
-                << pose.position.z << "), twist = ("
-                << twist.linear.x << ", "
-                << twist.linear.y << ", "
-                << twist.linear.z
-                << ") in frame [" << perception.frame_id
-                << "] with ts " << to_seconds(perception.stamp) << "\n";
-            return ret.str();
-          });
-        return true;
-      }();
-  }
+  OdometryPerception() = default;
 
   /// \brief Odometry data received from the sensor.
   nav_msgs::msg::Odometry data;
@@ -100,14 +78,9 @@ public:
   /// and create any Subscription or similar objects to read the data.
   void on_initialize() override;
 
-  /// @brief Run one real-time sensor processing cycle.
-  /// This method is called by the SensorsNode before executing its cycle_rt.
-  /// Here the handler should update the NavState with the sensor data.
-  /// If new data arrived before this call and the state is updated, it must return true.
-  ///
-  /// @param nav_state Pointer to the NavState to store the sensor data.
-  /// @return True if new data was stored (to trigger processing).
-  void cycle_rt(crom::Cycle & cycle, NavState & nav_state) override;
+  /// @brief Run one real-time sensor processing cycle: the latest odometry that arrived
+  /// becomes its perception.
+  void cycle_rt(crom::Cycle & cycle) override;
 
   /// \brief The perception this handler keeps up to date.
   std::shared_ptr<PerceptionBase> get_perception() const override {return perception_data_;}
@@ -119,9 +92,6 @@ private:
   /// \brief pointer to the subscription object
   // Read in the real-time cycle: no callbacks.
   std::optional<crom::In<nav_msgs::msg::Odometry>> odom_in_;
-
-  /// \brief NavState key to store the odometry value (defaults to sensor name)
-  std::string odom_ns_key_;
 };
 
 /**

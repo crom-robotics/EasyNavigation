@@ -32,7 +32,6 @@
 #include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_sensors/PointPerceptionsReader.hpp"
 #include "easynav_sensors/SensorsNode.hpp"
 #include "easynav_sensors/types/OdometryPerception.hpp"
@@ -80,11 +79,12 @@ protected:
   // One real-time cycle of the node; the time of that cycle.
   std::int64_t cycle_rt(SensorsNode & node)
   {
+    node_ = &node;
     std::int64_t now = 0;
     in_rt_cycles(
       node.component(), [&](crom::Cycle & cycle) {
         now = cycle.now_ns();
-        node.cycle_rt(cycle, nav_state_);
+        node.cycle_rt(cycle);
       });
     return now;
   }
@@ -101,13 +101,16 @@ protected:
     return last_diagnostic_;
   }
 
+  // The perception of the laser in the node of the last cycle_rt().
   std::shared_ptr<easynav::PointPerception> laser() const
   {
-    return nav_state_.get_ptr<easynav::PointPerception>("laser1");
+    return node_ ?
+           std::dynamic_pointer_cast<easynav::PointPerception>(node_->get_perception("laser1")) :
+           nullptr;
   }
 
   easynav::testing::Domain domain_;
-  easynav::NavState nav_state_;
+  SensorsNode * node_ {nullptr};
   // Whoever drives the sensors, in the test.
   crom::Component driver_ {"driver", "/", Parameters().arguments()};
   crom::In<DiagnosticArray> diagnostics_ {driver_.connect<DiagnosticArray>("/diagnostics")};
@@ -129,7 +132,7 @@ TEST_F(SensorsNodeTest, WithoutSensorsItConfiguresAndReportsThatAllIsUpToDate)
   cycle_rt(node);
   ASSERT_TRUE(diagnostic());
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
-  in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);}, 2);
+  in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
 }
 
 TEST_F(SensorsNodeTest, AForgetTimeThatIsNoneRefusesTheConfiguration)
@@ -174,9 +177,9 @@ TEST_F(SensorsNodeTest, OneSensorThatFailsLeavesNoneConfigured)
     with_laser().set("sensors", std::vector<std::string>{"laser1", "broken"})
     .set("broken.topic", "t").set("broken.type", "no/such/Type").arguments());
   EXPECT_FALSE(node.configure());
-  // Nothing of the good one is left: a cycle writes nothing.
+  // Nothing of the good one is left: a cycle reads nothing.
   cycle_rt(node);
-  EXPECT_FALSE(nav_state_.has("laser1"));
+  EXPECT_EQ(laser(), nullptr);
 }
 
 TEST_F(SensorsNodeTest, AScanIsReadInTheCycleAfterItArrives)
@@ -188,7 +191,7 @@ TEST_F(SensorsNodeTest, AScanIsReadInTheCycleAfterItArrives)
 
   // Nothing arrived: the perception is there, with nothing in it.
   cycle_rt(node);
-  ASSERT_TRUE(nav_state_.has("laser1"));
+  ASSERT_NE(laser(), nullptr);
   EXPECT_FALSE(laser()->valid);
   EXPECT_TRUE(laser()->data.empty());
   ASSERT_TRUE(diagnostic());
@@ -259,20 +262,22 @@ TEST_F(SensorsNodeTest, DataOlderThanTheForgetTimeIsNotValidUntilNewDataArrives)
   EXPECT_FALSE(laser()->valid);
 }
 
-TEST_F(SensorsNodeTest, OdometryGoesToTheNavStateAsItIs)
+TEST_F(SensorsNodeTest, OdometryIsKeptAsItIs)
 {
   SensorsNode node(
     Parameters().set("sensors", std::vector<std::string>{"wheels"})
-    .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry")
-    .set("wheels.nav_state_key", "robot_odom").arguments());
+    .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry").arguments());
   ASSERT_TRUE(node.configure());
   ASSERT_TRUE(node.activate());
   auto odometry = driver_.connect_out<nav_msgs::msg::Odometry>("odom");
+  const auto wheels = std::dynamic_pointer_cast<easynav::OdometryPerception>(
+    node.get_perception("wheels"));
+  ASSERT_NE(wheels, nullptr);
+  EXPECT_EQ(node.get_perception("no_such_sensor"), nullptr);
 
   cycle_rt(node);
-  ASSERT_TRUE(nav_state_.has("robot_odom"));
-  EXPECT_FALSE(nav_state_.has("wheels"));
-  EXPECT_DOUBLE_EQ(nav_state_.get<nav_msgs::msg::Odometry>("robot_odom").pose.pose.position.x, 0.0);
+  EXPECT_FALSE(wheels->valid);
+  EXPECT_DOUBLE_EQ(wheels->data.pose.pose.position.x, 0.0);
 
   nav_msgs::msg::Odometry odom;
   odom.header.frame_id = "odom";
@@ -281,26 +286,37 @@ TEST_F(SensorsNodeTest, OdometryGoesToTheNavStateAsItIs)
   odom.twist.twist.linear.x = 0.3;
   odometry.set(odom);
   cycle_rt(node);
-  const auto read = nav_state_.get<nav_msgs::msg::Odometry>("robot_odom");
+  EXPECT_TRUE(wheels->valid);
+  const auto read = wheels->data;
   EXPECT_DOUBLE_EQ(read.pose.pose.position.x, 1.25);
   EXPECT_DOUBLE_EQ(read.twist.twist.linear.x, 0.3);
   EXPECT_EQ(read.header.frame_id, "odom");
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
 }
 
-TEST_F(SensorsNodeTest, SensorsOfAGroupAreFoundByIt)
+TEST_F(SensorsNodeTest, SensorsOfAGroupPublishOnTheTopicOfTheGroup)
 {
   SensorsNode node(
-    with_laser().set("sensors", std::vector<std::string>{"laser1", "laser2", "wheels"})
-    .set("laser1.group", "points").set("laser2.group", "points")
+    with_laser().set("sensors", std::vector<std::string>{"laser1", "laser2", "laser3", "wheels"})
+    .set("laser1.group", "front").set("laser2.group", "front")
     .set("laser2.topic", "scan2").set("laser2.type", "sensor_msgs/msg/LaserScan")
+    .set("laser3.topic", "scan3").set("laser3.type", "sensor_msgs/msg/LaserScan")
     .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry").arguments());
   ASSERT_TRUE(node.configure());
   ASSERT_TRUE(node.activate());
+  easynav::PointPerceptionsReader front(driver_, "/perceptions/front");
+  easynav::PointPerceptionsReader others(driver_);
+  auto scan1 = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+  auto scan2 = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan2");
+  auto scan3 = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan3");
+  const std::int64_t taken = driver_.now_ns();
+  scan1.set(scan_at(taken, 2));
+  scan2.set(scan_at(taken, 3));
+  scan3.set(scan_at(taken, 4));
   cycle_rt(node);
-  in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);});
-  const auto points = nav_state_.get_group<easynav::PointPerception>("points");
-  EXPECT_EQ(points.size(), 2u);
+  EXPECT_EQ(front.read().size(), 2u) << "laser1 and laser2";
+  ASSERT_EQ(others.read().size(), 1u) << "laser3: no odometry among the points";
+  EXPECT_EQ(others.read().front()->data.size(), 4u);
 }
 
 TEST_F(SensorsNodeTest, ThePointsOfEverySensorArePublishedWhileSomebodyLooks)
@@ -317,13 +333,13 @@ TEST_F(SensorsNodeTest, ThePointsOfEverySensorArePublishedWhileSomebodyLooks)
   cycle_rt(node);
 
   // Nobody looks: nothing is computed nor published.
-  in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);}, 2);
+  in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
   crom::Component viewer("viewer", "/", Parameters().arguments());
   auto perceptions = viewer.connect<sensor_msgs::msg::PointCloud2>(
     "sensors_node/perceptions", crom::Options::with_capacity(8 * 1024 * 1024));
   EXPECT_EQ(perceptions.get(), nullptr);
 
-  in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);}, 2);
+  in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
   const auto * cloud = perceptions.get();
   ASSERT_NE(cloud, nullptr);
   EXPECT_EQ(cloud->header.frame_id, "base_footprint");
@@ -352,10 +368,9 @@ TEST_F(SensorsNodeTest, EveryPathOfItsLifeCanBeRepeated)
   ASSERT_TRUE(node.configure());
   node.shutdown();
   EXPECT_EQ(node.get_state(), State::FINALIZED);
-  // Over: a cycle reads nothing.
-  easynav::NavState fresh;
-  in_rt_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle_rt(cycle, fresh);});
-  EXPECT_FALSE(fresh.has("laser1"));
+  // Over: a cycle reads nothing, and no sensor is left.
+  in_rt_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle_rt(cycle);});
+  EXPECT_EQ(node.get_perception("laser1"), nullptr);
 }
 
 // ─── The perceptions on /perceptions/points ──────────────────────────────────────────────────

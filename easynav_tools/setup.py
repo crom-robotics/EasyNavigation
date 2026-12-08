@@ -52,7 +52,6 @@ setup(
             'navigation_control = easynav_tools.cli.navigation_control:NavigationControlVerb',
             'goal_info = easynav_tools.cli.goal_info:GoalInfoVerb',
             'twist = easynav_tools.cli.twist:TwistVerb',
-            'nav_state = easynav_tools.cli.nav_state:NavStateVerb',
             'timestats = easynav_tools.cli.timetats:TimeStatsVerb',
             'plugins = easynav_tools.cli.plugins:PluginsVerb',
             'pause = easynav_tools.cli.pause:PauseVerb',

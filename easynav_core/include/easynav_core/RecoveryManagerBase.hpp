@@ -24,7 +24,6 @@
 
 #include "geometry_msgs/msg/twist_stamped.hpp"
 
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/MethodBase.hpp"
 #include "easynav_core/SystemActions.hpp"
 
@@ -42,7 +41,7 @@ namespace easynav
  *
  * Inputs:
  * - update(): every cycle that is not real-time (at "<plugin>.freq"), after the rest of
- *   EasyNav (sensors, localization, maps, goals, planning) has run, with the shared NavState.
+ *   EasyNav (sensors, localization, maps, goals, planning) has run, reading what they publish.
  * - update_rt(): every real-time cycle (at "<plugin>.rt_freq"), after the controller proposed
  *   its command and before the velocity command is published.
  * - on_activate()/on_deactivate(): EasyNav's activation and deactivation.
@@ -52,7 +51,7 @@ namespace easynav
  *   smoothed within the robot limits).
  * - override_velocity(): emergency override (highest priority, published as is).
  * - abort_mission(), hold_mission_progress() and request_shutdown(): see SystemActions.
- * - Anything written to NavState for others to read (e.g. diagnostics).
+ * - Anything it publishes for others to read (e.g. on "/diagnostics").
  */
 class RecoveryManagerBase : public MethodBase
 {
@@ -61,14 +60,14 @@ public:
   virtual ~RecoveryManagerBase() = default;
 
   /// @brief Runs update() without letting it escape or crash the process.
-  void internal_update(crom::Cycle & cycle, NavState & nav_state);
+  void internal_update(crom::Cycle & cycle);
 
   /**
    * @brief Runs update_rt() without letting it escape the RT thread.
    * @return True if the recovery system commanded the robot this cycle. If update_rt() throws,
    * the robot is stopped (emergency override) as a fail-safe and it returns true.
    */
-  bool internal_update_rt(crom::Cycle & cycle, NavState & nav_state);
+  bool internal_update_rt(crom::Cycle & cycle);
 
   /// @brief Called when EasyNav is activated.
   virtual void on_activate() {}
@@ -84,22 +83,22 @@ public:
 
 protected:
   /// @brief One cycle that is not real-time: diagnose, decide, act.
-  virtual void update(crom::Cycle & cycle, NavState & nav_state) = 0;
+  virtual void update(crom::Cycle & cycle) = 0;
 
   /**
    * @brief One RT cycle, right before the velocity command is published.
    * @return True if it commanded the robot (command_velocity()/override_velocity()).
    */
   virtual bool update_rt(
-    [[maybe_unused]] crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state) {return false;}
+    [[maybe_unused]] crom::Cycle & cycle) {return false;}
 
   /// @brief Takes over the robot's motion this RT cycle (preferred over the controller): on
   /// "/cmd_vel_takeover". Only from update_rt().
-  void command_velocity(NavState & nav_state, const geometry_msgs::msg::TwistStamped & cmd);
+  void command_velocity(const geometry_msgs::msg::TwistStamped & cmd);
 
   /// @brief Emergency override this RT cycle: highest priority, published without smoothing,
   /// on "/cmd_vel_override". Only from update_rt().
-  void override_velocity(NavState & nav_state, const geometry_msgs::msg::TwistStamped & cmd);
+  void override_velocity(const geometry_msgs::msg::TwistStamped & cmd);
 
   /// @brief Aborts the active mission (see SystemActions::abort_mission()).
   void abort_mission(const std::string & reason);

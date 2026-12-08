@@ -30,7 +30,6 @@
 
 #include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
-#include "easynav_common/types/NavState.hpp"
 #include "easynav_system/GoalManager.hpp"
 #include "easynav_system/GoalManagerClient.hpp"
 
@@ -67,7 +66,7 @@ class GoalManagerTestCase : public ::testing::Test
 protected:
   explicit GoalManagerTestCase(const Parameters & parameters = Parameters())
   : system_node_("system_node", "/", parameters.arguments()),
-    gm_server_(nav_state_, system_node_)
+    gm_server_(system_node_)
   {
     pose_out_.set(nav_msgs::msg::Odometry());
   }
@@ -87,7 +86,7 @@ protected:
   {
     in_cycles(
       system_node_, [&](crom::Cycle & cycle) {
-        gm_server_.update(cycle, nav_state_);
+        gm_server_.update(cycle);
         listen();
       }, cycles);
   }
@@ -260,7 +259,6 @@ protected:
   static constexpr std::uint8_t kIdle = Info::IDLE;
 
   easynav::testing::Domain domain_;
-  easynav::NavState nav_state_;
   crom::Component system_node_;
   crom::Component client_node1_ {"client_node1", "/", Parameters().arguments()};
   crom::Component client_node2_ {"client_node2", "/", Parameters().arguments()};
@@ -389,8 +387,7 @@ TEST_F(GoalManagerTestCase, the_goals_are_on_goals_when_they_change_and_only_the
 
   // Another manager (a system configured again) does not leave the old goal followed.
   crom::Component other_system("system_node", "/", Parameters().arguments());
-  easynav::NavState other_state;
-  GoalManager other(other_state, other_system);
+  GoalManager other(other_system);
   ASSERT_TRUE(goals_in.updated());
   EXPECT_TRUE(goals_in.get()->goals.empty());
 
@@ -431,8 +428,7 @@ TEST(GoalManagerTolerances, the_tolerances_of_its_parameters_are_on_the_navigati
     .set("angle_tolerance", 0.5).arguments());
   crom::Component controller("controller_node", "/", Parameters().arguments());
   auto told = controller.connect<NavigationState>("/navigation_state");
-  easynav::NavState nav_state;
-  GoalManager manager(nav_state, system);
+  GoalManager manager(system);
   ASSERT_NE(told.get(), nullptr);
   EXPECT_EQ(told.get()->state, NavigationState::IDLE);
   EXPECT_DOUBLE_EQ(told.get()->position_tolerance, 0.3);
@@ -1200,7 +1196,7 @@ TEST_F(GoalManagerTestCase, NoControlMessageIsLostBetweenUpdates)
   gm_client1_.send_goal(goal_ahead());
 
   // One update of the manager, and nobody listens meanwhile.
-  in_cycles(system_node_, [&](crom::Cycle & cycle) {gm_server_.update(cycle, nav_state_);});
+  in_cycles(system_node_, [&](crom::Cycle & cycle) {gm_server_.update(cycle);});
   listen();
 
   std::vector<std::int64_t> rejected;
@@ -1253,9 +1249,8 @@ TEST(GoalManagerClientTest, IsConnectedOnceAManagerReads)
   EXPECT_FALSE(gm_client.is_connected());
   EXPECT_EQ(gm_client.get_state(), ClientState::IDLE);
 
-  easynav::NavState nav_state;
   crom::Component system_node("system_node", "/", Parameters().arguments());
-  GoalManager gm_server(nav_state, system_node);
+  GoalManager gm_server(system_node);
   gm_client.update();
   EXPECT_TRUE(gm_client.is_connected());
 }

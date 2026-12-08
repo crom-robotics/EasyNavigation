@@ -42,11 +42,11 @@ MapsManagerNode::on_cleanup()
 }
 
 void
-MapsManagerNode::cycle(crom::Cycle & cycle, NavState & nav_state)
+MapsManagerNode::cycle(crom::Cycle & cycle)
 {
   // get_all() returns a copy, so the plugins stay alive for the whole cycle.
   for (auto & map_manager : maps_managers_.get_all()) {
-    map_manager->internal_update(cycle, nav_state);
+    map_manager->internal_update(cycle);
   }
 }
 

@@ -51,9 +51,8 @@ public:
    *
    * This method will be called by the system's ControllerNode to run the control algorithm.
    *
-   * @param nav_state The current state of the navigation system.
    */
-  void update_rt(crom::Cycle & cycle, NavState & nav_state) override;
+  void update_rt(crom::Cycle & cycle) override;
 
 private:
   /**

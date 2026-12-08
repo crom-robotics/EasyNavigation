@@ -100,21 +100,7 @@ public:
            t == "sensor_msgs/msg/PointCloud2";
   }
 
-  PointPerception()
-  {
-    [[maybe_unused]] static const bool _ = [] {
-        ::easynav::NavState::register_printer<PointPerception>(
-          [](const PointPerception & perception) {
-            std::ostringstream ret;
-            ret << "{ " << to_seconds(perception.stamp)
-                << " } PointPerception with " << perception.data.size()
-                << " points in frame [" << perception.frame_id
-                << "] with ts " << to_seconds(perception.stamp) << "\n";
-            return ret.str();
-          });
-        return true;
-      }();
-  }
+  PointPerception() = default;
 
   PointPerception(const PointPerception & other)
   {
@@ -327,7 +313,7 @@ public:
   static constexpr std::size_t kCloudCapacity = 16 * 1024 * 1024;
 
   void on_initialize() override;
-  void cycle_rt(crom::Cycle & cycle, NavState & nav_state) override;
+  void cycle_rt(crom::Cycle & cycle) override;
 
   std::shared_ptr<PerceptionBase> get_perception() const override {return perception_data_;}
 
