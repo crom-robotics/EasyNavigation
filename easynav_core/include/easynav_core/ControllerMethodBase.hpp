@@ -18,7 +18,10 @@
 #ifndef EASYNAV_CORE__CONTROLLERMETHODBASE_HPP_
 #define EASYNAV_CORE__CONTROLLERMETHODBASE_HPP_
 
+#include <optional>
 #include <string>
+
+#include "geometry_msgs/msg/twist_stamped.hpp"
 
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_core/MethodBase.hpp"
@@ -43,7 +46,10 @@ public:
    * plugin. A method that throws does not bring EasyNav down: the robot is stopped instead of
    * being sent the last command again.
    */
-  void internal_update_rt(crom::Cycle & cycle, NavState & nav_state);
+  /// @return The command it gave (set_command()); a stop if update_rt() failed; nothing if
+  /// it gave none.
+  std::optional<geometry_msgs::msg::TwistStamped> internal_update_rt(
+    crom::Cycle & cycle, NavState & nav_state);
 
   /// @brief Who owns the robot limits: the controller node. Null: the defaults.
   void set_robot_limits_provider(RobotLimitsProvider * provider) {limits_provider_ = provider;}
@@ -56,6 +62,10 @@ public:
   RobotLimits get_robot_limits(const LegacyRobotLimitNames & legacy = {});
 
 protected:
+  /// @brief The velocity command of this update: what the node proposes to its mux. Only from
+  /// update_rt().
+  void set_command(const geometry_msgs::msg::TwistStamped & cmd) {command_ = cmd;}
+
   /**
    * @brief Reads a deprecated parameter of this plugin, if it was given, and warns.
    * @param name Its name, relative to the plugin.
@@ -77,6 +87,7 @@ private:
   bool read_deprecated_parameter(const std::string & name, double & value);
 
   RobotLimitsProvider * limits_provider_ {nullptr};
+  std::optional<geometry_msgs::msg::TwistStamped> command_;
 };
 
 }  // namespace easynav

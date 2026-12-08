@@ -29,6 +29,7 @@
 
 #include "pluginlib/class_loader.hpp"
 
+#include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "sensor_msgs/msg/point_cloud2.hpp"
 
 #include "easynav_common/types/NavState.hpp"
@@ -50,7 +51,7 @@ namespace easynav
  * There are no callbacks. In each real-time cycle of the node (its cycles "rt") every
  * handler looks at what arrived on its input, and the node checks how old each perception
  * is: one older than "forget_time" (s) is not valid any more, and nobody uses it until new
- * data arrives ("diagnostics.sensors" tells which). In its main cycles the node publishes
+ * data arrives ("/diagnostics" tells which). In its main cycles the node publishes
  * the points of every sensor together, on "sensors_node/perceptions", while somebody reads.
  */
 class SensorsNode : public NodeBase
@@ -91,6 +92,8 @@ private:
     const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, NavState & nav_state);
 
   std::vector<DataState> data_states_;
+  // How up to date the sensors are, when it changes: "/diagnostics".
+  std::optional<crom::Out<diagnostic_msgs::msg::DiagnosticArray>> diagnostics_;
   bool data_age_reported_ {false};
 
   // The points of every sensor, in the frame of the robot, for whoever looks.

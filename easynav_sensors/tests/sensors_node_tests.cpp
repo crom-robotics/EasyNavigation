@@ -22,6 +22,7 @@
 
 #include "gtest/gtest.h"
 
+#include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "diagnostic_msgs/msg/diagnostic_status.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
@@ -37,6 +38,7 @@
 #include "easynav_sensors/types/OdometryPerception.hpp"
 #include "easynav_sensors/types/PointPerception.hpp"
 
+using diagnostic_msgs::msg::DiagnosticArray;
 using diagnostic_msgs::msg::DiagnosticStatus;
 using easynav::SensorsNode;
 using easynav::testing::in_cycles;
@@ -87,10 +89,16 @@ protected:
     return now;
   }
 
-  std::optional<DiagnosticStatus> diagnostic() const
+  // The last status of the sensors published on "/diagnostics", if any.
+  std::optional<DiagnosticStatus> diagnostic()
   {
-    if (!nav_state_.has("diagnostics.sensors")) {return std::nullopt;}
-    return nav_state_.get<DiagnosticStatus>("diagnostics.sensors");
+    diagnostics_.drain(
+      [&](const DiagnosticArray & array, const crom::SampleInfo &) {
+        for (const auto & status : array.status) {
+          if (status.name == "sensors") {last_diagnostic_ = status;}
+        }
+      });
+    return last_diagnostic_;
   }
 
   std::shared_ptr<easynav::PointPerception> laser() const
@@ -102,6 +110,8 @@ protected:
   easynav::NavState nav_state_;
   // Whoever drives the sensors, in the test.
   crom::Component driver_ {"driver", "/", Parameters().arguments()};
+  crom::In<DiagnosticArray> diagnostics_ {driver_.connect<DiagnosticArray>("/diagnostics")};
+  std::optional<DiagnosticStatus> last_diagnostic_;
 };
 
 TEST_F(SensorsNodeTest, ItIsTheComponentSensorsNode)

@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <thread>
+#include <vector>
+
 #include "gtest/gtest.h"
 
 #include "geometry_msgs/msg/twist_stamped.hpp"
@@ -36,24 +39,24 @@ geometry_msgs::msg::TwistStamped cmd(double vx)
 TEST(VelocityMuxTest, PriorityIsOverrideThenTakeoverThenController)
 {
   VelocityMux mux;
-  easynav::NavState nav_state;
-
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
-  auto sel = mux.select(nav_state);
+  mux.propose(VelocitySource::CONTROLLER, cmd(0.5));
+  auto sel = mux.select(false);
   EXPECT_EQ(sel.choice, VelocityMux::Choice::CONTROLLER);
   EXPECT_DOUBLE_EQ(sel.cmd.twist.linear.x, 0.5);
   EXPECT_TRUE(sel.smooth);
+  EXPECT_TRUE(sel.fresh);
 
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
-  easynav::velocity_command::propose(nav_state, VelocitySource::TAKEOVER, cmd(-0.1));
-  sel = mux.select(nav_state);
+  mux.propose(VelocitySource::CONTROLLER, cmd(0.5));
+  mux.propose(VelocitySource::TAKEOVER, cmd(-0.1));
+  sel = mux.select(false);
   EXPECT_EQ(sel.choice, VelocityMux::Choice::TAKEOVER);
   EXPECT_DOUBLE_EQ(sel.cmd.twist.linear.x, -0.1);
+  EXPECT_TRUE(sel.smooth);
 
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
-  easynav::velocity_command::propose(nav_state, VelocitySource::TAKEOVER, cmd(-0.1));
-  easynav::velocity_command::propose(nav_state, VelocitySource::OVERRIDE, cmd(0.0));
-  sel = mux.select(nav_state);
+  mux.propose(VelocitySource::CONTROLLER, cmd(0.5));
+  mux.propose(VelocitySource::TAKEOVER, cmd(-0.1));
+  mux.propose(VelocitySource::OVERRIDE, cmd(0.0));
+  sel = mux.select(false);
   EXPECT_EQ(sel.choice, VelocityMux::Choice::OVERRIDE);
   EXPECT_DOUBLE_EQ(sel.cmd.twist.linear.x, 0.0);
   EXPECT_FALSE(sel.smooth) << "an override must not be smoothed";
@@ -62,185 +65,158 @@ TEST(VelocityMuxTest, PriorityIsOverrideThenTakeoverThenController)
 TEST(VelocityMuxTest, PauseCommandsZeroOverTheController)
 {
   VelocityMux mux;
-  easynav::NavState nav_state;
-  nav_state.set("navigation_paused", true);
-
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
-  const auto sel = mux.select(nav_state);
+  auto proposed = cmd(0.5);
+  proposed.header.frame_id = "base";
+  mux.propose(VelocitySource::CONTROLLER, proposed);
+  const auto sel = mux.select(true);
   EXPECT_EQ(sel.choice, VelocityMux::Choice::PAUSED);
-  EXPECT_DOUBLE_EQ(sel.cmd.twist.linear.x, 0.0);
+  EXPECT_EQ(sel.cmd.twist, geometry_msgs::msg::Twist());
+  EXPECT_EQ(sel.cmd.header.frame_id, "base") << "the stop keeps the controller's header";
   EXPECT_TRUE(sel.smooth) << "pausing must brake within the limits";
+  EXPECT_TRUE(sel.fresh) << "the controller is alive: no command timeout";
+}
+
+TEST(VelocityMuxTest, PausedWithNobodyProposingTheTargetIsAStopButNothingNew)
+{
+  VelocityMux mux;
+  mux.propose(VelocitySource::CONTROLLER, cmd(0.5));
+  ASSERT_EQ(mux.select(false).choice, VelocityMux::Choice::CONTROLLER);
+  const auto sel = mux.select(true);
+  EXPECT_EQ(sel.choice, VelocityMux::Choice::PAUSED);
+  EXPECT_EQ(sel.cmd.twist, geometry_msgs::msg::Twist());
+  EXPECT_FALSE(sel.fresh);
+}
+
+TEST(VelocityMuxTest, PauseDoesNotStopATakeoverNorAnOverride)
+{
+  VelocityMux mux;
+  mux.propose(VelocitySource::CONTROLLER, cmd(1.0));
+  mux.propose(VelocitySource::TAKEOVER, cmd(-0.2));
+  auto sel = mux.select(true);
+  EXPECT_EQ(sel.choice, VelocityMux::Choice::TAKEOVER);
+  EXPECT_DOUBLE_EQ(sel.cmd.twist.linear.x, -0.2);
+  EXPECT_TRUE(sel.smooth);
+
+  mux.propose(VelocitySource::OVERRIDE, cmd(0.3));
+  sel = mux.select(true);
+  EXPECT_EQ(sel.choice, VelocityMux::Choice::OVERRIDE);
+  EXPECT_DOUBLE_EQ(sel.cmd.twist.linear.x, 0.3);
 }
 
 TEST(VelocityMuxTest, ProposalsAreConsumedAndTheLastTargetIsKept)
 {
   VelocityMux mux;
-  easynav::NavState nav_state;
+  EXPECT_FALSE(mux.select(false).fresh) << "nothing proposed yet";
+  EXPECT_EQ(mux.select(false).cmd.twist, geometry_msgs::msg::Twist());
 
-  easynav::velocity_command::propose(nav_state, VelocitySource::TAKEOVER, cmd(-0.1));
-  EXPECT_TRUE(mux.select(nav_state).fresh);
+  mux.propose(VelocitySource::TAKEOVER, cmd(-0.1));
+  EXPECT_TRUE(mux.select(false).fresh);
 
   // Nothing new this cycle: same target, not fresh, and the proposal did not linger.
-  const auto sel = mux.select(nav_state);
+  const auto sel = mux.select(false);
   EXPECT_FALSE(sel.fresh);
   EXPECT_EQ(sel.choice, VelocityMux::Choice::NONE);
   EXPECT_DOUBLE_EQ(sel.cmd.twist.linear.x, -0.1);
-  EXPECT_FALSE(
-    easynav::velocity_command::peek(nav_state, VelocitySource::TAKEOVER).has_value());
 }
 
-TEST(VelocityCommandTest, PeekDoesNotConsumeTakeDoes)
+TEST(VelocityMuxTest, EachSourceHasItsOwnSlotAndTheLatestProposalWins)
 {
-  easynav::NavState nav_state;
-  EXPECT_FALSE(easynav::velocity_command::peek(nav_state, VelocitySource::CONTROLLER));
-  EXPECT_FALSE(easynav::velocity_command::take(nav_state, VelocitySource::CONTROLLER));
-
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.4));
-  ASSERT_TRUE(easynav::velocity_command::peek(nav_state, VelocitySource::CONTROLLER));
-  ASSERT_TRUE(easynav::velocity_command::peek(nav_state, VelocitySource::CONTROLLER));
-  const auto taken = easynav::velocity_command::take(nav_state, VelocitySource::CONTROLLER);
-  ASSERT_TRUE(taken);
-  EXPECT_DOUBLE_EQ(taken->twist.linear.x, 0.4);
-  EXPECT_FALSE(easynav::velocity_command::take(nav_state, VelocitySource::CONTROLLER));
-  EXPECT_FALSE(easynav::velocity_command::peek(nav_state, VelocitySource::CONTROLLER));
-}
-
-TEST(VelocityCommandTest, EachSourceHasItsOwnSlotAndTheLatestProposalWins)
-{
-  easynav::NavState nav_state;
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.1));
-  easynav::velocity_command::propose(nav_state, VelocitySource::TAKEOVER, cmd(0.2));
-  easynav::velocity_command::propose(nav_state, VelocitySource::OVERRIDE, cmd(0.3));
-  easynav::velocity_command::propose(nav_state, VelocitySource::TAKEOVER, cmd(0.25));
-
-  EXPECT_DOUBLE_EQ(
-    easynav::velocity_command::take(nav_state, VelocitySource::CONTROLLER)->twist.linear.x, 0.1);
-  EXPECT_DOUBLE_EQ(
-    easynav::velocity_command::take(nav_state, VelocitySource::TAKEOVER)->twist.linear.x, 0.25);
-  EXPECT_DOUBLE_EQ(
-    easynav::velocity_command::take(nav_state, VelocitySource::OVERRIDE)->twist.linear.x, 0.3);
-}
-
-TEST(VelocityMuxTest, TakeoverWinsOverPause)
-{
-  easynav::NavState nav_state;
-  nav_state.set("navigation_paused", true);
   VelocityMux mux;
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(1.0));
-  easynav::velocity_command::propose(nav_state, VelocitySource::TAKEOVER, cmd(-0.2));
+  mux.propose(VelocitySource::CONTROLLER, cmd(0.1));
+  mux.propose(VelocitySource::TAKEOVER, cmd(0.2));
+  mux.propose(VelocitySource::TAKEOVER, cmd(0.25));
+  EXPECT_DOUBLE_EQ(mux.select(false).cmd.twist.linear.x, 0.25);
+  // The controller's proposal was taken too, and is not used later.
+  EXPECT_FALSE(mux.select(false).fresh);
 
-  const auto sel = mux.select(nav_state);
-  EXPECT_EQ(sel.choice, VelocityMux::Choice::TAKEOVER);
-  EXPECT_DOUBLE_EQ(sel.cmd.twist.linear.x, -0.2);
-  EXPECT_TRUE(sel.smooth);
+  mux.propose(VelocitySource::CONTROLLER, cmd(0.1));
+  mux.propose(VelocitySource::CONTROLLER, cmd(0.15));
+  EXPECT_DOUBLE_EQ(mux.select(false).cmd.twist.linear.x, 0.15);
 }
 
 TEST(VelocityMuxTest, SequenceOfSources)
 {
   // controller -> takeover -> override -> nothing -> controller
-  easynav::NavState nav_state;
   VelocityMux mux;
 
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
-  EXPECT_EQ(mux.select(nav_state).choice, VelocityMux::Choice::CONTROLLER);
+  mux.propose(VelocitySource::CONTROLLER, cmd(0.5));
+  EXPECT_EQ(mux.select(false).choice, VelocityMux::Choice::CONTROLLER);
 
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
-  easynav::velocity_command::propose(nav_state, VelocitySource::TAKEOVER, cmd(-0.1));
-  EXPECT_EQ(mux.select(nav_state).choice, VelocityMux::Choice::TAKEOVER);
+  mux.propose(VelocitySource::CONTROLLER, cmd(0.5));
+  mux.propose(VelocitySource::TAKEOVER, cmd(-0.1));
+  EXPECT_EQ(mux.select(false).choice, VelocityMux::Choice::TAKEOVER);
 
-  easynav::velocity_command::propose(nav_state, VelocitySource::OVERRIDE, cmd(0.0));
-  const auto over = mux.select(nav_state);
+  mux.propose(VelocitySource::OVERRIDE, cmd(0.0));
+  const auto over = mux.select(false);
   EXPECT_EQ(over.choice, VelocityMux::Choice::OVERRIDE);
   EXPECT_FALSE(over.smooth);
 
   // Nothing proposed: the last target is kept, not fresh.
-  const auto none = mux.select(nav_state);
+  const auto none = mux.select(false);
   EXPECT_EQ(none.choice, VelocityMux::Choice::NONE);
   EXPECT_FALSE(none.fresh);
   EXPECT_DOUBLE_EQ(none.cmd.twist.linear.x, 0.0);
 
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
-  const auto back = mux.select(nav_state);
+  mux.propose(VelocitySource::CONTROLLER, cmd(0.5));
+  const auto back = mux.select(false);
   EXPECT_EQ(back.choice, VelocityMux::Choice::CONTROLLER);
   EXPECT_DOUBLE_EQ(back.cmd.twist.linear.x, 0.5);
 }
 
-namespace
+TEST(VelocityMuxTest, AfterAPauseNothingOldIsResumed)
 {
-
-void propose_all(easynav::NavState & nav_state)
-{
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
-  easynav::velocity_command::propose(nav_state, VelocitySource::TAKEOVER, cmd(-0.1));
-  easynav::velocity_command::propose(nav_state, VelocitySource::OVERRIDE, cmd(0.2));
-}
-
-}  // namespace
-
-TEST(VelocityMuxTest, InhibitedMotionBrakesOverEverySource)
-{
+  // controller -> paused -> resumed with no new proposal -> controller
   VelocityMux mux;
-  easynav::NavState nav_state;
-  nav_state.set(easynav::kInhibitMotionKey, true);
-  propose_all(nav_state);
+  mux.propose(VelocitySource::CONTROLLER, cmd(0.5));
+  ASSERT_EQ(mux.select(false).choice, VelocityMux::Choice::CONTROLLER);
+  mux.propose(VelocitySource::CONTROLLER, cmd(0.5));
+  ASSERT_EQ(mux.select(true).choice, VelocityMux::Choice::PAUSED);
 
-  const auto sel = mux.select(nav_state);
-  EXPECT_EQ(sel.choice, VelocityMux::Choice::INHIBITED);
-  EXPECT_EQ(sel.cmd.twist, geometry_msgs::msg::Twist());
-  EXPECT_TRUE(sel.smooth) << "the robot is still moving: it brakes within the limits";
-  EXPECT_TRUE(sel.fresh);
-  for (const auto source :
-    {VelocitySource::CONTROLLER, VelocitySource::TAKEOVER, VelocitySource::OVERRIDE})
-  {
-    EXPECT_FALSE(easynav::velocity_command::peek(nav_state, source).has_value());
-  }
-  EXPECT_FALSE(mux.select(nav_state).fresh) << "nothing new";
-}
+  const auto resumed = mux.select(false);
+  EXPECT_EQ(resumed.choice, VelocityMux::Choice::NONE);
+  EXPECT_EQ(resumed.cmd.twist, geometry_msgs::msg::Twist()) << "the last target is the stop";
 
-TEST(VelocityMuxTest, InhibitedMotionIsFreshOnEntryAndWhileTheControllerProposes)
-{
-  VelocityMux mux;
-  easynav::NavState nav_state;
-  nav_state.set(easynav::kInhibitMotionKey, true);
-
-  EXPECT_TRUE(mux.select(nav_state).fresh) << "entering it is a new (zero) target";
-  EXPECT_FALSE(mux.select(nav_state).fresh) << "nothing new";
-
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
-  EXPECT_TRUE(mux.select(nav_state).fresh) << "the controller is alive: no command timeout";
-
-  mux.reset();
-  EXPECT_TRUE(mux.select(nav_state).fresh) << "after a reset, it is entered again";
-}
-
-TEST(VelocityMuxTest, AfterInhibitedMotionNothingOldIsResumed)
-{
-  // controller -> inhibited -> released with no new proposal -> controller
-  VelocityMux mux;
-  easynav::NavState nav_state;
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
-  ASSERT_EQ(mux.select(nav_state).choice, VelocityMux::Choice::CONTROLLER);
-
-  nav_state.set(easynav::kInhibitMotionKey, true);
-  propose_all(nav_state);
-  ASSERT_EQ(mux.select(nav_state).choice, VelocityMux::Choice::INHIBITED);
-
-  nav_state.set(easynav::kInhibitMotionKey, false);
-  const auto released = mux.select(nav_state);
-  EXPECT_EQ(released.choice, VelocityMux::Choice::NONE);
-  EXPECT_EQ(released.cmd.twist, geometry_msgs::msg::Twist()) << "the last target is the stop";
-
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.4));
-  const auto back = mux.select(nav_state);
+  mux.propose(VelocitySource::CONTROLLER, cmd(0.4));
+  const auto back = mux.select(false);
   EXPECT_EQ(back.choice, VelocityMux::Choice::CONTROLLER);
   EXPECT_DOUBLE_EQ(back.cmd.twist.linear.x, 0.4);
 }
 
-TEST(VelocityMuxTest, NotInhibitedNothingChanges)
+TEST(VelocityMuxTest, ResetForgetsTheTargetAndWhatWasProposed)
 {
   VelocityMux mux;
-  easynav::NavState nav_state;
-  nav_state.set(easynav::kInhibitMotionKey, false);
-  easynav::velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd(0.5));
-  EXPECT_EQ(mux.select(nav_state).choice, VelocityMux::Choice::CONTROLLER);
+  mux.propose(VelocitySource::CONTROLLER, cmd(0.5));
+  ASSERT_TRUE(mux.select(false).fresh);
+  mux.propose(VelocitySource::OVERRIDE, cmd(0.9));
+  mux.reset();
+  const auto sel = mux.select(false);
+  EXPECT_FALSE(sel.fresh);
+  EXPECT_EQ(sel.choice, VelocityMux::Choice::NONE);
+  EXPECT_EQ(sel.cmd.twist, geometry_msgs::msg::Twist());
+}
+
+TEST(VelocityMuxTest, ProposalsFromAnotherThreadAreNeitherLostNorTorn)
+{
+  // Every proposal carries the same value in two fields: a torn one would differ.
+  VelocityMux mux;
+  constexpr int kProposals = 20000;
+  std::thread proposer([&]() {
+      for (int i = 1; i <= kProposals; ++i) {
+        auto c = cmd(i);
+        c.twist.angular.z = i;
+        mux.propose(VelocitySource::TAKEOVER, c);
+      }
+    });
+  double last = 0.0;
+  int fresh = 0;
+  while (last < kProposals) {
+    const auto sel = mux.select(false);
+    ASSERT_DOUBLE_EQ(sel.cmd.twist.linear.x, sel.cmd.twist.angular.z);
+    ASSERT_GE(sel.cmd.twist.linear.x, last) << "never an older one";
+    last = sel.cmd.twist.linear.x;
+    fresh += sel.fresh ? 1 : 0;
+  }
+  proposer.join();
+  EXPECT_GE(fresh, 1);
+  EXPECT_DOUBLE_EQ(last, kProposals) << "the latest one is never lost";
 }

@@ -15,39 +15,38 @@
 /// \file
 /// \brief Implementation of the VelocityMux class.
 
-#include <string>
+#include <cstddef>
+#include <utility>
 
 #include "easynav_controller/VelocityMux.hpp"
 
 namespace easynav
 {
 
-namespace
+void
+VelocityMux::propose(VelocitySource source, const geometry_msgs::msg::TwistStamped & cmd)
 {
-// Built once: select() runs every RT cycle, where no memory may be allocated.
-const std::string kNavigationPaused {"navigation_paused"};  // NOLINT(runtime/string)
-}  // namespace
+  std::lock_guard<std::mutex> lock(mutex_);
+  pending_[static_cast<std::size_t>(source)] = cmd;
+}
 
 VelocityMux::Selection
-VelocityMux::select(NavState & nav_state)
+VelocityMux::select(bool paused)
 {
   // Take every proposal, so none of them lingers into the next cycle.
-  const auto override_cmd = velocity_command::take(nav_state, VelocitySource::OVERRIDE);
-  const auto takeover = velocity_command::take(nav_state, VelocitySource::TAKEOVER);
-  const auto controller = velocity_command::take(nav_state, VelocitySource::CONTROLLER);
-  const bool paused = nav_state.has(kNavigationPaused) &&
-    nav_state.get_safe<bool>(kNavigationPaused);
-  const bool inhibited = nav_state.has(kInhibitMotionKey) &&
-    nav_state.get_safe<bool>(kInhibitMotionKey);
+  std::optional<geometry_msgs::msg::TwistStamped> override_cmd, takeover, controller;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    override_cmd = std::exchange(
+      pending_[static_cast<std::size_t>(VelocitySource::OVERRIDE)], std::nullopt);
+    takeover = std::exchange(
+      pending_[static_cast<std::size_t>(VelocitySource::TAKEOVER)], std::nullopt);
+    controller = std::exchange(
+      pending_[static_cast<std::size_t>(VelocitySource::CONTROLLER)], std::nullopt);
+  }
 
   Selection selection;
-  if (inhibited) {
-    // Nobody may command the robot: it brakes within the limits.
-    geometry_msgs::msg::TwistStamped stop;
-    stop.header = controller ? controller->header : last_target_.header;
-    const bool fresh = controller.has_value() || last_choice_ != Choice::INHIBITED;
-    selection = {stop, Choice::INHIBITED, fresh, true};
-  } else if (override_cmd) {
+  if (override_cmd) {
     selection = {*override_cmd, Choice::OVERRIDE, true, false};
   } else if (takeover) {
     selection = {*takeover, Choice::TAKEOVER, true, true};
@@ -64,6 +63,15 @@ VelocityMux::select(NavState & nav_state)
   last_target_ = selection.cmd;
   last_choice_ = selection.choice;
   return selection;
+}
+
+void
+VelocityMux::reset()
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  pending_ = {};
+  last_target_ = geometry_msgs::msg::TwistStamped();
+  last_choice_ = Choice::NONE;
 }
 
 }  // namespace easynav

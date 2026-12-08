@@ -19,8 +19,10 @@
 #include <utility>
 
 #include "diagnostic_msgs/msg/diagnostic_status.hpp"
+#include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "nav_msgs/msg/path.hpp"
 
+#include "easynav_common/Time.hpp"
 #include "easynav_planner/PlannerNode.hpp"
 
 namespace easynav
@@ -41,6 +43,8 @@ bool
 PlannerNode::on_configure()
 {
   if (!planner_.configure()) {return false;}
+  diagnostics_.emplace(
+    component().connect_out<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics"));
   plan_.emplace(
     component().connect_out<nav_msgs::msg::Path>("/plan",
       crom::Options::with_capacity(kPlanCapacity)));
@@ -51,6 +55,7 @@ bool
 PlannerNode::on_cleanup()
 {
   plan_.reset();
+  diagnostics_.reset();
   planner_.release();
   return true;
 }
@@ -125,8 +130,13 @@ PlannerNode::check_path(nav_msgs::msg::Path & path, NavState & nav_state)
     status.message = "The planner produced a non-finite path: discarded";
     component().error(status.message);
   }
-  nav_state.set("diagnostics.path", status);
-  nav_state.add_to_group("diagnostics", "diagnostics.path");
+  (void)nav_state;
+  if (diagnostics_) {
+    diagnostic_msgs::msg::DiagnosticArray array;
+    array.header.stamp = to_stamp(component().now_ns());
+    array.status.push_back(status);
+    diagnostics_->set(array);
+  }
 }
 
 }  // namespace easynav

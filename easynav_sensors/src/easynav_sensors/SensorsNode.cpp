@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "diagnostic_msgs/msg/diagnostic_status.hpp"
+#include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "sensor_msgs/msg/point_cloud2.hpp"
 
 #include "easynav_common/TFInfo.hpp"
@@ -151,6 +152,8 @@ SensorsNode::on_configure()
     // Preallocated: checked every RT cycle.
     data_states_.assign(handler_list_.size(), DataState::NO_DATA);
     data_age_reported_ = false;
+    diagnostics_.emplace(
+      component().connect_out<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics"));
     // A writer of its own for each sensor of points, on the topic of its group.
     perception_outs_.clear();
     perception_outs_.resize(handler_list_.size());
@@ -316,8 +319,13 @@ SensorsNode::report_data_age(
   no_data_kv.value = no_data;
   status.values.push_back(no_data_kv);
 
-  nav_state.set("diagnostics.sensors", status);
-  nav_state.add_to_group("diagnostics", "diagnostics.sensors");
+  (void)nav_state;
+  if (diagnostics_) {
+    diagnostic_msgs::msg::DiagnosticArray array;
+    array.header.stamp = to_stamp(component().now_ns());
+    array.status.push_back(status);
+    diagnostics_->set(array);
+  }
 }
 
 void

@@ -26,6 +26,7 @@
 #include <string>
 
 #include "geometry_msgs/msg/twist.hpp"
+#include "easynav_interfaces/msg/navigation_state.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
 
 #include "easynav_common/types/NavState.hpp"
@@ -46,10 +47,11 @@ namespace easynav
  * It has two stages in the real-time sequence, each a kind of cycles of the component:
  *
  * - "rt": the controller plugin ("controller_types" names it) computes the command, at its
- *   rate ("<name>.rt_freq"). What it writes in "cmd_vel" is proposed as the command of the
- *   controller.
+ *   rate ("<name>.rt_freq"). The command it gives (set_command()) is proposed as the command
+ *   of the controller.
  * - "cmd_vel": in every real-time cycle, after the recovery system had its say, the command
- *   is selected (VelocityMux: override > takeover > pause > controller), smoothed within the
+ *   is selected (VelocityMux: override on "/cmd_vel_override" > takeover on
+ *   "/cmd_vel_takeover" > pause on "/navigation_state" > controller), smoothed within the
  *   robot limits (except an override) and published on "cmd_vel" (or "cmd_vel_stamped", see
  *   "use_cmd_vel_stamped"). This is the only place where a velocity command leaves EasyNav.
  *
@@ -74,7 +76,18 @@ public:
   [[nodiscard]] double get_rt_frequency() const {return controller_.frequency("rt_freq");}
 
   /// @brief One real-time cycle of the controller: it computes, and its command is proposed.
-  void cycle_rt(crom::Cycle & cycle, NavState & nav_state);
+  /// @return The command proposed in this cycle: none if the controller gave none, or the
+  /// one it gave is not new (same stamp as the last one).
+  std::optional<geometry_msgs::msg::TwistStamped> cycle_rt(
+    crom::Cycle & cycle, NavState & nav_state);
+
+  /// @brief Proposes \p source's command for the next publish_cmd_vel_rt(): what the node
+  /// does with the controller's command and with what arrives on the takeover and override
+  /// topics.
+  void propose(VelocitySource source, const geometry_msgs::msg::TwistStamped & cmd)
+  {
+    mux_.propose(source, cmd);
+  }
 
   /// @brief The alias of the loaded controller plugin, or empty if none.
   [[nodiscard]] std::string get_loaded_controller() const;
@@ -128,6 +141,11 @@ private:
   std::atomic<bool> stopping_ {false};
 
   VelocityMux mux_;
+  // What else proposes commands, and whether navigation is paused: read in the cycles that
+  // publish the command.
+  std::optional<crom::In<geometry_msgs::msg::TwistStamped>> takeover_in_;
+  std::optional<crom::In<geometry_msgs::msg::TwistStamped>> override_in_;
+  std::optional<crom::In<easynav_interfaces::msg::NavigationState>> navigation_in_;
   VelocitySmoother smoother_;
   // When the smoother last stepped, the last command of the controller that was taken as
   // new, and when somebody last proposed a command (time of the domain, ns).

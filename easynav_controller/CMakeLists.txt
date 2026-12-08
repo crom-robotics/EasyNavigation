@@ -11,6 +11,7 @@ find_package(easynav_common REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(crom_cpp REQUIRED)
 find_package(crom_geometry_msgs REQUIRED)
+find_package(easynav_interfaces REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
   src/easynav_controller/ControllerNode.cpp
@@ -27,6 +28,7 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
   pluginlib::pluginlib
   crom_cpp::crom_cpp
   crom::geometry_msgs
+  crom::easynav_interfaces
 )
 
 add_library(dummy_controller SHARED
@@ -79,5 +81,6 @@ ament_export_dependencies(
   pluginlib
   crom_cpp
   crom_geometry_msgs
+  easynav_interfaces
 )
 ament_package()

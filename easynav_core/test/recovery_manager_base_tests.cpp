@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -30,9 +31,7 @@
 #include "easynav_core/SystemActions.hpp"
 #include "easynav_core/VelocityCommand.hpp"
 
-using easynav::VelocitySource;
 using easynav::testing::in_cycles;
-namespace vc = easynav::velocity_command;
 
 namespace
 {
@@ -128,15 +127,26 @@ protected:
   std::shared_ptr<TestRecoveryManager> manager_;
   easynav::NavState nav_state_;
   std::int64_t cycle_now_ns_ {0};
+
+  // What the controller node takes: each proposal once.
+  using Twist = geometry_msgs::msg::TwistStamped;
+  static std::optional<Twist> take(crom::In<Twist> & in)
+  {
+    if (!in.updated()) {return std::nullopt;}
+    const Twist * cmd = in.get();
+    return cmd ? std::optional<Twist>(*cmd) : std::nullopt;
+  }
+  crom::Component controller_ {"controller_node"};
+  crom::In<Twist> takeover_ {controller_.connect<Twist>(easynav::kTakeoverVelocityTopic)};
+  crom::In<Twist> override_ {controller_.connect<Twist>(easynav::kOverrideVelocityTopic)};
 };
 
 TEST_F(RecoveryManagerBaseTest, NothingProposedByDefault)
 {
   EXPECT_FALSE(update_rt());
   EXPECT_EQ(manager_->updates_rt, 1);
-  EXPECT_FALSE(vc::peek(nav_state_, VelocitySource::TAKEOVER).has_value());
-  EXPECT_FALSE(vc::peek(nav_state_, VelocitySource::OVERRIDE).has_value());
-  EXPECT_FALSE(vc::peek(nav_state_, VelocitySource::CONTROLLER).has_value());
+  EXPECT_FALSE(takeover_.updated());
+  EXPECT_FALSE(override_.updated());
 }
 
 TEST_F(RecoveryManagerBaseTest, CommandVelocityGoesToTakeover)
@@ -144,12 +154,11 @@ TEST_F(RecoveryManagerBaseTest, CommandVelocityGoesToTakeover)
   manager_->rt_action = TestRecoveryManager::Rt::TAKEOVER;
   EXPECT_TRUE(update_rt());
 
-  auto takeover = vc::take(nav_state_, VelocitySource::TAKEOVER);
+  auto takeover = take(takeover_);
   ASSERT_TRUE(takeover.has_value());
   EXPECT_DOUBLE_EQ(takeover->twist.linear.x, 0.2);
   EXPECT_DOUBLE_EQ(takeover->twist.angular.z, 0.1);
-  EXPECT_FALSE(vc::peek(nav_state_, VelocitySource::OVERRIDE).has_value());
-  EXPECT_FALSE(vc::peek(nav_state_, VelocitySource::CONTROLLER).has_value());
+  EXPECT_FALSE(override_.updated());
 }
 
 TEST_F(RecoveryManagerBaseTest, OverrideVelocityGoesToOverride)
@@ -157,22 +166,22 @@ TEST_F(RecoveryManagerBaseTest, OverrideVelocityGoesToOverride)
   manager_->rt_action = TestRecoveryManager::Rt::OVERRIDE;
   EXPECT_TRUE(update_rt());
 
-  auto override_cmd = vc::take(nav_state_, VelocitySource::OVERRIDE);
+  auto override_cmd = take(override_);
   ASSERT_TRUE(override_cmd.has_value());
   EXPECT_DOUBLE_EQ(override_cmd->twist.linear.x, -0.1);
-  EXPECT_FALSE(vc::peek(nav_state_, VelocitySource::TAKEOVER).has_value());
+  EXPECT_FALSE(takeover_.updated());
 }
 
 TEST_F(RecoveryManagerBaseTest, AProposalIsTakenOnce)
 {
   manager_->rt_action = TestRecoveryManager::Rt::TAKEOVER;
   EXPECT_TRUE(update_rt());
-  EXPECT_TRUE(vc::peek(nav_state_, VelocitySource::TAKEOVER).has_value());
-  EXPECT_TRUE(vc::take(nav_state_, VelocitySource::TAKEOVER).has_value());
-  EXPECT_FALSE(vc::take(nav_state_, VelocitySource::TAKEOVER).has_value());
+  EXPECT_TRUE(takeover_.updated());
+  EXPECT_TRUE(take(takeover_).has_value());
+  EXPECT_FALSE(take(takeover_).has_value());
   // Proposed again in the next cycle, it is there again.
   EXPECT_TRUE(update_rt());
-  EXPECT_TRUE(vc::take(nav_state_, VelocitySource::TAKEOVER).has_value());
+  EXPECT_TRUE(take(takeover_).has_value());
 }
 
 TEST_F(RecoveryManagerBaseTest, AnExceptionInUpdateRtStopsTheRobot)
@@ -184,7 +193,7 @@ TEST_F(RecoveryManagerBaseTest, AnExceptionInUpdateRtStopsTheRobot)
   manager_->rt_action = TestRecoveryManager::Rt::THROW_STD;
   EXPECT_TRUE(update_rt()) << "failing safe counts as commanding the robot";
 
-  auto stop = vc::take(nav_state_, VelocitySource::OVERRIDE);
+  auto stop = take(override_);
   ASSERT_TRUE(stop.has_value());
   EXPECT_EQ(stop->twist, geometry_msgs::msg::Twist());
   EXPECT_EQ(stop->header.frame_id, "base");
@@ -198,7 +207,7 @@ TEST_F(RecoveryManagerBaseTest, EveryKindOfStdExceptionIsContained)
 {
   manager_->rt_action = TestRecoveryManager::Rt::THROW_OTHER;
   EXPECT_NO_THROW(EXPECT_TRUE(update_rt()));
-  EXPECT_TRUE(vc::peek(nav_state_, VelocitySource::OVERRIDE).has_value());
+  EXPECT_TRUE(override_.updated());
   // And the manager keeps being called.
   manager_->rt_action = TestRecoveryManager::Rt::NOTHING;
   EXPECT_FALSE(update_rt());
@@ -211,7 +220,7 @@ TEST_F(RecoveryManagerBaseTest, AnExceptionInUpdateDoesNotEscape)
   EXPECT_NO_THROW(update());
   EXPECT_NO_THROW(update());
   EXPECT_EQ(manager_->updates, 2);
-  EXPECT_FALSE(vc::peek(nav_state_, VelocitySource::OVERRIDE).has_value()) << "nothing to stop";
+  EXPECT_FALSE(override_.updated()) << "nothing to stop";
 }
 
 TEST_F(RecoveryManagerBaseTest, TheUpdateSeesTheTimeOfItsCycle)

@@ -25,6 +25,7 @@
 
 #include "gtest/gtest.h"
 
+#include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "diagnostic_msgs/msg/diagnostic_status.hpp"
 #include "nav_msgs/msg/path.hpp"
 
@@ -33,6 +34,7 @@
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_planner/PlannerNode.hpp"
 
+using diagnostic_msgs::msg::DiagnosticArray;
 using diagnostic_msgs::msg::DiagnosticStatus;
 using easynav::testing::Parameters;
 
@@ -71,10 +73,19 @@ protected:
     return seen ? std::optional<nav_msgs::msg::Path>(*seen) : std::nullopt;
   }
 
-  std::optional<DiagnosticStatus> diagnostic() const
+  // The last status of the path published on "/diagnostics", if any; counts how many came.
+  std::optional<DiagnosticStatus> diagnostic()
   {
-    if (!nav_state_->has("diagnostics.path")) {return std::nullopt;}
-    return nav_state_->get<DiagnosticStatus>("diagnostics.path");
+    diagnostics_.drain(
+      [&](const DiagnosticArray & array, const crom::SampleInfo &) {
+        for (const auto & status : array.status) {
+          if (status.name == "path") {
+            last_diagnostic_ = status;
+            ++reports_;
+          }
+        }
+      });
+    return last_diagnostic_;
   }
 
   easynav::testing::Domain domain_;
@@ -82,6 +93,9 @@ protected:
   std::shared_ptr<easynav::NavState> nav_state_ = std::make_shared<easynav::NavState>();
   crom::Component controller_ {"controller_node", "/", Parameters().arguments()};
   crom::In<nav_msgs::msg::Path> plan_ {controller_.connect<nav_msgs::msg::Path>("/plan")};
+  crom::In<DiagnosticArray> diagnostics_ {controller_.connect<DiagnosticArray>("/diagnostics")};
+  std::optional<DiagnosticStatus> last_diagnostic_;
+  std::size_t reports_ {0};
 };
 
 TEST_F(PlannerPathCheckTest, AFinitePathIsPublishedAndNotReported)
@@ -128,11 +142,19 @@ TEST_F(PlannerPathCheckTest, AFinitePathAgainIsReportedOkOnce)
   EXPECT_EQ(plan()->poses.size(), 2u);
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
 
-  auto marked = diagnostic().value();
-  marked.message = "marker";
-  nav_state_->set("diagnostics.path", marked);
-  give({0.0, 1.0});
-  EXPECT_EQ(diagnostic()->message, "marker") << "only changes are reported";
+  // Only changes are reported: each give is looked at before the next.
+  const auto reports = reports_;
+  for (const auto & xs : std::vector<std::vector<double>>{{0.0, 1.0}, {0.0, 2.0}}) {
+    give(xs);
+    diagnostic();
+  }
+  EXPECT_EQ(reports_, reports);
+  for (int i = 0; i < 2; ++i) {
+    give({std::nan("")});
+    diagnostic();
+  }
+  EXPECT_EQ(reports_, reports + 1);
+  EXPECT_EQ(last_diagnostic_->level, DiagnosticStatus::ERROR);
 }
 
 TEST_F(PlannerPathCheckTest, AnEmptyPathIsPublishedAndIsNotThePlannersFault)

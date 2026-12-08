@@ -155,17 +155,19 @@ public:
   // Fails in the cycles whose number (from 1) is a multiple of this; 0: never.
   int fail_every {0};
   int updates {0};
+  bool gives_nothing {false};
 
   using ControllerMethodBase::get_deprecated_parameter;
 
 protected:
-  void update_rt(crom::Cycle & cycle, NavState & nav_state) override
+  void update_rt(crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state) override
   {
     ++updates;
+    if (gives_nothing) {return;}
     geometry_msgs::msg::TwistStamped cmd;
     cmd.header.stamp = easynav::to_stamp(cycle.now_ns());
     cmd.twist.linear.x = 0.4;
-    nav_state.set("cmd_vel", cmd);
+    set_command(cmd);
     if (fail_every > 0 && updates % fail_every == 0) {throw std::runtime_error("no solution");}
     act(does, "update_rt");
   }
@@ -403,10 +405,10 @@ TEST_F(CoreMethodTest, UpdatesRunInTheirCycleAndSeeItsTime)
       localizer.internal_update(cycle, nav_state_);
       maps.internal_update(cycle, nav_state_);
       planner.internal_update(cycle, nav_state_);
-      controller.internal_update_rt(cycle, nav_state_);
-      const auto cmd = nav_state_.get_safe<geometry_msgs::msg::TwistStamped>("cmd_vel");
-      EXPECT_EQ(easynav::to_ns(cmd.header.stamp), cycle.now_ns());
-      EXPECT_DOUBLE_EQ(cmd.twist.linear.x, 0.4);
+      const auto cmd = controller.internal_update_rt(cycle, nav_state_);
+      ASSERT_TRUE(cmd.has_value());
+      EXPECT_EQ(easynav::to_ns(cmd->header.stamp), cycle.now_ns());
+      EXPECT_DOUBLE_EQ(cmd->twist.linear.x, 0.4);
     }, 4);
   // Every cycle, each of them once: when they run is decided outside.
   EXPECT_EQ(localizer.updates_rt, 4);
@@ -512,12 +514,12 @@ TEST_F(CoreMethodTest, AControllerThatFailsStopsTheRobot)
     controller.does = does;
     in_cycles(
       component, [&](crom::Cycle & cycle) {
-        controller.internal_update_rt(cycle, nav_state_);
-        // The command it wrote before failing is not the one that stays.
-        const auto cmd = nav_state_.get_safe<geometry_msgs::msg::TwistStamped>("cmd_vel");
-        EXPECT_EQ(cmd.twist, geometry_msgs::msg::Twist());
-        EXPECT_EQ(cmd.header.frame_id, "base");
-        EXPECT_EQ(easynav::to_ns(cmd.header.stamp), cycle.now_ns());
+        // The command it gave before failing is not the one that goes out: a stop.
+        const auto cmd = controller.internal_update_rt(cycle, nav_state_);
+        ASSERT_TRUE(cmd.has_value());
+        EXPECT_EQ(cmd->twist, geometry_msgs::msg::Twist());
+        EXPECT_EQ(cmd->header.frame_id, "base");
+        EXPECT_EQ(easynav::to_ns(cmd->header.stamp), cycle.now_ns());
       }, 2);
   }
 }
@@ -531,11 +533,32 @@ TEST_F(CoreMethodTest, AControllerRecoversInTheCycleAfterAFailure)
   std::vector<double> speeds;
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      controller.internal_update_rt(cycle, nav_state_);
-      speeds.push_back(
-        nav_state_.get_safe<geometry_msgs::msg::TwistStamped>("cmd_vel").twist.linear.x);
+      const auto cmd = controller.internal_update_rt(cycle, nav_state_);
+      speeds.push_back(cmd ? cmd->twist.linear.x : -1.0);
     }, 7);
   EXPECT_EQ(speeds, (std::vector<double>{0.4, 0.4, 0.0, 0.4, 0.4, 0.0, 0.4}));
+}
+
+TEST_F(CoreMethodTest, AControllerGivesItsCommandForOneUpdateOnly)
+{
+  auto & component = node();
+  TestController controller;
+  controller.initialize(component, "controller");
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      EXPECT_TRUE(controller.internal_update_rt(cycle, nav_state_).has_value());
+    });
+  // An update that gives nothing proposes nothing, not the last one.
+  controller.gives_nothing = true;
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      EXPECT_FALSE(controller.internal_update_rt(cycle, nav_state_).has_value());
+    }, 2);
+  controller.gives_nothing = false;
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      EXPECT_TRUE(controller.internal_update_rt(cycle, nav_state_).has_value());
+    });
 }
 
 // ─── Robot limits ────────────────────────────────────────────────────────────────────────────

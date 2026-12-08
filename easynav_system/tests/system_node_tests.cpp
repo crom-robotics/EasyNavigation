@@ -306,17 +306,18 @@ TEST_F(SystemNodeTest, WhenItEndsTheRobotIsLeftStopped)
   SystemNode system(with_limits);
   crom::Component robot("robot", "/", Parameters().arguments());
   auto cmd_vel = robot.connect<geometry_msgs::msg::Twist>("cmd_vel");
+  auto takeover = robot.connect_out<geometry_msgs::msg::TwistStamped>(
+    easynav::kTakeoverVelocityTopic);
   std::atomic<double> top {0.0};
   std::thread driver([&] {
       // Something keeps commanding the robot, as a recovery behaviour would.
-      auto nav_state = system.get_nav_state();
       const auto deadline = std::chrono::steady_clock::now() + 10s;
       while (system.get_state() != State::FINALIZED &&
       std::chrono::steady_clock::now() < deadline)
       {
         geometry_msgs::msg::TwistStamped cmd;
         cmd.twist.linear.x = 0.5;
-        easynav::velocity_command::propose(*nav_state, easynav::VelocitySource::TAKEOVER, cmd);
+        takeover.set(cmd);
         if (const auto * twist = cmd_vel.get()) {
           top = std::max(top.load(), twist->linear.x);
         }

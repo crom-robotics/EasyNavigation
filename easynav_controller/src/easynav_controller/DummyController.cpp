@@ -36,7 +36,7 @@ void DummyController::update_rt(crom::Cycle & cycle, [[maybe_unused]] NavState &
   namespace chr = std::chrono;
   auto start = chr::steady_clock::now();
 
-  // Compute the current command: none. It commands nothing, so it writes no "cmd_vel".
+  // Compute the current command: none. It commands nothing, so it gives no command.
   cmd_vel_.header.stamp = to_stamp(cycle.now_ns());
   cmd_vel_.header.frame_id = get_tf_info().robot_footprint_frame;
   cmd_vel_.twist = geometry_msgs::msg::Twist();

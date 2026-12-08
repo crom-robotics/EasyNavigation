@@ -181,12 +181,6 @@ SystemNode::on_activate()
 bool
 SystemNode::on_deactivate()
 {
-  // Whatever command was left in the NavState is not for when EasyNav works again.
-  geometry_msgs::msg::TwistStamped stop;
-  stop.header.stamp = to_stamp(component().now_ns());
-  stop.header.frame_id = get_tf_info().robot_frame;
-  nav_state_->set("cmd_vel", stop);
-
   bool all = true;
   for (auto * node : nodes()) {
     component().info("Deactivating [%s]", node->get_name().c_str());

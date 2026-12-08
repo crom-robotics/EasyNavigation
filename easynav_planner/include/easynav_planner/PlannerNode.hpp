@@ -21,6 +21,9 @@
 #include <cstddef>
 #include <optional>
 
+#include "diagnostic_msgs/msg/diagnostic_array.hpp"
+#include "nav_msgs/msg/path.hpp"
+
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_core/NodeBase.hpp"
 #include "easynav_core/PlannerMethodBase.hpp"
@@ -70,6 +73,8 @@ private:
   void publish(const nav_msgs::msg::Path & path);
 
   std::optional<crom::Out<nav_msgs::msg::Path>> plan_;
+  // What goes wrong, for whoever looks: "/diagnostics".
+  std::optional<crom::Out<diagnostic_msgs::msg::DiagnosticArray>> diagnostics_;
 
   // Nothing until the first path that is not finite.
   std::optional<bool> last_path_finite_;

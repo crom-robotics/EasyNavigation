@@ -96,21 +96,6 @@ ControllerNode::ControllerNode(const NodeArguments & arguments)
       return ret.str();
     });
 
-  // "cmd_vel.proposal.<source>" slots.
-  NavState::register_printer<VelocityProposal>(
-    [](const VelocityProposal & proposal) {
-      const auto & twist = proposal.cmd;
-      std::ostringstream ret;
-
-      ret << "{ " << to_seconds(to_ns(twist.header.stamp)) << "} " <<
-        (proposal.pending ? "pending" : "taken") << " Twist with (" <<
-        twist.twist.linear.x << ", " <<
-        twist.twist.linear.y << ", " <<
-        twist.twist.linear.z << ") (" << twist.twist.angular.x << ", " <<
-        twist.twist.angular.y << ", " << twist.twist.angular.z << ")";
-
-      return ret.str();
-    });
 
   read_parameters();
 }
@@ -142,6 +127,12 @@ ControllerNode::on_configure()
       vel_pub_.emplace(component().connect_out<geometry_msgs::msg::Twist>("cmd_vel"));
     }
   }
+  takeover_in_.emplace(
+    component().connect<geometry_msgs::msg::TwistStamped>(kTakeoverVelocityTopic));
+  override_in_.emplace(
+    component().connect<geometry_msgs::msg::TwistStamped>(kOverrideVelocityTopic));
+  navigation_in_.emplace(
+    component().connect<easynav_interfaces::msg::NavigationState>("/navigation_state"));
 
   // The robot was left stopped (see stop_robot()).
   smoother_.reset();
@@ -194,25 +185,22 @@ ControllerNode::on_shutdown()
   on_cleanup();
 }
 
-void
+std::optional<geometry_msgs::msg::TwistStamped>
 ControllerNode::cycle_rt(crom::Cycle & cycle, NavState & nav_state)
 {
   // get() returns a copy, so the plugin stays alive for this call even if
   // it is released meanwhile.
   auto controller_method = controller_.get();
-  if (controller_method == nullptr) {return;}
+  if (controller_method == nullptr) {return std::nullopt;}
 
-  controller_method->internal_update_rt(cycle, nav_state);
-
-  // Controller plugins write their command to "cmd_vel": propose it if it is a new one.
-  if (nav_state.has("cmd_vel")) {
-    const auto cmd = nav_state.get_safe<geometry_msgs::msg::TwistStamped>("cmd_vel");
-    const std::int64_t stamp = to_ns(cmd.header.stamp);
-    if (!last_controller_stamp_ || stamp != *last_controller_stamp_) {
-      last_controller_stamp_ = stamp;
-      velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd);
-    }
-  }
+  // The command the plugin gave: proposed if it is a new one.
+  auto cmd = controller_method->internal_update_rt(cycle, nav_state);
+  if (!cmd) {return std::nullopt;}
+  const std::int64_t stamp = to_ns(cmd->header.stamp);
+  if (last_controller_stamp_ && stamp == *last_controller_stamp_) {return std::nullopt;}
+  last_controller_stamp_ = stamp;
+  mux_.propose(VelocitySource::CONTROLLER, *cmd);
+  return cmd;
 }
 
 std::string
@@ -231,7 +219,22 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle, NavState & nav_state)
   }
   const std::int64_t now = cycle.now_ns();
 
-  auto selection = mux_.select(nav_state);
+  // What the recovery proposed since the last cycle, each once; and whether it is paused.
+  bool paused = false;
+  try {
+    if (takeover_in_ && takeover_in_->updated()) {
+      if (const auto * cmd = takeover_in_->get()) {mux_.propose(VelocitySource::TAKEOVER, *cmd);}
+    }
+    if (override_in_ && override_in_->updated()) {
+      if (const auto * cmd = override_in_->get()) {mux_.propose(VelocitySource::OVERRIDE, *cmd);}
+    }
+    const auto * navigation = navigation_in_ ? navigation_in_->get() : nullptr;
+    paused = navigation != nullptr && navigation->paused;
+  } catch (const crom::Error & e) {
+    static crom::Throttle rarely(1s);
+    if (rarely()) {component().error("A velocity proposal could not be read: %s", e.what());}
+  }
+  auto selection = mux_.select(paused);
 
   // A command that is not finite never reaches the robot: it is stopped instead.
   if (!is_finite(selection.cmd.twist)) {

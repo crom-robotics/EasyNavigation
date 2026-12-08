@@ -93,9 +93,10 @@ ControllerMethodBase::read_deprecated_parameter(const std::string & name, double
   return true;
 }
 
-void
+std::optional<geometry_msgs::msg::TwistStamped>
 ControllerMethodBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_state)
 {
+  command_.reset();
   bool failed = false;
   try {
     update_rt(cycle, nav_state);
@@ -121,8 +122,9 @@ ControllerMethodBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_sta
     geometry_msgs::msg::TwistStamped zero_speed;
     zero_speed.header.stamp = to_stamp(cycle.now_ns());
     zero_speed.header.frame_id = get_tf_info().robot_frame;
-    nav_state.set("cmd_vel", zero_speed);
+    return zero_speed;
   }
+  return command_;
 }
 
 }  // namespace easynav

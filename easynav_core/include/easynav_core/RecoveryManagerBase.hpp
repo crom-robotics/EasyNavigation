@@ -19,6 +19,7 @@
 #define EASYNAV_CORE__RECOVERYMANAGERBASE_HPP_
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "geometry_msgs/msg/twist_stamped.hpp"
@@ -75,6 +76,9 @@ public:
   /// @brief Called when EasyNav is deactivated.
   virtual void on_deactivate() {}
 
+  /// @brief Also opens where it proposes velocity commands: here, never in a cycle.
+  void initialize(crom::Component & component, const std::string & plugin_name) override;
+
   /// @brief Set by the node that hosts this plugin (see SystemActions).
   void set_system_actions(std::weak_ptr<SystemActions> actions) {system_actions_ = actions;}
 
@@ -89,10 +93,12 @@ protected:
   virtual bool update_rt(
     [[maybe_unused]] crom::Cycle & cycle, [[maybe_unused]] NavState & nav_state) {return false;}
 
-  /// @brief Takes over the robot's motion this RT cycle (preferred over the controller).
+  /// @brief Takes over the robot's motion this RT cycle (preferred over the controller): on
+  /// "/cmd_vel_takeover". Only from update_rt().
   void command_velocity(NavState & nav_state, const geometry_msgs::msg::TwistStamped & cmd);
 
-  /// @brief Emergency override this RT cycle: highest priority, published without smoothing.
+  /// @brief Emergency override this RT cycle: highest priority, published without smoothing,
+  /// on "/cmd_vel_override". Only from update_rt().
   void override_velocity(NavState & nav_state, const geometry_msgs::msg::TwistStamped & cmd);
 
   /// @brief Aborts the active mission (see SystemActions::abort_mission()).
@@ -106,6 +112,8 @@ protected:
 
 private:
   std::weak_ptr<SystemActions> system_actions_;
+  std::optional<crom::Out<geometry_msgs::msg::TwistStamped>> takeover_out_;
+  std::optional<crom::Out<geometry_msgs::msg::TwistStamped>> override_out_;
 };
 
 }  // namespace easynav
