@@ -16,6 +16,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -26,6 +27,7 @@
 
 #include "geometry_msgs/msg/twist_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
+#include "nav_msgs/msg/path.hpp"
 
 #include "easynav_common/RobotGeometry.hpp"
 #include "easynav_common/TFInfo.hpp"
@@ -114,11 +116,13 @@ class TestPlanner : public easynav::PlannerMethodBase
 public:
   Does does {Does::WORK};
   int updates {0};
+  std::optional<nav_msgs::msg::Path> gives;  // Given before it does what `does` says.
 
 protected:
   void update(crom::Cycle &, NavState &) override
   {
     ++updates;
+    if (gives) {set_path(*gives);}
     act(does, "update");
   }
 };
@@ -429,6 +433,43 @@ TEST_F(CoreMethodTest, ExceptionsOfAnyKindAreContainedAndThePluginKeepsBeingCall
     // Told, and not in every cycle: at most once per second from each place.
     EXPECT_LE(log.count({"xception in update"}, "ERROR"), 10u);
   }
+}
+
+TEST_F(CoreMethodTest, APlannerGivesItsPathForOneUpdateOnly)
+{
+  auto & component = node();
+  TestPlanner planner;
+  planner.initialize(component, "planner");
+  EXPECT_FALSE(planner.take_path()) << "nothing before any update";
+
+  nav_msgs::msg::Path three;
+  three.header.frame_id = "map";
+  three.poses.resize(3);
+  planner.gives = three;
+  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle, nav_state_);});
+  auto taken = planner.take_path();
+  ASSERT_TRUE(taken);
+  EXPECT_EQ(taken->poses.size(), 3u);
+  EXPECT_EQ(taken->header.frame_id, "map");
+  EXPECT_FALSE(planner.take_path()) << "taken once";
+
+  // Given and not taken, then an update that gives nothing: nothing, not the old one.
+  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle, nav_state_);});
+  planner.gives.reset();
+  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle, nav_state_);});
+  EXPECT_FALSE(planner.take_path());
+
+  // Given and then failed: what it gave in that update is not published.
+  planner.gives = three;
+  for (const Does does : {Does::THROW_STD, Does::THROW_OTHER}) {
+    planner.does = does;
+    LogCapture log;
+    in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle, nav_state_);});
+    EXPECT_FALSE(planner.take_path());
+  }
+  planner.does = Does::WORK;
+  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle, nav_state_);});
+  EXPECT_TRUE(planner.take_path()) << "and when it works again, it gives again";
 }
 
 TEST_F(CoreMethodTest, WhatFailedIsToldWithTheNameOfThePlugin)

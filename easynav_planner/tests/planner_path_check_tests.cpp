@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 /// \file
-/// \brief PlannerNode discards non-finite paths and reports them.
+/// \brief PlannerNode checks the path its planner gives and publishes it on "/plan":
+/// non-finite paths are emptied and reported, and a path that does not fit goes out empty.
 
 #include <cmath>
 #include <limits>
@@ -29,6 +29,7 @@
 #include "nav_msgs/msg/path.hpp"
 
 #include "easynav_common/testing/Domain.hpp"
+#include "easynav_common/testing/LogCapture.hpp"
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_planner/PlannerNode.hpp"
 
@@ -40,7 +41,7 @@ class PlannerPathCheckTest : public ::testing::Test
 protected:
   void SetUp() override
   {
-    // The Dummy planner does not write "path": the tests write it, as a planner would.
+    // The Dummy planner gives no path: the tests give it, as a planner would.
     node_ = std::make_unique<easynav::PlannerNode>(
       Parameters().set("planner_types", std::vector<std::string>{"dummy"})
       .set("dummy.plugin", "easynav_planner/DummyPlanner").arguments());
@@ -48,14 +49,7 @@ protected:
     ASSERT_TRUE(node_->activate());
   }
 
-  // One cycle of the node.
-  void cycle()
-  {
-    easynav::testing::in_cycles(
-      node_->component(), [&](crom::Cycle & cycle) {node_->cycle(cycle, *nav_state_);});
-  }
-
-  void set_path(std::vector<double> xs)
+  static nav_msgs::msg::Path make_path(const std::vector<double> & xs)
   {
     nav_msgs::msg::Path path;
     path.header.frame_id = "map";
@@ -65,10 +59,17 @@ protected:
       pose.pose.orientation.w = 1.0;
       path.poses.push_back(pose);
     }
-    nav_state_->set("path", path);
+    return path;
   }
 
-  nav_msgs::msg::Path path() const {return nav_state_->get<nav_msgs::msg::Path>("path");}
+  void give(const std::vector<double> & xs) {node_->give(make_path(xs), *nav_state_);}
+
+  // What the controllers read.
+  std::optional<nav_msgs::msg::Path> plan()
+  {
+    const auto * seen = plan_.get();
+    return seen ? std::optional<nav_msgs::msg::Path>(*seen) : std::nullopt;
+  }
 
   std::optional<DiagnosticStatus> diagnostic() const
   {
@@ -79,58 +80,109 @@ protected:
   easynav::testing::Domain domain_;
   std::unique_ptr<easynav::PlannerNode> node_;
   std::shared_ptr<easynav::NavState> nav_state_ = std::make_shared<easynav::NavState>();
+  crom::Component controller_ {"controller_node", "/", Parameters().arguments()};
+  crom::In<nav_msgs::msg::Path> plan_ {controller_.connect<nav_msgs::msg::Path>("/plan")};
 };
 
-TEST_F(PlannerPathCheckTest, AFinitePathIsKeptAndNotReported)
+TEST_F(PlannerPathCheckTest, AFinitePathIsPublishedAndNotReported)
 {
-  set_path({0.0, 1.0, 2.0});
-  cycle();
-  EXPECT_EQ(path().poses.size(), 3u);
+  give({0.0, 1.0, 2.0});
+  ASSERT_TRUE(plan());
+  EXPECT_EQ(plan()->poses.size(), 3u);
+  EXPECT_EQ(plan()->header.frame_id, "map");
   EXPECT_FALSE(diagnostic()) << "nothing to report until something goes wrong";
 }
 
-TEST_F(PlannerPathCheckTest, APathWithANanPoseIsDiscardedAndReported)
+TEST_F(PlannerPathCheckTest, APathWithANanPoseGoesOutEmptyAndIsReported)
 {
-  set_path({0.0, std::nan(""), 2.0});
-  cycle();
-  EXPECT_TRUE(path().poses.empty()) << "nothing to follow: controllers stop";
-  EXPECT_EQ(path().header.frame_id, "map");
+  easynav::testing::LogCapture log;
+  give({0.0, std::nan(""), 2.0});
+  ASSERT_TRUE(plan());
+  EXPECT_TRUE(plan()->poses.empty()) << "nothing to follow: controllers stop";
+  EXPECT_EQ(plan()->header.frame_id, "map");
   ASSERT_TRUE(diagnostic());
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::ERROR);
   EXPECT_EQ(diagnostic()->hardware_id, "planner");
+  EXPECT_EQ(log.count({"non-finite path"}, "ERROR"), 1u);
 }
 
-TEST_F(PlannerPathCheckTest, InfiniteOrientationsAreNotFiniteEither)
+TEST_F(PlannerPathCheckTest, InfiniteOrientationsOrPositionsAreNotFiniteEither)
 {
-  set_path({0.0});
-  auto bad = path();
-  bad.poses[0].pose.orientation.z = std::numeric_limits<double>::infinity();
-  nav_state_->set("path", bad);
-  cycle();
-  EXPECT_TRUE(path().poses.empty());
+  auto bad = make_path({0.0, 1.0});
+  bad.poses[1].pose.orientation.z = std::numeric_limits<double>::infinity();
+  node_->give(bad, *nav_state_);
+  EXPECT_TRUE(plan()->poses.empty());
+
+  bad = make_path({0.0, 1.0});
+  bad.poses[0].pose.position.y = -std::numeric_limits<double>::infinity();
+  node_->give(bad, *nav_state_);
+  EXPECT_TRUE(plan()->poses.empty());
 }
 
 TEST_F(PlannerPathCheckTest, AFinitePathAgainIsReportedOkOnce)
 {
-  set_path({std::nan("")});
-  cycle();
+  give({std::nan("")});
   ASSERT_EQ(diagnostic()->level, DiagnosticStatus::ERROR);
 
-  set_path({0.0, 1.0});
-  cycle();
-  EXPECT_EQ(path().poses.size(), 2u);
+  give({0.0, 1.0});
+  EXPECT_EQ(plan()->poses.size(), 2u);
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
 
   auto marked = diagnostic().value();
   marked.message = "marker";
   nav_state_->set("diagnostics.path", marked);
-  cycle();
+  give({0.0, 1.0});
   EXPECT_EQ(diagnostic()->message, "marker") << "only changes are reported";
 }
 
-TEST_F(PlannerPathCheckTest, AnEmptyPathIsNotThePlannersFault)
+TEST_F(PlannerPathCheckTest, AnEmptyPathIsPublishedAndIsNotThePlannersFault)
 {
-  set_path({});
-  cycle();
+  give({0.0, 1.0});
+  give({});
+  ASSERT_TRUE(plan());
+  EXPECT_TRUE(plan()->poses.empty()) << "the previous path is not followed any more";
   EXPECT_FALSE(diagnostic()) << "an empty path is NoPathEvaluator's business";
+}
+
+TEST_F(PlannerPathCheckTest, APathThatDoesNotFitGoesOutEmptyNotStale)
+{
+  give({0.0, 1.0});
+  ASSERT_EQ(plan()->poses.size(), 2u);
+
+  // Some 76 bytes per pose: 80000 poses do not fit in the 4 MiB of /plan.
+  std::vector<double> xs(80000);
+  for (std::size_t i = 0; i < xs.size(); ++i) {
+    xs[i] = 0.01 * static_cast<double>(i);
+  }
+  easynav::testing::LogCapture log;
+  give(xs);
+  ASSERT_TRUE(plan());
+  EXPECT_TRUE(plan()->poses.empty()) << "the last path must not stay as if it were current";
+  EXPECT_EQ(plan()->header.frame_id, "map");
+  EXPECT_EQ(log.count({"not published on /plan", "controllers stop"}, "ERROR"), 1u);
+
+  // A path that fits goes out again.
+  give({0.0, 1.0, 2.0});
+  EXPECT_EQ(plan()->poses.size(), 3u);
+}
+
+TEST_F(PlannerPathCheckTest, AMethodThatGivesNoPathPublishesNothing)
+{
+  easynav::testing::in_cycles(
+    node_->component(), [&](crom::Cycle & cycle) {node_->cycle(cycle, *nav_state_);}, 3);
+  EXPECT_FALSE(plan()) << "the Dummy planner gives nothing";
+}
+
+TEST_F(PlannerPathCheckTest, NotConfiguredOrCleanedUpNothingIsPublished)
+{
+  give({0.0, 1.0});
+  ASSERT_EQ(plan()->poses.size(), 2u);
+  ASSERT_TRUE(node_->deactivate());
+  ASSERT_TRUE(node_->cleanup());
+  give({0.0});
+  EXPECT_EQ(plan()->poses.size(), 2u) << "/plan is closed after cleanup";
+
+  easynav::PlannerNode fresh(Parameters().arguments());
+  fresh.give(make_path({0.0, 1.0, 2.0, 3.0}), *nav_state_);
+  EXPECT_EQ(plan()->poses.size(), 2u) << "/plan is opened when the node is configured";
 }

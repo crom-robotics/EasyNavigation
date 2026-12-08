@@ -13,8 +13,10 @@
 // limitations under the License.
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <iterator>
+#include <utility>
 
 #include "diagnostic_msgs/msg/diagnostic_status.hpp"
 #include "nav_msgs/msg/path.hpp"
@@ -38,12 +40,17 @@ PlannerNode::~PlannerNode()
 bool
 PlannerNode::on_configure()
 {
-  return planner_.configure();
+  if (!planner_.configure()) {return false;}
+  plan_.emplace(
+    component().connect_out<nav_msgs::msg::Path>("/plan",
+      crom::Options::with_capacity(kPlanCapacity)));
+  return true;
 }
 
 bool
 PlannerNode::on_cleanup()
 {
+  plan_.reset();
   planner_.release();
   return true;
 }
@@ -55,16 +62,42 @@ PlannerNode::cycle(crom::Cycle & cycle, NavState & nav_state)
   if (planner_method == nullptr) {return;}
 
   planner_method->internal_update(cycle, nav_state);
-  check_path(nav_state);
+  if (auto path = planner_method->take_path()) {
+    give(std::move(*path), nav_state);
+  }
 }
 
 void
-PlannerNode::check_path(NavState & nav_state)
+PlannerNode::give(nav_msgs::msg::Path path, NavState & nav_state)
+{
+  check_path(path, nav_state);
+  publish(path);
+}
+
+void
+PlannerNode::publish(const nav_msgs::msg::Path & path)
+{
+  if (!plan_) {return;}
+  try {
+    plan_->set(path);
+  } catch (const crom::Error & e) {
+    // The previous path must not stay as if it were current: nothing to follow.
+    static crom::Throttle rarely(std::chrono::seconds(1));
+    if (rarely()) {
+      component().error(
+        "Path of %zu poses not published on /plan (%s): controllers stop", path.poses.size(),
+          e.what());
+    }
+    nav_msgs::msg::Path empty;
+    empty.header = path.header;
+    plan_->set(empty);
+  }
+}
+
+void
+PlannerNode::check_path(nav_msgs::msg::Path & path, NavState & nav_state)
 {
   using diagnostic_msgs::msg::DiagnosticStatus;
-  if (!nav_state.has("path")) {return;}
-
-  auto path = nav_state.get_safe<nav_msgs::msg::Path>("path");
   const bool finite = std::all_of(
     path.poses.begin(), path.poses.end(), [](const geometry_msgs::msg::PoseStamped & p) {
       const auto & q = p.pose;
@@ -75,7 +108,6 @@ PlannerNode::check_path(NavState & nav_state)
     });
   if (!finite) {
     path.poses.clear();  // Nothing to follow: controllers stop.
-    nav_state.set("path", path);
   }
 
   // Nothing to report until something goes wrong; then, only changes.

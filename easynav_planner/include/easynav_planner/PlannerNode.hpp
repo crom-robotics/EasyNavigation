@@ -18,6 +18,7 @@
 #ifndef EASYNAV_PLANNER__PLANNERNODE_HPP_
 #define EASYNAV_PLANNER__PLANNERNODE_HPP_
 
+#include <cstddef>
 #include <optional>
 
 #include "easynav_common/types/NavState.hpp"
@@ -50,13 +51,25 @@ public:
   /// @brief One cycle of planning: runs the planner and checks its path.
   void cycle(crom::Cycle & cycle, NavState & nav_state);
 
+  /// @brief What cycle() does with the path its method gives: checks it (a path that is not
+  /// finite is emptied, and reported) and publishes it on "/plan".
+  void give(nav_msgs::msg::Path path, NavState & nav_state);
+
 protected:
   bool on_configure() override;
   bool on_cleanup() override;
 
 private:
-  // Discards a path that is not finite, and reports it ("diagnostics.path").
-  void check_path(NavState & nav_state);
+  // Largest path "/plan" takes.
+  static constexpr std::size_t kPlanCapacity = 4 * 1024 * 1024;
+
+  // Empties a path that is not finite, and reports it ("diagnostics.path").
+  void check_path(nav_msgs::msg::Path & path, NavState & nav_state);
+
+  // Publishes on "/plan"; a path that cannot be published is replaced by an empty one.
+  void publish(const nav_msgs::msg::Path & path);
+
+  std::optional<crom::Out<nav_msgs::msg::Path>> plan_;
 
   // Nothing until the first path that is not finite.
   std::optional<bool> last_path_finite_;

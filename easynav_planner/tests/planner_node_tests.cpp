@@ -18,6 +18,8 @@
 
 #include "gtest/gtest.h"
 
+#include "nav_msgs/msg/path.hpp"
+
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_planner/PlannerNode.hpp"
@@ -56,8 +58,10 @@ TEST_F(PlannerNodeTest, WithoutPlannersItConfiguresAndDoesNothing)
   EXPECT_EQ(node.get_state(), State::INACTIVE);
   EXPECT_TRUE(node.activate());
   nav_state_.set("marker", 7);
+  crom::Component controller("controller_node", "/", Parameters().arguments());
+  auto plan = controller.connect<nav_msgs::msg::Path>("/plan");
   in_cycles(node.component(), [&](crom::Cycle & cycle) {node.cycle(cycle, nav_state_);}, 3);
-  EXPECT_FALSE(nav_state_.has("path"));
+  EXPECT_EQ(plan.get(), nullptr);
   EXPECT_EQ(nav_state_.get<int>("marker"), 7);
 }
 
