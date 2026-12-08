@@ -103,14 +103,15 @@ GoalManager::GoalManager(NavState & nav_state, crom::Component & component)
   goal_pose_in_(component.connect<geometry_msgs::msg::PoseStamped>("goal_pose")),
   info_out_(component.connect_out<easynav_interfaces::msg::GoalManagerInfo>(
       "easynav_manager_info")),
-  goals_out_(component.connect_out<nav_msgs::msg::Goals>("/goals"))
+  goals_out_(component.connect_out<nav_msgs::msg::Goals>("/goals")),
+  navigation_state_out_(component.connect_out<easynav_interfaces::msg::NavigationState>(
+      "/navigation_state"))
 {
-  nav_state.set("navigation_state", state_);
-  nav_state.set("navigation_paused", paused_);
   // No goals yet: what a previous instance left on /goals is not followed any more.
   publish_goals();
 
   read_parameters(nav_state);
+  publish_navigation_state(component_.now_ns());
 
   id_ = "easynav_system";
 
@@ -142,11 +143,7 @@ GoalManager::read_parameters(NavState & nav_state)
     update_frequency_ = 20.0;
   }
   update_period_ = from_seconds(1.0 / update_frequency_);
-
-  // Tolerances in NavState, so controllers can reuse them.
-  nav_state.set("goal_tolerance.position", goal_tolerance_.position);
-  nav_state.set("goal_tolerance.height", goal_tolerance_.height);
-  nav_state.set("goal_tolerance.yaw", goal_tolerance_.yaw);
+  (void)nav_state;
 }
 
 void
@@ -384,8 +381,29 @@ void
 GoalManager::update(crom::Cycle & cycle, NavState & nav_state)
 {
   attend(cycle, nav_state);
-  // Whatever this update decided about the goals, the planner sees it in this cycle.
+  // Whatever this update decided, the planner and the controller see it in this cycle.
   publish_goals();
+  publish_navigation_state(cycle.now_ns());
+}
+
+void
+GoalManager::publish_navigation_state(std::int64_t now_ns)
+{
+  using easynav_interfaces::msg::NavigationState;
+  NavigationState msg;
+  msg.state = state_ == State::IDLE ? NavigationState::IDLE : NavigationState::ACTIVE;
+  msg.paused = paused_;
+  msg.position_tolerance = goal_tolerance_.position;
+  msg.height_tolerance = goal_tolerance_.height;
+  msg.angle_tolerance = goal_tolerance_.yaw;
+  if (published_navigation_state_) {
+    auto last = *published_navigation_state_;
+    last.header = msg.header;
+    if (last == msg) {return;}
+  }
+  msg.header.stamp = to_stamp(now_ns);
+  navigation_state_out_.set(msg);
+  published_navigation_state_ = msg;
 }
 
 void
@@ -424,21 +442,6 @@ GoalManager::attend(crom::Cycle & cycle, NavState & nav_state)
     static crom::Throttle rarely(std::chrono::seconds(1));
     if (rarely()) {component_.error("Unreadable navigation message: %s", e.what());}
   }
-
-  if (last_synced_navigation_state_ != state_) {
-    nav_state.set("navigation_state", state_);
-    last_synced_navigation_state_ = state_;
-  }
-
-  if (last_synced_paused_ != paused_) {
-    nav_state.set("navigation_paused", paused_);
-    last_synced_paused_ = paused_;
-  }
-
-  // Keep published tolerances in sync with current parameters
-  nav_state.set("goal_tolerance.position", goal_tolerance_.position);
-  nav_state.set("goal_tolerance.height", goal_tolerance_.height);
-  nav_state.set("goal_tolerance.yaw", goal_tolerance_.yaw);
 
   if (state_ == State::IDLE) {
     // The mission may have ended outside update() (set_error()) or on a CANCEL.
@@ -503,11 +506,6 @@ GoalManager::attend(crom::Cycle & cycle, NavState & nav_state)
     end_mission(
       easynav_interfaces::msg::NavigationControl::FINISHED, "Navigation succesfully finished",
       now);
-  }
-
-  if (last_synced_navigation_state_ != state_) {
-    nav_state.set("navigation_state", state_);
-    last_synced_navigation_state_ = state_;
   }
 
   if (state_ == State::IDLE) {

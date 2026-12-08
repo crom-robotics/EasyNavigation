@@ -14,6 +14,7 @@ find_package(nav_msgs REQUIRED)
 
 set(msg_files
   "msg/NavigationControl.msg"
+  "msg/NavigationState.msg"
   "msg/GoalManagerInfo.msg"
   "msg/Heartbeat.msg"
   "msg/SafetyStatus.msg"

@@ -339,9 +339,8 @@ TEST_F(SystemNodeTest, TheNavStateIsPublishedWhileSomebodyLooks)
     "easynav_navstate", crom::Options::with_capacity(1024 * 1024));
   const auto result = system.run(20);
   EXPECT_TRUE(result.ok) << result.reason;
-  const auto * text = navstate.get();
-  ASSERT_NE(text, nullptr);
-  EXPECT_NE(text->data.find("navigation_state"), std::string::npos) << text->data;
+  // What is still in the NavState: it goes away with the NavState.
+  ASSERT_NE(navstate.get(), nullptr);
 }
 
 TEST_F(SystemNodeTest, TheRecoverySystemWorksInBothLoopsAndAsksThingsOfTheSystem)

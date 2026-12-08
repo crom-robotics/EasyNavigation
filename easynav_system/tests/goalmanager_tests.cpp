@@ -15,7 +15,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,6 +23,7 @@
 
 #include "easynav_interfaces/msg/goal_manager_info.hpp"
 #include "easynav_interfaces/msg/navigation_control.hpp"
+#include "easynav_interfaces/msg/navigation_state.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "nav_msgs/msg/goals.hpp"
 #include "nav_msgs/msg/odometry.hpp"
@@ -41,6 +41,7 @@ using easynav::testing::Parameters;
 using geometry_msgs::msg::PoseStamped;
 using Control = easynav_interfaces::msg::NavigationControl;
 using Info = easynav_interfaces::msg::GoalManagerInfo;
+using NavigationState = easynav_interfaces::msg::NavigationState;
 using ServerState = easynav::GoalManager::State;
 using ClientState = easynav::GoalManagerClient::State;
 
@@ -123,20 +124,31 @@ protected:
     nav_state_.set("robot_pose", odom);
   }
 
-  // The state of the manager, as it tells it and as the NavState holds it.
+  // The state of the manager, as it tells it and as /navigation_state says it.
   ::testing::AssertionResult server_is(ServerState state)
   {
     if (gm_server_.get_state() != state) {
       return ::testing::AssertionFailure() << "the manager is in state " <<
              static_cast<int>(gm_server_.get_state());
     }
-    if (!nav_state_.has("navigation_state")) {
-      return ::testing::AssertionFailure() << "no navigation_state in the NavState";
+    const auto * told = navigation_sub_.get();
+    if (told == nullptr) {
+      return ::testing::AssertionFailure() << "nothing on /navigation_state";
     }
-    if (nav_state_.get<ServerState>("navigation_state") != state) {
-      return ::testing::AssertionFailure() << "navigation_state in the NavState differs";
+    const auto expected = state ==
+      ServerState::IDLE ? NavigationState::IDLE : NavigationState::ACTIVE;
+    if (told->state != expected) {
+      return ::testing::AssertionFailure() << "/navigation_state says " <<
+             static_cast<int>(told->state);
     }
     return ::testing::AssertionSuccess();
+  }
+
+  // Whether /navigation_state says the mission is paused.
+  bool told_paused()
+  {
+    const auto * told = navigation_sub_.get();
+    return told != nullptr && told->paused;
   }
 
   ::testing::AssertionResult all_idle()
@@ -262,6 +274,8 @@ protected:
   crom::Out<Control> control_pub_ {tool_node_.connect_out<Control>("easynav_control", events())};
   crom::In<Control> control_sub_ {tool_node_.connect<Control>("easynav_control")};
   crom::In<Info> info_sub_ {tool_node_.connect<Info>("easynav_manager_info")};
+  crom::In<NavigationState> navigation_sub_ {tool_node_.connect<NavigationState>(
+      "/navigation_state")};
   std::vector<Control> controls_;
   std::vector<Info> infos_;
 };
@@ -378,6 +392,48 @@ TEST_F(GoalManagerTestCase, the_goals_are_on_goals_when_they_change_and_only_the
   gm_server_.set_finished();
   spin();
   gm_client1_.reset();
+}
+
+TEST_F(GoalManagerTestCase, the_navigation_state_is_told_when_made_and_then_on_changes_only)
+{
+  // Told when the manager is made: no mission, not paused.
+  ASSERT_NE(navigation_sub_.get(), nullptr);
+  EXPECT_EQ(navigation_sub_.get()->state, NavigationState::IDLE);
+  EXPECT_FALSE(navigation_sub_.get()->paused);
+  spin();
+  EXPECT_FALSE(navigation_sub_.updated()) << "nothing changed";
+
+  gm_client1_.send_goal(goal_ahead());
+  spin();
+  ASSERT_TRUE(navigation_sub_.updated());
+  EXPECT_EQ(navigation_sub_.get()->state, NavigationState::ACTIVE);
+  spin();
+  EXPECT_FALSE(navigation_sub_.updated()) << "a mission going on is no change";
+
+  gm_server_.set_finished();
+  spin();
+  ASSERT_TRUE(navigation_sub_.updated());
+  EXPECT_EQ(navigation_sub_.get()->state, NavigationState::IDLE);
+  gm_client1_.reset();
+}
+
+TEST(GoalManagerTolerances, the_tolerances_of_its_parameters_are_on_the_navigation_state)
+{
+  easynav::testing::Domain domain;
+  crom::Component system(
+    "system_node", "/",
+    Parameters().set("position_tolerance", 0.3).set("height_tolerance", 0.4)
+    .set("angle_tolerance", 0.5).arguments());
+  crom::Component controller("controller_node", "/", Parameters().arguments());
+  auto told = controller.connect<NavigationState>("/navigation_state");
+  easynav::NavState nav_state;
+  GoalManager manager(nav_state, system);
+  ASSERT_NE(told.get(), nullptr);
+  EXPECT_EQ(told.get()->state, NavigationState::IDLE);
+  EXPECT_DOUBLE_EQ(told.get()->position_tolerance, 0.3);
+  EXPECT_DOUBLE_EQ(told.get()->height_tolerance, 0.4);
+  EXPECT_DOUBLE_EQ(told.get()->angle_tolerance, 0.5);
+  EXPECT_GT(easynav::to_ns(told.get()->header.stamp), 0);
 }
 
 TEST_F(GoalManagerTestCase, simple_nav_node)
@@ -612,8 +668,8 @@ TEST_F(GoalManagerTestCase, PauseAndResumeCycle)
 {
   auto & gm_client = gm_client1_;
   ASSERT_FALSE(gm_server_.is_paused());
-  ASSERT_TRUE(nav_state_.has("navigation_paused"));
-  ASSERT_FALSE(nav_state_.get_safe<bool>("navigation_paused"));
+  ASSERT_NE(navigation_sub_.get(), nullptr);
+  ASSERT_FALSE(told_paused());
   ASSERT_FALSE(gm_client.is_paused());
 
   gm_client.send_goal(goal_ahead());
@@ -624,7 +680,7 @@ TEST_F(GoalManagerTestCase, PauseAndResumeCycle)
   spin();
 
   ASSERT_TRUE(gm_server_.is_paused());
-  ASSERT_TRUE(nav_state_.get_safe<bool>("navigation_paused"));
+  ASSERT_TRUE(told_paused());
   ASSERT_TRUE(gm_client.is_paused());
   // Pausing must not touch the navigation/goal state itself.
   ASSERT_EQ(gm_server_.get_state(), ServerState::ACTIVE);
@@ -634,7 +690,7 @@ TEST_F(GoalManagerTestCase, PauseAndResumeCycle)
   spin();
 
   ASSERT_FALSE(gm_server_.is_paused());
-  ASSERT_FALSE(nav_state_.get_safe<bool>("navigation_paused"));
+  ASSERT_FALSE(told_paused());
   ASSERT_FALSE(gm_client.is_paused());
   ASSERT_EQ(gm_client.get_state(), ClientState::ACCEPTED_AND_NAVIGATING);
 }
@@ -652,7 +708,7 @@ TEST_F(GoalManagerTestCase, PauseRejectedWhenIdle)
   ASSERT_FALSE(controls_.empty());
   ASSERT_EQ(controls_.back().type, Control::REJECT);
   ASSERT_FALSE(gm_server_.is_paused());
-  ASSERT_FALSE(nav_state_.get_safe<bool>("navigation_paused"));
+  ASSERT_FALSE(told_paused());
 }
 
 TEST_F(GoalManagerTestCase, PauseAcceptedFromThirdPartyClient)
@@ -671,7 +727,7 @@ TEST_F(GoalManagerTestCase, PauseAcceptedFromThirdPartyClient)
   spin();
 
   ASSERT_TRUE(gm_server_.is_paused());
-  ASSERT_TRUE(nav_state_.get_safe<bool>("navigation_paused"));
+  ASSERT_TRUE(told_paused());
   ASSERT_TRUE(gm_client2_.is_paused());
   // The requester's own goal-ownership state must stay untouched.
   ASSERT_EQ(gm_client2_.get_state(), ClientState::IDLE);
@@ -682,7 +738,7 @@ TEST_F(GoalManagerTestCase, PauseAcceptedFromThirdPartyClient)
   spin();
 
   ASSERT_FALSE(gm_server_.is_paused());
-  ASSERT_FALSE(nav_state_.get_safe<bool>("navigation_paused"));
+  ASSERT_FALSE(told_paused());
   ASSERT_FALSE(gm_client2_.is_paused());
 }
 
@@ -703,7 +759,7 @@ TEST_F(GoalManagerTestCase, PauseFlagResetOnCancelAndFinish)
 
   ASSERT_EQ(gm_server_.get_state(), ServerState::IDLE);
   ASSERT_FALSE(gm_server_.is_paused());
-  ASSERT_FALSE(nav_state_.get_safe<bool>("navigation_paused"));
+  ASSERT_FALSE(told_paused());
 
   gm_client.reset();
 
@@ -713,7 +769,7 @@ TEST_F(GoalManagerTestCase, PauseFlagResetOnCancelAndFinish)
 
   ASSERT_EQ(gm_client.get_state(), ClientState::ACCEPTED_AND_NAVIGATING);
   ASSERT_FALSE(gm_server_.is_paused());
-  ASSERT_FALSE(nav_state_.get_safe<bool>("navigation_paused"));
+  ASSERT_FALSE(told_paused());
 
   gm_client.pause();
   spin();
@@ -725,7 +781,7 @@ TEST_F(GoalManagerTestCase, PauseFlagResetOnCancelAndFinish)
 
   ASSERT_EQ(gm_server_.get_state(), ServerState::IDLE);
   ASSERT_FALSE(gm_server_.is_paused());
-  ASSERT_FALSE(nav_state_.get_safe<bool>("navigation_paused"));
+  ASSERT_FALSE(told_paused());
 }
 
 TEST_F(GoalManagerTestCase, FinalInfoPublishedWhenMissionEnds)
@@ -1026,21 +1082,10 @@ protected:
   : GoalManagerHeightTest(Parameters().set("height_tolerance", 0.5)) {}
 };
 
-TEST_F(GoalManagerHeightTest, DefaultIsReadableInNavState)
+TEST_F(GoalManagerHeightTest, TheDefaultIsToldOnTheNavigationState)
 {
-  ASSERT_DOUBLE_EQ(nav_state_.get<double>("goal_tolerance.height"), 10000.0);
-
-  // Its line in the NavState dump stays short (DBL_MAX printed 300+ digits).
-  std::istringstream lines(nav_state_.debug_string());
-  std::string line;
-  bool found = false;
-  while (std::getline(lines, line)) {
-    if (line.rfind("goal_tolerance.height", 0) == 0) {
-      found = true;
-      EXPECT_LT(line.size(), 80u) << line;
-    }
-  }
-  EXPECT_TRUE(found);
+  ASSERT_NE(navigation_sub_.get(), nullptr);
+  EXPECT_DOUBLE_EQ(navigation_sub_.get()->height_tolerance, 10000.0);
 }
 
 TEST_F(GoalManagerHeightTest, DefaultIgnoresHeight)
@@ -1052,7 +1097,8 @@ TEST_F(GoalManagerHeightTest, DefaultIgnoresHeight)
 
 TEST_F(GoalManagerLimitedHeightTest, ConfiguredToleranceLimitsHeight)
 {
-  ASSERT_DOUBLE_EQ(nav_state_.get<double>("goal_tolerance.height"), 0.5);
+  ASSERT_NE(navigation_sub_.get(), nullptr);
+  ASSERT_DOUBLE_EQ(navigation_sub_.get()->height_tolerance, 0.5);
 
   EXPECT_FALSE(reaches_goal_at_height(3.0)) << "3 m above, tolerance 0.5 m";
 }

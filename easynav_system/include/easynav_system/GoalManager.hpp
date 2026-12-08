@@ -28,6 +28,7 @@
 
 #include "easynav_interfaces/msg/navigation_control.hpp"
 #include "easynav_interfaces/msg/goal_manager_info.hpp"
+#include "easynav_interfaces/msg/navigation_state.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "nav_msgs/msg/goals.hpp"
 #include "easynav_common/types/NavState.hpp"
@@ -239,13 +240,15 @@ private:
   /// @brief Atomic: also released from a transition (recovery system unloaded).
   std::atomic<bool> progress_held_ {false};
 
-  /// @brief Value of "navigation_state" as last pushed to NavState by this class
-  /// (the sole writer of that key).
-  State last_synced_navigation_state_ {State::IDLE};
+  /// @brief What the rest of the navigation is told: "/navigation_state", on any change.
+  crom::Out<easynav_interfaces::msg::NavigationState> navigation_state_out_;
 
-  /// @brief Value of "navigation_paused" as last pushed to NavState by this
-  /// class (the sole writer of that key).
-  bool last_synced_paused_ {false};
+  /// @brief What was last published on "/navigation_state"; nothing yet at first.
+  std::optional<easynav_interfaces::msg::NavigationState> published_navigation_state_;
+
+  /// @brief Publishes state, pause and tolerances on "/navigation_state" if they changed.
+  void publish_navigation_state(std::int64_t now_ns);
+
 
   /// @brief The goals, for the planner: "/goals", published whenever they change.
   crom::Out<nav_msgs::msg::Goals> goals_out_;
