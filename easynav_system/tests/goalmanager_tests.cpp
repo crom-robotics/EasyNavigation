@@ -14,1816 +14,98 @@
 
 
 #include <algorithm>
+#include <cstdint>
 #include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include "easynav_system/GoalManager.hpp"
-#include "easynav_system/GoalManagerClient.hpp"
-#include "easynav_common/types/NavState.hpp"
-
-#include "nav_msgs/msg/odometry.hpp"
-
-#include "rclcpp/node.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
-
 #include "gtest/gtest.h"
 
+#include "easynav_interfaces/msg/goal_manager_info.hpp"
+#include "easynav_interfaces/msg/navigation_control.hpp"
+#include "geometry_msgs/msg/pose_stamped.hpp"
+#include "nav_msgs/msg/goals.hpp"
+#include "nav_msgs/msg/odometry.hpp"
 
+#include "easynav_common/Time.hpp"
+#include "easynav_common/testing/Domain.hpp"
+#include "easynav_common/types/NavState.hpp"
+#include "easynav_system/GoalManager.hpp"
+#include "easynav_system/GoalManagerClient.hpp"
+
+using easynav::GoalManager;
+using easynav::GoalManagerClient;
+using easynav::testing::in_cycles;
+using easynav::testing::Parameters;
+using geometry_msgs::msg::PoseStamped;
+using Control = easynav_interfaces::msg::NavigationControl;
+using Info = easynav_interfaces::msg::GoalManagerInfo;
+using ServerState = easynav::GoalManager::State;
+using ClientState = easynav::GoalManagerClient::State;
+
+namespace
+{
+
+// Cycles (one every millisecond) of a turn of a test: two feedback periods at 20 Hz.
+constexpr std::uint64_t kCycles = 100;
+
+crom::Options events()
+{
+  crom::Options options;
+  options.history = 100;
+  return options;
+}
+
+}  // namespace
+
+// A GoalManager in the component of a system, two clients of it, and what a tool would use
+// to talk to it and to listen to it without them.
 class GoalManagerTestCase : public ::testing::Test
 {
 protected:
-  ~GoalManagerTestCase()
+  explicit GoalManagerTestCase(const Parameters & parameters = Parameters())
+  : system_node_("system_node", "/", parameters.arguments()),
+    gm_server_(nav_state_, system_node_)
   {
-    rclcpp::shutdown();
+    nav_state_.set("robot_pose", nav_msgs::msg::Odometry());
   }
 
-  void SetUp()
+  // What everybody but the manager does in a cycle: look at what arrived.
+  void listen()
   {
-    if (!initialized) {
-      rclcpp::init(0, nullptr);
-      initialized = true;
-    }
+    gm_client1_.update();
+    gm_client2_.update();
+    control_sub_.drain(
+      [this](const Control & msg, const crom::SampleInfo &) {controls_.push_back(msg);});
+    info_sub_.drain([this](const Info & msg, const crom::SampleInfo &) {infos_.push_back(msg);});
   }
 
-  void TearDown()
+  // Runs `cycles` cycles of the system, one every millisecond.
+  void spin(std::uint64_t cycles = kCycles)
   {
+    in_cycles(
+      system_node_, [&](crom::Cycle & cycle) {
+        gm_server_.update(cycle, nav_state_);
+        listen();
+      }, cycles);
   }
 
-  bool initialized {false};
-};
+  builtin_interfaces::msg::Time now() {return easynav::to_stamp(client_node1_.now_ns());}
 
-using namespace std::chrono_literals;
-
-
-TEST_F(GoalManagerTestCase, initpose_topic)
-{
-  auto nav_state = std::make_shared<easynav::NavState>();
-  nav_state->set("robot_pose", nav_msgs::msg::Odometry());
-
-  auto client_node = rclcpp::Node::make_shared("client_node");
-  auto system_node = rclcpp_lifecycle::LifecycleNode::make_shared("system_node");
-
-  // client_node->get_logger().set_level(rclcpp::Logger::Level::Debug);
-  // system_node->get_logger().set_level(rclcpp::Logger::Level::Debug);
-
-  rclcpp::executors::SingleThreadedExecutor exe;
-  exe.add_node(client_node);
-  exe.add_node(system_node->get_node_base_interface());
-
-  easynav_interfaces::msg::NavigationControl last_control;
-
-  auto pose_pub = client_node->create_publisher<geometry_msgs::msg::PoseStamped>(
-    "goal_pose", 100);
-  auto control_sub = client_node->create_subscription<easynav_interfaces::msg::NavigationControl>(
-    "easynav_control", 100,
-    [&last_control](easynav_interfaces::msg::NavigationControl::UniquePtr msg) {
-      last_control = *msg;
-    });
-
-  auto gm_server = easynav::GoalManager::make_shared(*nav_state, system_node);
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  ASSERT_TRUE(nav_state->has("navigation_state"));
-  auto state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-
-  // Navigation 1 succesfull
-  RCLCPP_INFO(client_node->get_logger(), "Navigation 1 succesfull");
-
-  geometry_msgs::msg::PoseStamped goal;
-  goal.header.frame_id = "map";
-  goal.header.stamp = client_node->now();
-  goal.pose.position.x = 5.0;
-
-  pose_pub->publish(goal);
-
-  rclcpp::Rate rate(20);
-  auto start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-
-  nav_msgs::msg::Goals req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-  ASSERT_EQ(req_goals.header.frame_id, "map");
-  ASSERT_EQ(req_goals.header.stamp, goal.header.stamp);
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals.size(), 1u);
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-
-  start = client_node->now();
-  while (client_node->now() - start < 200ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-  }
-
-  gm_server->set_finished();
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_TRUE(req_goals.goals.empty());
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-}
-
-TEST_F(GoalManagerTestCase, initpose_topic_with_preempt)
-{
-  auto nav_state = std::make_shared<easynav::NavState>();
-  nav_state->set("robot_pose", nav_msgs::msg::Odometry());
-  auto client_node = rclcpp::Node::make_shared("client_node");
-  auto system_node = rclcpp_lifecycle::LifecycleNode::make_shared("system_node");
-
-  // client_node->get_logger().set_level(rclcpp::Logger::Level::Debug);
-  // system_node->get_logger().set_level(rclcpp::Logger::Level::Debug);
-
-  rclcpp::executors::SingleThreadedExecutor exe;
-  exe.add_node(client_node);
-  exe.add_node(system_node->get_node_base_interface());
-
-  easynav_interfaces::msg::NavigationControl last_control;
-
-  auto pose_pub = client_node->create_publisher<geometry_msgs::msg::PoseStamped>(
-    "goal_pose", 100);
-  auto control_sub = client_node->create_subscription<easynav_interfaces::msg::NavigationControl>(
-    "easynav_control", 100,
-    [&last_control](easynav_interfaces::msg::NavigationControl::UniquePtr msg) {
-      last_control = *msg;
-    });
-
-  auto gm_server = easynav::GoalManager::make_shared(*nav_state, system_node);
-  auto gm_client = easynav::GoalManagerClient::make_shared(client_node);
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  ASSERT_TRUE(nav_state->has("navigation_state"));
-  auto state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  // Navigation 1 succesfull
-  RCLCPP_INFO(client_node->get_logger(), "Navigation 1 succesfull");
-
-  geometry_msgs::msg::PoseStamped goal;
-  goal.header.frame_id = "map";
-  goal.header.stamp = client_node->now();
-  goal.pose.position.x = 5.0;
-
-  gm_client->send_goal(goal);
-
-  rclcpp::Rate rate(20);
-  auto start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-
-  nav_msgs::msg::Goals req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.header, goal.header);
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-
-  last_control = gm_client->get_last_control();
-  auto last_feedback = gm_client->get_feedback();
-
-  ASSERT_EQ(last_control, last_feedback);
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals.size(), 1u);
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-
-  start = client_node->now();
-  while (client_node->now() - start < 200ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-  }
-
-  goal.pose.position.x = 6.0;
-
-  // Navigation 2 preempt
-  RCLCPP_INFO(client_node->get_logger(), "Navigation 2 preempt");
-
-  pose_pub->publish(goal);
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::NAVIGATION_CANCELLED);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-  ASSERT_EQ(req_goals.header.frame_id, "map");
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals.size(), 1u);
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-
-  start = client_node->now();
-  while (client_node->now() - start < 200ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-  }
-
-  gm_server->set_finished();
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_TRUE(req_goals.goals.empty());
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-
-  gm_client->reset();
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::IDLE);
-}
-
-TEST_F(GoalManagerTestCase, simple_nav_node)
-{
-  auto nav_state = std::make_shared<easynav::NavState>();
-  nav_state->set("robot_pose", nav_msgs::msg::Odometry());
-  auto client_node = rclcpp::Node::make_shared("client_node");
-  auto system_node = rclcpp_lifecycle::LifecycleNode::make_shared("system_node");
-
-  // client_node->get_logger().set_level(rclcpp::Logger::Level::Debug);
-  // system_node->get_logger().set_level(rclcpp::Logger::Level::Debug);
-
-  rclcpp::executors::SingleThreadedExecutor exe;
-  exe.add_node(client_node);
-  exe.add_node(system_node->get_node_base_interface());
-
-  auto gm_client = easynav::GoalManagerClient::make_shared(client_node);
-  auto gm_server = easynav::GoalManager::make_shared(*nav_state, system_node);
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  ASSERT_TRUE(nav_state->has("navigation_state"));
-  auto state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-
-  // Navigation 1 succesfull
-  RCLCPP_INFO(client_node->get_logger(), "Navigation 1 succesfull");
-
-  geometry_msgs::msg::PoseStamped goal;
-  goal.header.frame_id = "map";
-  goal.header.stamp = client_node->now();
-  goal.pose.position.x = 5.0;
-
-  gm_client->send_goal(goal);
-
-  rclcpp::Rate rate(20);
-  auto start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-
-  nav_msgs::msg::Goals req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.header, goal.header);
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-  ASSERT_EQ(req_goals.header.frame_id, "map");
-
-  auto last_control = gm_client->get_last_control();
-  auto last_feedback = gm_client->get_feedback();
-
-  ASSERT_EQ(last_control, last_feedback);
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals.size(), 1u);
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-
-  start = client_node->now();
-  while (client_node->now() - start < 200ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-  }
-
-  gm_server->set_finished();
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::NAVIGATION_FINISHED);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_TRUE(req_goals.goals.empty());
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-
-  gm_client->reset();
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  // Navigation 2 succesfull
-  RCLCPP_INFO(client_node->get_logger(), "Navigation 2 succesfull");
-
-  goal.header.frame_id = "map";
-  goal.header.stamp = client_node->now();
-  goal.pose.position.x = 5.0;
-
-  gm_client->send_goal(goal);
-
-  start = client_node->now();
-  while (client_node->now() - start < 200ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.header, goal.header);
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-  ASSERT_EQ(req_goals.header.frame_id, "map");
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-  ASSERT_EQ(last_control, last_feedback);
-
-  gm_server->set_finished();
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::NAVIGATION_FINISHED);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_TRUE(req_goals.goals.empty());
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-
-  gm_client->reset();
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  // Navigation 3 : Refresh goal position
-  RCLCPP_INFO(client_node->get_logger(), "Navigation 3 : Refresh goal position");
-
-  goal.header.frame_id = "map";
-  goal.header.stamp = client_node->now();
-  goal.pose.position.x = 5.0;
-
-  gm_client->send_goal(goal);
-
-  start = client_node->now();
-  while (client_node->now() - start < 200ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.header, goal.header);
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-  ASSERT_EQ(req_goals.header.frame_id, "map");
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-  ASSERT_EQ(last_control, last_feedback);
-
-  gm_client->send_goal(goal);
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  gm_client->send_goal(goal);
-
-  start = client_node->now();
-  while (client_node->now() - start < 800ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.header, goal.header);
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-  ASSERT_EQ(req_goals.header.frame_id, "map");
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-  ASSERT_EQ(last_control, last_feedback);
-
-  gm_server->set_finished();
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::NAVIGATION_FINISHED);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_TRUE(req_goals.goals.empty());
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-  auto last_result = gm_client->get_result();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_result.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_result.user_id, std::string("easynav_system"));
-
-  gm_client->reset();
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  // Navigation 3 : Cancel Navigation from Client
-  RCLCPP_INFO(client_node->get_logger(), "Navigation 3 : Cancel Navigation from Client");
-
-  goal.header.frame_id = "map";
-  goal.header.stamp = client_node->now();
-  goal.pose.position.x = 5.0;
-
-  gm_client->send_goal(goal);
-
-  start = client_node->now();
-  while (client_node->now() - start < 200ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.header, goal.header);
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-  ASSERT_EQ(req_goals.header.frame_id, "map");
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-  ASSERT_EQ(last_control, last_feedback);
-
-  gm_client->cancel();
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::NAVIGATION_CANCELLED);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_TRUE(req_goals.goals.empty());
-
-  // NavState's "goals" must also reflect the cancellation, not just the server's
-  // internal goals_ member -- CANCEL clears goals_ synchronously in the callback,
-  // before update() ever sees the transition, so a guard keyed off goals_.goals
-  // alone would skip republishing and leave NavState stuck on the last non-empty
-  // value.
-  const auto nav_state_goals = nav_state->get<nav_msgs::msg::Goals>("goals");
-  ASSERT_TRUE(nav_state_goals.goals.empty());
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-  last_result = gm_client->get_result();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::CANCELLED);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_result.type, easynav_interfaces::msg::NavigationControl::CANCELLED);
-  ASSERT_EQ(last_result.user_id, std::string("easynav_system"));
-
-  gm_client->reset();
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  // Navigation 5 succesfull
-
-  RCLCPP_INFO(client_node->get_logger(), "Navigation 5 succesfull");
-
-  goal.header.frame_id = "map";
-  goal.header.stamp = client_node->now();
-  goal.pose.position.x = 5.0;
-
-  gm_client->send_goal(goal);
-
-  start = client_node->now();
-  while (client_node->now() - start < 200ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.header, goal.header);
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-  ASSERT_EQ(req_goals.header.frame_id, "map");
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-  ASSERT_EQ(last_control, last_feedback);
-
-  gm_server->set_finished();
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::NAVIGATION_FINISHED);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_TRUE(req_goals.goals.empty());
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-  last_result = gm_client->get_result();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_result.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_result.user_id, std::string("easynav_system"));
-
-  gm_client->reset();
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  // Navigation 6 : Navigation failed
-
-  RCLCPP_INFO(client_node->get_logger(), "Navigation 6 : Navigation failed");
-
-  goal.header.frame_id = "map";
-  goal.header.stamp = client_node->now();
-  goal.pose.position.x = 5.0;
-
-  gm_client->send_goal(goal);
-
-  start = client_node->now();
-  while (client_node->now() - start < 200ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.header, goal.header);
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-  ASSERT_EQ(req_goals.header.frame_id, "map");
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-  ASSERT_EQ(last_control, last_feedback);
-
-  gm_server->set_failed("Reason 1");
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::NAVIGATION_FAILED);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_TRUE(req_goals.goals.empty());
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-  last_result = gm_client->get_result();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FAILED);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_result.type, easynav_interfaces::msg::NavigationControl::FAILED);
-  ASSERT_EQ(last_result.status_message, "Reason 1");
-  ASSERT_EQ(last_result.user_id, std::string("easynav_system"));
-
-  gm_client->reset();
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  // Navigation 7 succesfull
-
-  RCLCPP_INFO(client_node->get_logger(), "Navigation 7 succesfull");
-
-  goal.header.frame_id = "map";
-  goal.header.stamp = client_node->now();
-  goal.pose.position.x = 5.0;
-
-  gm_client->send_goal(goal);
-
-  start = client_node->now();
-  while (client_node->now() - start < 200ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.header, goal.header);
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-  ASSERT_EQ(req_goals.header.frame_id, "map");
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-  ASSERT_EQ(last_control, last_feedback);
-
-  gm_server->set_finished();
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::NAVIGATION_FINISHED);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_TRUE(req_goals.goals.empty());
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-  last_result = gm_client->get_result();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_result.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_result.user_id, std::string("easynav_system"));
-
-  gm_client->reset();
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  // Navigation 8 : Navigation error
-
-  RCLCPP_INFO(client_node->get_logger(), "Navigation 8 : Navigation error");
-
-  goal.header.frame_id = "map";
-  goal.header.stamp = client_node->now();
-  goal.pose.position.x = 5.0;
-
-  gm_client->send_goal(goal);
-
-  start = client_node->now();
-  while (client_node->now() - start < 200ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.header, goal.header);
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-  ASSERT_EQ(req_goals.header.frame_id, "map");
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-  ASSERT_EQ(last_control, last_feedback);
-
-  gm_server->set_error("Reason 2");
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ERROR);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_TRUE(req_goals.goals.empty());
-  ASSERT_EQ(req_goals.header.frame_id, "");
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-  last_result = gm_client->get_result();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::ERROR);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_result.type, easynav_interfaces::msg::NavigationControl::ERROR);
-  ASSERT_EQ(last_result.status_message, "Reason 2");
-  ASSERT_EQ(last_result.user_id, std::string("easynav_system"));
-
-  gm_client->reset();
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  // Navigation 9 succesfull
-
-  RCLCPP_INFO(client_node->get_logger(), "Navigation 9 succesfull");
-
-  goal.header.frame_id = "map";
-  goal.header.stamp = client_node->now();
-  goal.pose.position.x = 5.0;
-
-  gm_client->send_goal(goal);
-
-  start = client_node->now();
-  while (client_node->now() - start < 200ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.header, goal.header);
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-  ASSERT_EQ(req_goals.header.frame_id, "map");
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-  ASSERT_EQ(last_control, last_feedback);
-
-  gm_server->set_finished();
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::NAVIGATION_FINISHED);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_TRUE(req_goals.goals.empty());
-  ASSERT_EQ(req_goals.header.frame_id, "");
-
-  last_control = gm_client->get_last_control();
-  last_feedback = gm_client->get_feedback();
-  last_result = gm_client->get_result();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_result.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_result.user_id, std::string("easynav_system"));
-
-  gm_client->reset();
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::IDLE);
-}
-
-TEST_F(GoalManagerTestCase, two_clients)
-{
-  auto nav_state = std::make_shared<easynav::NavState>();
-  nav_state->set("robot_pose", nav_msgs::msg::Odometry());
-  auto client_node1 = rclcpp::Node::make_shared("client_node1");
-  auto client_node2 = rclcpp::Node::make_shared("client_node2");
-  auto system_node = rclcpp_lifecycle::LifecycleNode::make_shared("system_node");
-
-  // client_node1->get_logger().set_level(rclcpp::Logger::Level::Debug);
-  // client_node2->get_logger().set_level(rclcpp::Logger::Level::Debug);
-  // system_node->get_logger().set_level(rclcpp::Logger::Level::Debug);
-
-  rclcpp::executors::SingleThreadedExecutor exe;
-  exe.add_node(client_node1);
-  exe.add_node(client_node2);
-  exe.add_node(system_node->get_node_base_interface());
-
-  auto gm_client1 = easynav::GoalManagerClient::make_shared(client_node1);
-  auto gm_client2 = easynav::GoalManagerClient::make_shared(client_node2);
-  auto gm_server = easynav::GoalManager::make_shared(*nav_state, system_node);
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  ASSERT_TRUE(nav_state->has("navigation_state"));
-  auto state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::IDLE);
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-
-  // Navigation 1 succesfull client 1
-  RCLCPP_INFO(system_node->get_logger(), "Navigation 1 succesfull client 1");
-
-  geometry_msgs::msg::PoseStamped goal;
-  goal.header.frame_id = "map";
-  goal.header.stamp = system_node->now();
-  goal.pose.position.x = 5.0;
-
-  gm_client1->send_goal(goal);
-
-  rclcpp::Rate rate(20);
-  auto start = system_node->now();
-  while (system_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  nav_msgs::msg::Goals req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.header, goal.header);
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-  ASSERT_EQ(req_goals.header.frame_id, "map");
-
-  auto last_control = gm_client1->get_last_control();
-  auto last_feedback = gm_client1->get_feedback();
-
-  ASSERT_EQ(last_control, last_feedback);
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals.size(), 1u);
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-
-  start = system_node->now();
-  while (system_node->now() - start < 200ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-  }
-
-  gm_server->set_finished();
-
-  start = system_node->now();
-  while (system_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::NAVIGATION_FINISHED);
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_TRUE(req_goals.goals.empty());
-
-  last_control = gm_client1->get_last_control();
-  last_feedback = gm_client1->get_feedback();
-  auto last_result = gm_client1->get_result();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_result.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_result.user_id, std::string("easynav_system"));
-
-  gm_client1->reset();
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::IDLE);
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  // Navigation 2 succesfull client 2
-
-  RCLCPP_INFO(system_node->get_logger(), "Navigation 2 succesfull client 2");
-
-  gm_client2->send_goal(goal);
-
-  start = system_node->now();
-  while (system_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.header, goal.header);
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-  ASSERT_EQ(req_goals.header.frame_id, "map");
-
-  last_control = gm_client2->get_last_control();
-  last_feedback = gm_client2->get_feedback();
-
-  ASSERT_EQ(last_control, last_feedback);
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals.size(), 1u);
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-
-  start = system_node->now();
-  while (system_node->now() - start < 200ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-  }
-
-  gm_server->set_finished();
-
-  start = system_node->now();
-  while (system_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::NAVIGATION_FINISHED);
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_TRUE(req_goals.goals.empty());
-
-  last_control = gm_client2->get_last_control();
-  last_feedback = gm_client2->get_feedback();
-  last_result = gm_client2->get_result();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_result.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_result.user_id, std::string("easynav_system"));
-
-  gm_client2->reset();
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::IDLE);
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  // Navigation 3 succesfull client 2 and client 1 cancelling
-
-  RCLCPP_INFO(system_node->get_logger(), "Navigation 2 succesfull client 2 with client 1 cancel");
-
-  gm_client2->send_goal(goal);
-
-  start = system_node->now();
-  while (system_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.header, goal.header);
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-  ASSERT_EQ(req_goals.header.frame_id, "map");
-
-  last_control = gm_client2->get_last_control();
-  last_feedback = gm_client2->get_feedback();
-
-  ASSERT_EQ(last_control, last_feedback);
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals.size(), 1u);
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-
-  start = system_node->now();
-  while (system_node->now() - start < 200ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-  }
-
-  gm_client1->cancel();
-
-  start = system_node->now();
-  while (system_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  gm_server->set_finished();
-
-  start = system_node->now();
-  while (system_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::NAVIGATION_FINISHED);
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_TRUE(req_goals.goals.empty());
-
-  last_control = gm_client2->get_last_control();
-  last_feedback = gm_client2->get_feedback();
-  last_result = gm_client2->get_result();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_result.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_result.user_id, std::string("easynav_system"));
-
-  gm_client2->reset();
-  gm_client1->reset();
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::IDLE);
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  // Navigation 4 Preempt from different clients
-
-  RCLCPP_INFO(system_node->get_logger(), "Navigation 2 succesfull client 2 with client 1 cancel");
-
-  gm_client2->send_goal(goal);
-
-  start = system_node->now();
-  while (system_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_EQ(req_goals.header, goal.header);
-  ASSERT_EQ(req_goals.goals.size(), 1);
-  ASSERT_EQ(req_goals.goals[0], goal);
-  ASSERT_EQ(req_goals.header.frame_id, "map");
-
-  last_control = gm_client2->get_last_control();
-  last_feedback = gm_client2->get_feedback();
-
-  ASSERT_EQ(last_control, last_feedback);
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FEEDBACK);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_control.goals.goals.size(), 1u);
-  ASSERT_EQ(last_control.goals.goals, req_goals.goals);
-
-  start = system_node->now();
-  while (system_node->now() - start < 200ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-  }
-
-  gm_client1->send_goal(goal);
-
-  start = system_node->now();
-  while (system_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::NAVIGATION_CANCELLED);
-
-  gm_server->set_finished();
-
-  start = system_node->now();
-  while (system_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::NAVIGATION_FINISHED);
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::NAVIGATION_CANCELLED);
-
-  req_goals = gm_server->get_goals();
-  ASSERT_TRUE(req_goals.goals.empty());
-
-  last_control = gm_client1->get_last_control();
-  last_feedback = gm_client1->get_feedback();
-  auto last_result2 = gm_client2->get_result();
-  auto last_result1 = gm_client1->get_result();
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_control.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_result1.type, easynav_interfaces::msg::NavigationControl::FINISHED);
-  ASSERT_EQ(last_result1.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_result2.type, easynav_interfaces::msg::NavigationControl::CANCELLED);
-  ASSERT_EQ(last_result2.user_id, std::string("easynav_system"));
-  ASSERT_EQ(last_result2.status_message, std::string("Navigation preempted by others"));
-
-  gm_client2->reset();
-  gm_client1->reset();
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  state = nav_state->get<easynav::GoalManager::State>("navigation_state");
-  ASSERT_EQ(state, easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::IDLE);
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::IDLE);
-}
-
-TEST_F(GoalManagerTestCase, default_update_frequency)
-{
-  auto nav_state = std::make_shared<easynav::NavState>();
-  auto system_node = rclcpp_lifecycle::LifecycleNode::make_shared("system_node");
-
-  auto gm_server = easynav::GoalManager::make_shared(*nav_state, system_node);
-
-  double freq = 0.0;
-  ASSERT_TRUE(system_node->get_parameter("update_frequency", freq));
-  ASSERT_DOUBLE_EQ(freq, 20.0);
-}
-
-TEST_F(GoalManagerTestCase, update_respects_frequency_limit)
-{
-  auto nav_state = std::make_shared<easynav::NavState>();
-  nav_state->set("robot_pose", nav_msgs::msg::Odometry());
-
-  auto client_node = rclcpp::Node::make_shared("client_node");
-
-  // Use a non-default frequency to prove the parameter actually drives the gating.
-  const double test_frequency = 10.0;
-  auto system_node = rclcpp_lifecycle::LifecycleNode::make_shared(
-    "system_node",
-    rclcpp::NodeOptions().parameter_overrides(
-      {rclcpp::Parameter("update_frequency", test_frequency)}));
-
-  rclcpp::executors::SingleThreadedExecutor exe;
-  exe.add_node(client_node);
-  exe.add_node(system_node->get_node_base_interface());
-
-  int feedback_count = 0;
-  auto control_sub = client_node->create_subscription<easynav_interfaces::msg::NavigationControl>(
-    "easynav_control", 100,
-    [&feedback_count](easynav_interfaces::msg::NavigationControl::UniquePtr msg) {
-      if (msg->type == easynav_interfaces::msg::NavigationControl::FEEDBACK) {
-        feedback_count++;
-      }
-    });
-
-  auto pose_pub = client_node->create_publisher<geometry_msgs::msg::PoseStamped>(
-    "goal_pose", 100);
-
-  auto gm_server = easynav::GoalManager::make_shared(*nav_state, system_node);
-
-  geometry_msgs::msg::PoseStamped goal;
-  goal.header.frame_id = "map";
-  goal.header.stamp = system_node->now();
-  goal.pose.position.x = 1000.0;  // Far enough to never be reached during the test.
-
-  pose_pub->publish(goal);
-
-  // Warm-up: get GoalManager into ACTIVE state.
-  rclcpp::Rate warmup_rate(test_frequency);
-  auto start = system_node->now();
-  while (system_node->now() - start < 500ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    warmup_rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-
-  // Hammer update() as fast as possible; only test_frequency executions per second
-  // should actually go through and publish feedback.
-  feedback_count = 0;
-  const auto window = 600ms;
-  start = system_node->now();
-  while (system_node->now() - start < window) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-  }
-
-  const int expected = static_cast<int>(
-    test_frequency * std::chrono::duration<double>(window).count());
-  ASSERT_GE(feedback_count, expected - 2);
-  ASSERT_LE(feedback_count, expected + 2);
-}
-
-TEST_F(GoalManagerTestCase, PauseAndResumeCycle)
-{
-  auto nav_state = std::make_shared<easynav::NavState>();
-  nav_state->set("robot_pose", nav_msgs::msg::Odometry());
-
-  auto client_node = rclcpp::Node::make_shared("client_node");
-  auto system_node = rclcpp_lifecycle::LifecycleNode::make_shared("system_node");
-
-  rclcpp::executors::SingleThreadedExecutor exe;
-  exe.add_node(client_node);
-  exe.add_node(system_node->get_node_base_interface());
-
-  auto gm_client = easynav::GoalManagerClient::make_shared(client_node);
-  auto gm_server = easynav::GoalManager::make_shared(*nav_state, system_node);
-
-  ASSERT_FALSE(gm_server->is_paused());
-  ASSERT_TRUE(nav_state->has("navigation_paused"));
-  ASSERT_FALSE(nav_state->get_safe<bool>("navigation_paused"));
-  ASSERT_FALSE(gm_client->is_paused());
-
-  geometry_msgs::msg::PoseStamped goal;
-  goal.header.frame_id = "map";
-  goal.header.stamp = client_node->now();
-  goal.pose.position.x = 5.0;
-
-  gm_client->send_goal(goal);
-
-  rclcpp::Rate rate(20);
-  auto start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-
-  gm_client->pause();
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_TRUE(gm_server->is_paused());
-  ASSERT_TRUE(nav_state->get_safe<bool>("navigation_paused"));
-  ASSERT_TRUE(gm_client->is_paused());
-  // Pausing must not touch the navigation/goal state itself.
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-
-  gm_client->resume();
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_FALSE(gm_server->is_paused());
-  ASSERT_FALSE(nav_state->get_safe<bool>("navigation_paused"));
-  ASSERT_FALSE(gm_client->is_paused());
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-}
-
-TEST_F(GoalManagerTestCase, PauseRejectedWhenIdle)
-{
-  auto nav_state = std::make_shared<easynav::NavState>();
-  nav_state->set("robot_pose", nav_msgs::msg::Odometry());
-
-  auto client_node = rclcpp::Node::make_shared("client_node");
-  auto system_node = rclcpp_lifecycle::LifecycleNode::make_shared("system_node");
-
-  rclcpp::executors::SingleThreadedExecutor exe;
-  exe.add_node(client_node);
-  exe.add_node(system_node->get_node_base_interface());
-
-  easynav_interfaces::msg::NavigationControl last_control;
-  auto control_sub = client_node->create_subscription<easynav_interfaces::msg::NavigationControl>(
-    "easynav_control", 100,
-    [&last_control](easynav_interfaces::msg::NavigationControl::UniquePtr msg) {
-      last_control = *msg;
-    });
-  auto control_pub = client_node->create_publisher<easynav_interfaces::msg::NavigationControl>(
-    "easynav_control", 100);
-
-  auto gm_server = easynav::GoalManager::make_shared(*nav_state, system_node);
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-
-  easynav_interfaces::msg::NavigationControl pause_msg;
-  pause_msg.type = easynav_interfaces::msg::NavigationControl::PAUSE;
-  pause_msg.user_id = "some_client";
-  control_pub->publish(pause_msg);
-
-  rclcpp::Rate rate(20);
-  auto start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(last_control.type, easynav_interfaces::msg::NavigationControl::REJECT);
-  ASSERT_FALSE(gm_server->is_paused());
-  ASSERT_FALSE(nav_state->get_safe<bool>("navigation_paused"));
-}
-
-TEST_F(GoalManagerTestCase, PauseAcceptedFromThirdPartyClient)
-{
-  // Unlike CANCEL, PAUSE/RESUME are not restricted to the goal's owner: an
-  // operator tool or a fleet-level conflict monitor -- represented here by
-  // gm_client2, which never sent any goal of its own -- must be able to
-  // pause/resume whatever navigation client_node1 currently has active.
-  auto nav_state = std::make_shared<easynav::NavState>();
-  nav_state->set("robot_pose", nav_msgs::msg::Odometry());
-
-  auto client_node1 = rclcpp::Node::make_shared("client_node1");
-  auto client_node2 = rclcpp::Node::make_shared("client_node2");
-  auto system_node = rclcpp_lifecycle::LifecycleNode::make_shared("system_node");
-
-  rclcpp::executors::SingleThreadedExecutor exe;
-  exe.add_node(client_node1);
-  exe.add_node(client_node2);
-  exe.add_node(system_node->get_node_base_interface());
-
-  auto gm_client1 = easynav::GoalManagerClient::make_shared(client_node1);
-  auto gm_client2 = easynav::GoalManagerClient::make_shared(client_node2);
-  auto gm_server = easynav::GoalManager::make_shared(*nav_state, system_node);
-
-  geometry_msgs::msg::PoseStamped goal;
-  goal.header.frame_id = "map";
-  goal.header.stamp = system_node->now();
-  goal.pose.position.x = 5.0;
-
-  gm_client1->send_goal(goal);
-
-  rclcpp::Rate rate(20);
-  auto start = system_node->now();
-  while (system_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::IDLE);
-
-  gm_client2->pause();
-
-  start = system_node->now();
-  while (system_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_TRUE(gm_server->is_paused());
-  ASSERT_TRUE(nav_state->get_safe<bool>("navigation_paused"));
-  ASSERT_TRUE(gm_client2->is_paused());
-  // The requester's own goal-ownership state must stay untouched.
-  ASSERT_EQ(gm_client2->get_state(), easynav::GoalManagerClient::State::IDLE);
-  // The owning client is not the one who paused, but the effect is still global.
-  ASSERT_EQ(gm_client1->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-
-  gm_client2->resume();
-
-  start = system_node->now();
-  while (system_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_FALSE(gm_server->is_paused());
-  ASSERT_FALSE(nav_state->get_safe<bool>("navigation_paused"));
-  ASSERT_FALSE(gm_client2->is_paused());
-}
-
-TEST_F(GoalManagerTestCase, PauseFlagResetOnCancelAndFinish)
-{
-  auto nav_state = std::make_shared<easynav::NavState>();
-  nav_state->set("robot_pose", nav_msgs::msg::Odometry());
-
-  auto client_node = rclcpp::Node::make_shared("client_node");
-  auto system_node = rclcpp_lifecycle::LifecycleNode::make_shared("system_node");
-
-  rclcpp::executors::SingleThreadedExecutor exe;
-  exe.add_node(client_node);
-  exe.add_node(system_node->get_node_base_interface());
-
-  auto gm_client = easynav::GoalManagerClient::make_shared(client_node);
-  auto gm_server = easynav::GoalManager::make_shared(*nav_state, system_node);
-
-  geometry_msgs::msg::PoseStamped goal;
-  goal.header.frame_id = "map";
-  goal.header.stamp = client_node->now();
-  goal.pose.position.x = 5.0;
-
-  gm_client->send_goal(goal);
-
-  rclcpp::Rate rate(20);
-  auto start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-
-  gm_client->pause();
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_TRUE(gm_server->is_paused());
-
-  // Cancelling a paused navigation must clear the pause flag too.
-  gm_client->cancel();
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  ASSERT_FALSE(gm_server->is_paused());
-  ASSERT_FALSE(nav_state->get_safe<bool>("navigation_paused"));
-
-  gm_client->reset();
-
-  // A brand new goal must start unpaused.
-  goal.header.stamp = client_node->now();
-  gm_client->send_goal(goal);
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-  ASSERT_FALSE(gm_server->is_paused());
-  ASSERT_FALSE(nav_state->get_safe<bool>("navigation_paused"));
-
-  gm_client->pause();
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_TRUE(gm_server->is_paused());
-
-  // Finishing a paused navigation must also clear the pause flag.
-  gm_server->set_finished();
-
-  start = client_node->now();
-  while (client_node->now() - start < 400ms) {
-    gm_server->update(*nav_state);
-    exe.spin_some();
-    rate.sleep();
-  }
-
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  ASSERT_FALSE(gm_server->is_paused());
-  ASSERT_FALSE(nav_state->get_safe<bool>("navigation_paused"));
-}
-
-TEST_F(GoalManagerTestCase, FinalInfoPublishedWhenMissionEnds)
-{
-  // Info is throttled while navigating, but the end of the mission is always published.
-  auto nav_state = std::make_shared<easynav::NavState>();
-  nav_state->set("robot_pose", nav_msgs::msg::Odometry());
-
-  auto client_node = rclcpp::Node::make_shared("client_node");
-  auto system_node = rclcpp_lifecycle::LifecycleNode::make_shared("system_node");
-
-  rclcpp::executors::SingleThreadedExecutor exe;
-  exe.add_node(client_node);
-  exe.add_node(system_node->get_node_base_interface());
-
-  std::vector<easynav_interfaces::msg::GoalManagerInfo> infos;
-  auto info_sub = client_node->create_subscription<easynav_interfaces::msg::GoalManagerInfo>(
-    "easynav_manager_info", 100,
-    [&infos](easynav_interfaces::msg::GoalManagerInfo::UniquePtr msg) {
-      infos.push_back(*msg);
-    });
-
-  auto pose_pub = client_node->create_publisher<geometry_msgs::msg::PoseStamped>(
-    "goal_pose", 100);
-
-  auto gm_server = easynav::GoalManager::make_shared(*nav_state, system_node);
-
-  auto spin_for = [&](std::chrono::milliseconds duration) {
-      rclcpp::Rate rate(20);
-      auto start = client_node->now();
-      while (client_node->now() - start < duration) {
-        gm_server->update(*nav_state);
-        exe.spin_some();
-        rate.sleep();
-      }
-    };
-
-  geometry_msgs::msg::PoseStamped goal;
-  goal.header.frame_id = "map";
-  goal.header.stamp = system_node->now();
-  goal.pose.position.x = 1.0;
-  goal.pose.orientation.w = 1.0;
-  pose_pub->publish(goal);
-
-  spin_for(500ms);
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
-  ASSERT_FALSE(infos.empty());
-  ASSERT_EQ(infos.back().status, easynav_interfaces::msg::GoalManagerInfo::ACTIVE);
-
-  // Arrival: last info is IDLE, no goals, last distance.
-  nav_msgs::msg::Odometry at_goal;
-  at_goal.pose.pose.position.x = 0.99;
-  at_goal.pose.pose.orientation.w = 1.0;
-  nav_state->set("robot_pose", at_goal);
-
-  spin_for(300ms);
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(infos.back().status, easynav_interfaces::msg::GoalManagerInfo::IDLE);
-  ASSERT_TRUE(infos.back().goals.goals.empty());
-  ASSERT_NEAR(infos.back().position_distance, 0.01, 1e-6);
-
-  // Same when the mission ends outside update().
-  goal.header.stamp = system_node->now();
-  goal.pose.position.x = 1000.0;
-  pose_pub->publish(goal);
-  spin_for(500ms);
-  ASSERT_EQ(infos.back().status, easynav_interfaces::msg::GoalManagerInfo::ACTIVE);
-
-  gm_server->set_error("aborted");
-  spin_for(200ms);
-  ASSERT_EQ(infos.back().status, easynav_interfaces::msg::GoalManagerInfo::IDLE);
-}
-
-// GoalManagerInfo across mission ends, sequences and multi-goal missions.
-class GoalManagerInfoTest : public GoalManagerTestCase
-{
-protected:
-  void SetUp() override
+  // A goal 5 m ahead, stamped now.
+  PoseStamped goal_ahead()
   {
-    GoalManagerTestCase::SetUp();
-    nav_state_ = std::make_shared<easynav::NavState>();
-    set_robot(0.0, 0.0);
-
-    client_node_ = rclcpp::Node::make_shared("info_client_node");
-    system_node_ = rclcpp_lifecycle::LifecycleNode::make_shared("info_system_node");
-    exe_ = std::make_unique<rclcpp::executors::SingleThreadedExecutor>();
-    exe_->add_node(client_node_);
-    exe_->add_node(system_node_->get_node_base_interface());
-
-    info_sub_ = client_node_->create_subscription<easynav_interfaces::msg::GoalManagerInfo>(
-      "easynav_manager_info", 100,
-      [this](easynav_interfaces::msg::GoalManagerInfo::UniquePtr msg) {infos_.push_back(*msg);});
-
-    gm_server_ = easynav::GoalManager::make_shared(*nav_state_, system_node_);
-    gm_client_ = easynav::GoalManagerClient::make_shared(client_node_);
+    PoseStamped goal;
+    goal.header.frame_id = "map";
+    goal.header.stamp = now();
+    goal.pose.position.x = 5.0;
+    return goal;
   }
 
-  void set_robot(double x, double y)
+  static PoseStamped goal_at(double x, double y)
   {
-    nav_msgs::msg::Odometry odom;
-    odom.pose.pose.position.x = x;
-    odom.pose.pose.position.y = y;
-    odom.pose.pose.orientation.w = 1.0;
-    nav_state_->set("robot_pose", odom);
-  }
-
-  static geometry_msgs::msg::PoseStamped goal_at(double x, double y)
-  {
-    geometry_msgs::msg::PoseStamped goal;
+    PoseStamped goal;
     goal.header.frame_id = "map";
     goal.pose.position.x = x;
     goal.pose.position.y = y;
@@ -1831,67 +113,656 @@ protected:
     return goal;
   }
 
-  void spin_for(std::chrono::milliseconds duration)
+  void set_robot(double x, double y, double z = 0.0)
   {
-    rclcpp::Rate rate(20);
-    const auto start = client_node_->now();
-    while (client_node_->now() - start < duration) {
-      gm_server_->update(*nav_state_);
-      exe_->spin_some();
-      rate.sleep();
-    }
+    nav_msgs::msg::Odometry odom;
+    odom.pose.pose.position.x = x;
+    odom.pose.pose.position.y = y;
+    odom.pose.pose.position.z = z;
+    odom.pose.pose.orientation.w = 1.0;
+    nav_state_.set("robot_pose", odom);
   }
 
-  int count(uint8_t status) const
+  // The state of the manager, as it tells it and as the NavState holds it.
+  ::testing::AssertionResult server_is(ServerState state)
+  {
+    if (gm_server_.get_state() != state) {
+      return ::testing::AssertionFailure() << "the manager is in state " <<
+             static_cast<int>(gm_server_.get_state());
+    }
+    if (!nav_state_.has("navigation_state")) {
+      return ::testing::AssertionFailure() << "no navigation_state in the NavState";
+    }
+    if (nav_state_.get<ServerState>("navigation_state") != state) {
+      return ::testing::AssertionFailure() << "navigation_state in the NavState differs";
+    }
+    return ::testing::AssertionSuccess();
+  }
+
+  ::testing::AssertionResult all_idle()
+  {
+    if (const auto server = server_is(ServerState::IDLE); !server) {
+      return server;
+    }
+    if (gm_client1_.get_state() != ClientState::IDLE ||
+      gm_client2_.get_state() != ClientState::IDLE)
+    {
+      return ::testing::AssertionFailure() << "clients in states " <<
+             static_cast<int>(gm_client1_.get_state()) << " and " <<
+             static_cast<int>(gm_client2_.get_state());
+    }
+    return ::testing::AssertionSuccess();
+  }
+
+  // The manager pursues `goal` for `client`, whose last news is the feedback of it.
+  ::testing::AssertionResult navigating(const GoalManagerClient & client, const PoseStamped & goal)
+  {
+    if (const auto server = server_is(ServerState::ACTIVE); !server) {
+      return server;
+    }
+    if (client.get_state() != ClientState::ACCEPTED_AND_NAVIGATING) {
+      return ::testing::AssertionFailure() << "the client is in state " <<
+             static_cast<int>(client.get_state());
+    }
+    const nav_msgs::msg::Goals req_goals = gm_server_.get_goals();
+    if (req_goals.header != goal.header || req_goals.header.frame_id != "map") {
+      return ::testing::AssertionFailure() << "the goals do not have the header of the goal";
+    }
+    if (req_goals.goals.size() != 1u || req_goals.goals[0] != goal) {
+      return ::testing::AssertionFailure() << "the goals are not the goal requested";
+    }
+    const auto & last_control = client.get_last_control();
+    if (last_control != client.get_feedback()) {
+      return ::testing::AssertionFailure() << "the last control message is not the feedback";
+    }
+    if (last_control.type != Control::FEEDBACK || last_control.user_id != "easynav_system") {
+      return ::testing::AssertionFailure() << "the last control message is of type " <<
+             static_cast<int>(last_control.type) << " from " << last_control.user_id;
+    }
+    if (last_control.goals.goals.size() != 1u || last_control.goals.goals != req_goals.goals) {
+      return ::testing::AssertionFailure() << "the feedback does not carry the goals";
+    }
+    return ::testing::AssertionSuccess();
+  }
+
+  // The mission of `client` ended, leaving it in `state` with a message of `type` as its
+  // last news and its result; the manager is idle and has no goals.
+  ::testing::AssertionResult ended(
+    const GoalManagerClient & client, ClientState state, std::uint8_t type)
+  {
+    if (const auto server = server_is(ServerState::IDLE); !server) {
+      return server;
+    }
+    if (client.get_state() != state) {
+      return ::testing::AssertionFailure() << "the client is in state " <<
+             static_cast<int>(client.get_state());
+    }
+    if (!gm_server_.get_goals().goals.empty()) {
+      return ::testing::AssertionFailure() << "the manager still has goals";
+    }
+    const auto & last_control = client.get_last_control();
+    if (last_control.type != type || last_control.user_id != "easynav_system") {
+      return ::testing::AssertionFailure() << "the last control message is of type " <<
+             static_cast<int>(last_control.type) << " from " << last_control.user_id;
+    }
+    const auto & last_result = client.get_result();
+    if (last_result.type != type || last_result.user_id != "easynav_system") {
+      return ::testing::AssertionFailure() << "the result is of type " <<
+             static_cast<int>(last_result.type) << " from " << last_result.user_id;
+    }
+    return ::testing::AssertionSuccess();
+  }
+
+  // A whole mission of `client` that the manager ends as reached; the client is reset.
+  void successful_navigation(GoalManagerClient & client)
+  {
+    const auto goal = goal_ahead();
+    client.send_goal(goal);
+    spin();
+    ASSERT_TRUE(navigating(client, goal));
+
+    spin();
+    gm_server_.set_finished();
+    spin();
+    ASSERT_TRUE(ended(client, ClientState::NAVIGATION_FINISHED, Control::FINISHED));
+    ASSERT_EQ(gm_server_.get_goals().header.frame_id, "");
+
+    client.reset();
+    ASSERT_TRUE(all_idle());
+  }
+
+  bool received(std::uint8_t type) const
+  {
+    return std::any_of(
+      controls_.begin(), controls_.end(), [type](const Control & msg) {return msg.type == type;});
+  }
+
+  int count(std::uint8_t status) const
   {
     return static_cast<int>(std::count_if(
              infos_.begin(), infos_.end(),
              [status](const auto & i) {return i.status == status;}));
   }
 
-  static constexpr uint8_t kActive = easynav_interfaces::msg::GoalManagerInfo::ACTIVE;
-  static constexpr uint8_t kIdle = easynav_interfaces::msg::GoalManagerInfo::IDLE;
+  static constexpr std::uint8_t kActive = Info::ACTIVE;
+  static constexpr std::uint8_t kIdle = Info::IDLE;
 
-  std::shared_ptr<easynav::NavState> nav_state_;
-  rclcpp::Node::SharedPtr client_node_;
-  rclcpp_lifecycle::LifecycleNode::SharedPtr system_node_;
-  // Created in SetUp(): needs rclcpp initialized.
-  std::unique_ptr<rclcpp::executors::SingleThreadedExecutor> exe_;
-  rclcpp::Subscription<easynav_interfaces::msg::GoalManagerInfo>::SharedPtr info_sub_;
-  std::vector<easynav_interfaces::msg::GoalManagerInfo> infos_;
-  easynav::GoalManager::SharedPtr gm_server_;
-  easynav::GoalManagerClient::SharedPtr gm_client_;
+  easynav::testing::Domain domain_;
+  easynav::NavState nav_state_;
+  crom::Component system_node_;
+  crom::Component client_node1_ {"client_node1", "/", Parameters().arguments()};
+  crom::Component client_node2_ {"client_node2", "/", Parameters().arguments()};
+  GoalManager gm_server_;
+  GoalManagerClient gm_client1_ {client_node1_};
+  GoalManagerClient gm_client2_ {client_node2_};
+  // A tool that is no GoalManagerClient: goal poses (as RViz), raw control messages, and
+  // everything said on the control and info topics.
+  crom::Component tool_node_ {"tool_node", "/", Parameters().arguments()};
+  crom::Out<PoseStamped> pose_pub_ {tool_node_.connect_out<PoseStamped>("goal_pose", events())};
+  crom::Out<Control> control_pub_ {tool_node_.connect_out<Control>("easynav_control", events())};
+  crom::In<Control> control_sub_ {tool_node_.connect<Control>("easynav_control")};
+  crom::In<Info> info_sub_ {tool_node_.connect<Info>("easynav_manager_info")};
+  std::vector<Control> controls_;
+  std::vector<Info> infos_;
+};
+
+TEST_F(GoalManagerTestCase, initpose_topic)
+{
+  ASSERT_TRUE(server_is(ServerState::IDLE));
+
+  // Navigation 1 succesfull
+  const auto goal = goal_ahead();
+  pose_pub_.set(goal);
+  spin();
+
+  ASSERT_TRUE(server_is(ServerState::ACTIVE));
+
+  nav_msgs::msg::Goals req_goals = gm_server_.get_goals();
+  ASSERT_EQ(req_goals.goals.size(), 1u);
+  ASSERT_EQ(req_goals.goals[0], goal);
+  ASSERT_EQ(req_goals.header.frame_id, "map");
+  ASSERT_EQ(req_goals.header.stamp, goal.header.stamp);
+
+  ASSERT_FALSE(controls_.empty());
+  ASSERT_EQ(controls_.back().type, Control::FEEDBACK);
+  ASSERT_EQ(controls_.back().user_id, std::string("easynav_system"));
+  ASSERT_EQ(controls_.back().goals.goals.size(), 1u);
+  ASSERT_EQ(controls_.back().goals.goals, req_goals.goals);
+
+  spin();
+  gm_server_.set_finished();
+  spin();
+
+  ASSERT_TRUE(server_is(ServerState::IDLE));
+  req_goals = gm_server_.get_goals();
+  ASSERT_TRUE(req_goals.goals.empty());
+
+  ASSERT_EQ(controls_.back().type, Control::FINISHED);
+  ASSERT_EQ(controls_.back().user_id, std::string("easynav_system"));
+}
+
+TEST_F(GoalManagerTestCase, initpose_topic_with_preempt)
+{
+  ASSERT_TRUE(all_idle());
+
+  // Navigation 1 succesfull
+  auto goal = goal_ahead();
+  gm_client1_.send_goal(goal);
+  spin();
+
+  ASSERT_TRUE(navigating(gm_client1_, goal));
+
+  spin();
+
+  // Navigation 2 preempt
+  goal.pose.position.x = 6.0;
+  pose_pub_.set(goal);
+  spin();
+
+  ASSERT_TRUE(server_is(ServerState::ACTIVE));
+  ASSERT_EQ(gm_client1_.get_state(), ClientState::NAVIGATION_CANCELLED);
+
+  nav_msgs::msg::Goals req_goals = gm_server_.get_goals();
+  ASSERT_EQ(req_goals.goals.size(), 1u);
+  ASSERT_EQ(req_goals.goals[0], goal);
+  ASSERT_EQ(req_goals.header.frame_id, "map");
+
+  ASSERT_EQ(controls_.back().type, Control::FEEDBACK);
+  ASSERT_EQ(controls_.back().user_id, std::string("easynav_system"));
+  ASSERT_EQ(controls_.back().goals.goals.size(), 1u);
+  ASSERT_EQ(controls_.back().goals.goals, req_goals.goals);
+
+  spin();
+  gm_server_.set_finished();
+  spin();
+
+  ASSERT_TRUE(server_is(ServerState::IDLE));
+  req_goals = gm_server_.get_goals();
+  ASSERT_TRUE(req_goals.goals.empty());
+
+  ASSERT_EQ(controls_.back().type, Control::FINISHED);
+  ASSERT_EQ(controls_.back().user_id, std::string("easynav_system"));
+
+  gm_client1_.reset();
+  ASSERT_TRUE(all_idle());
+}
+
+TEST_F(GoalManagerTestCase, simple_nav_node)
+{
+  auto & gm_client = gm_client1_;
+  ASSERT_TRUE(all_idle());
+
+  // Navigation 1 succesfull
+  ASSERT_NO_FATAL_FAILURE(successful_navigation(gm_client));
+
+  // Navigation 2 succesfull
+  ASSERT_NO_FATAL_FAILURE(successful_navigation(gm_client));
+
+  // Navigation 3 : Refresh goal position
+  auto goal = goal_ahead();
+  gm_client.send_goal(goal);
+  spin();
+  ASSERT_TRUE(navigating(gm_client, goal));
+
+  gm_client.send_goal(goal);
+  spin();
+  gm_client.send_goal(goal);
+  spin();
+  ASSERT_TRUE(navigating(gm_client, goal));
+
+  gm_server_.set_finished();
+  spin();
+  ASSERT_TRUE(ended(gm_client, ClientState::NAVIGATION_FINISHED, Control::FINISHED));
+
+  gm_client.reset();
+  ASSERT_TRUE(all_idle());
+
+  // Navigation 4 : Cancel Navigation from Client
+  goal = goal_ahead();
+  gm_client.send_goal(goal);
+  spin();
+  ASSERT_TRUE(navigating(gm_client, goal));
+
+  gm_client.cancel();
+  spin();
+  ASSERT_TRUE(ended(gm_client, ClientState::NAVIGATION_CANCELLED, Control::CANCELLED));
+
+  // NavState's "goals" must also reflect the cancellation, not just the server's
+  // internal goals: a CANCEL clears them while it is attended, before the rest of
+  // update() sees the transition, so a guard keyed off the goals alone would skip
+  // republishing and leave NavState stuck on the last non-empty value.
+  const auto nav_state_goals = nav_state_.get<nav_msgs::msg::Goals>("goals");
+  ASSERT_TRUE(nav_state_goals.goals.empty());
+
+  gm_client.reset();
+  ASSERT_TRUE(all_idle());
+
+  // Navigation 5 succesfull
+  ASSERT_NO_FATAL_FAILURE(successful_navigation(gm_client));
+
+  // Navigation 6 : Navigation failed
+  goal = goal_ahead();
+  gm_client.send_goal(goal);
+  spin();
+  ASSERT_TRUE(navigating(gm_client, goal));
+
+  gm_server_.set_failed("Reason 1");
+  spin();
+  ASSERT_TRUE(ended(gm_client, ClientState::NAVIGATION_FAILED, Control::FAILED));
+  ASSERT_EQ(gm_client.get_result().status_message, "Reason 1");
+
+  gm_client.reset();
+  ASSERT_TRUE(all_idle());
+
+  // Navigation 7 succesfull
+  ASSERT_NO_FATAL_FAILURE(successful_navigation(gm_client));
+
+  // Navigation 8 : Navigation error
+  goal = goal_ahead();
+  gm_client.send_goal(goal);
+  spin();
+  ASSERT_TRUE(navigating(gm_client, goal));
+
+  gm_server_.set_error("Reason 2");
+  spin();
+  ASSERT_TRUE(ended(gm_client, ClientState::ERROR, Control::ERROR));
+  ASSERT_EQ(gm_server_.get_goals().header.frame_id, "");
+  ASSERT_EQ(gm_client.get_result().status_message, "Reason 2");
+
+  gm_client.reset();
+  ASSERT_TRUE(all_idle());
+
+  // Navigation 9 succesfull
+  ASSERT_NO_FATAL_FAILURE(successful_navigation(gm_client));
+}
+
+TEST_F(GoalManagerTestCase, two_clients)
+{
+  ASSERT_TRUE(all_idle());
+
+  // Navigation 1 succesfull client 1
+  auto goal = goal_ahead();
+  gm_client1_.send_goal(goal);
+  spin();
+
+  ASSERT_TRUE(navigating(gm_client1_, goal));
+  ASSERT_EQ(gm_client2_.get_state(), ClientState::IDLE);
+
+  spin();
+  gm_server_.set_finished();
+  spin();
+
+  ASSERT_TRUE(ended(gm_client1_, ClientState::NAVIGATION_FINISHED, Control::FINISHED));
+  ASSERT_EQ(gm_client2_.get_state(), ClientState::IDLE);
+
+  gm_client1_.reset();
+  ASSERT_TRUE(all_idle());
+
+  // Navigation 2 succesfull client 2
+  gm_client2_.send_goal(goal);
+  spin();
+
+  ASSERT_TRUE(navigating(gm_client2_, goal));
+  ASSERT_EQ(gm_client1_.get_state(), ClientState::IDLE);
+
+  spin();
+  gm_server_.set_finished();
+  spin();
+
+  ASSERT_TRUE(ended(gm_client2_, ClientState::NAVIGATION_FINISHED, Control::FINISHED));
+  ASSERT_EQ(gm_client1_.get_state(), ClientState::IDLE);
+
+  gm_client2_.reset();
+  ASSERT_TRUE(all_idle());
+
+  // Navigation 3 succesfull client 2 and client 1 cancelling
+  gm_client2_.send_goal(goal);
+  spin();
+
+  ASSERT_TRUE(navigating(gm_client2_, goal));
+  ASSERT_EQ(gm_client1_.get_state(), ClientState::IDLE);
+
+  spin();
+  gm_client1_.cancel();
+  spin();
+
+  ASSERT_TRUE(server_is(ServerState::ACTIVE));
+  ASSERT_EQ(gm_client2_.get_state(), ClientState::ACCEPTED_AND_NAVIGATING);
+  ASSERT_EQ(gm_client1_.get_state(), ClientState::IDLE);
+
+  gm_server_.set_finished();
+  spin();
+
+  ASSERT_TRUE(ended(gm_client2_, ClientState::NAVIGATION_FINISHED, Control::FINISHED));
+  ASSERT_EQ(gm_client1_.get_state(), ClientState::IDLE);
+
+  gm_client2_.reset();
+  gm_client1_.reset();
+  ASSERT_TRUE(all_idle());
+
+  // Navigation 4 Preempt from different clients
+  gm_client2_.send_goal(goal);
+  spin();
+
+  ASSERT_TRUE(navigating(gm_client2_, goal));
+  ASSERT_EQ(gm_client1_.get_state(), ClientState::IDLE);
+
+  spin();
+  gm_client1_.send_goal(goal);
+  spin();
+
+  ASSERT_TRUE(server_is(ServerState::ACTIVE));
+  ASSERT_EQ(gm_client1_.get_state(), ClientState::ACCEPTED_AND_NAVIGATING);
+  ASSERT_EQ(gm_client2_.get_state(), ClientState::NAVIGATION_CANCELLED);
+
+  gm_server_.set_finished();
+  spin();
+
+  ASSERT_TRUE(ended(gm_client1_, ClientState::NAVIGATION_FINISHED, Control::FINISHED));
+  ASSERT_EQ(gm_client2_.get_state(), ClientState::NAVIGATION_CANCELLED);
+
+  const auto last_result2 = gm_client2_.get_result();
+  ASSERT_EQ(last_result2.type, Control::CANCELLED);
+  ASSERT_EQ(last_result2.user_id, std::string("easynav_system"));
+  ASSERT_EQ(last_result2.status_message, std::string("Navigation preempted by others"));
+
+  gm_client2_.reset();
+  gm_client1_.reset();
+  ASSERT_TRUE(all_idle());
+}
+
+TEST_F(GoalManagerTestCase, default_update_frequency)
+{
+  // Declared by the manager: asking again gives the value it has, whatever default is given.
+  ASSERT_DOUBLE_EQ(system_node_.param("update_frequency", 1.0).get(), 20.0);
+}
+
+// A manager whose "update_frequency" is not the default.
+class GoalManagerAt10HzTest : public GoalManagerTestCase
+{
+protected:
+  static constexpr double kFrequency = 10.0;
+
+  GoalManagerAt10HzTest()
+  : GoalManagerTestCase(Parameters().set("update_frequency", kFrequency)) {}
+};
+
+TEST_F(GoalManagerAt10HzTest, update_respects_frequency_limit)
+{
+  auto goal = goal_ahead();
+  goal.pose.position.x = 1000.0;  // Far enough to never be reached during the test.
+  pose_pub_.set(goal);
+
+  // Warm-up: get GoalManager into ACTIVE state.
+  spin(500);
+  ASSERT_EQ(gm_server_.get_state(), ServerState::ACTIVE);
+
+  // update() runs a thousand times per second; only kFrequency of them per second
+  // should actually go through and publish feedback.
+  controls_.clear();
+  const std::uint64_t window_ms = 600;
+  spin(window_ms);
+  const auto feedback_count = std::count_if(
+    controls_.begin(), controls_.end(),
+    [](const Control & msg) {return msg.type == Control::FEEDBACK;});
+
+  const int expected = static_cast<int>(kFrequency * static_cast<double>(window_ms) / 1000.0);
+  ASSERT_GE(feedback_count, expected - 2);
+  ASSERT_LE(feedback_count, expected + 2);
+}
+
+TEST_F(GoalManagerTestCase, PauseAndResumeCycle)
+{
+  auto & gm_client = gm_client1_;
+  ASSERT_FALSE(gm_server_.is_paused());
+  ASSERT_TRUE(nav_state_.has("navigation_paused"));
+  ASSERT_FALSE(nav_state_.get_safe<bool>("navigation_paused"));
+  ASSERT_FALSE(gm_client.is_paused());
+
+  gm_client.send_goal(goal_ahead());
+  spin();
+  ASSERT_EQ(gm_client.get_state(), ClientState::ACCEPTED_AND_NAVIGATING);
+
+  gm_client.pause();
+  spin();
+
+  ASSERT_TRUE(gm_server_.is_paused());
+  ASSERT_TRUE(nav_state_.get_safe<bool>("navigation_paused"));
+  ASSERT_TRUE(gm_client.is_paused());
+  // Pausing must not touch the navigation/goal state itself.
+  ASSERT_EQ(gm_server_.get_state(), ServerState::ACTIVE);
+  ASSERT_EQ(gm_client.get_state(), ClientState::ACCEPTED_AND_NAVIGATING);
+
+  gm_client.resume();
+  spin();
+
+  ASSERT_FALSE(gm_server_.is_paused());
+  ASSERT_FALSE(nav_state_.get_safe<bool>("navigation_paused"));
+  ASSERT_FALSE(gm_client.is_paused());
+  ASSERT_EQ(gm_client.get_state(), ClientState::ACCEPTED_AND_NAVIGATING);
+}
+
+TEST_F(GoalManagerTestCase, PauseRejectedWhenIdle)
+{
+  ASSERT_EQ(gm_server_.get_state(), ServerState::IDLE);
+
+  Control pause_msg;
+  pause_msg.type = Control::PAUSE;
+  pause_msg.user_id = "some_client";
+  control_pub_.set(pause_msg);
+  spin();
+
+  ASSERT_FALSE(controls_.empty());
+  ASSERT_EQ(controls_.back().type, Control::REJECT);
+  ASSERT_FALSE(gm_server_.is_paused());
+  ASSERT_FALSE(nav_state_.get_safe<bool>("navigation_paused"));
+}
+
+TEST_F(GoalManagerTestCase, PauseAcceptedFromThirdPartyClient)
+{
+  // Unlike CANCEL, PAUSE/RESUME are not restricted to the goal's owner: an
+  // operator tool or a fleet-level conflict monitor -- represented here by
+  // gm_client2_, which never sent any goal of its own -- must be able to
+  // pause/resume whatever navigation gm_client1_ currently has active.
+  gm_client1_.send_goal(goal_ahead());
+  spin();
+
+  ASSERT_EQ(gm_client1_.get_state(), ClientState::ACCEPTED_AND_NAVIGATING);
+  ASSERT_EQ(gm_client2_.get_state(), ClientState::IDLE);
+
+  gm_client2_.pause();
+  spin();
+
+  ASSERT_TRUE(gm_server_.is_paused());
+  ASSERT_TRUE(nav_state_.get_safe<bool>("navigation_paused"));
+  ASSERT_TRUE(gm_client2_.is_paused());
+  // The requester's own goal-ownership state must stay untouched.
+  ASSERT_EQ(gm_client2_.get_state(), ClientState::IDLE);
+  // The owning client is not the one who paused, but the effect is still global.
+  ASSERT_EQ(gm_client1_.get_state(), ClientState::ACCEPTED_AND_NAVIGATING);
+
+  gm_client2_.resume();
+  spin();
+
+  ASSERT_FALSE(gm_server_.is_paused());
+  ASSERT_FALSE(nav_state_.get_safe<bool>("navigation_paused"));
+  ASSERT_FALSE(gm_client2_.is_paused());
+}
+
+TEST_F(GoalManagerTestCase, PauseFlagResetOnCancelAndFinish)
+{
+  auto & gm_client = gm_client1_;
+  gm_client.send_goal(goal_ahead());
+  spin();
+  ASSERT_EQ(gm_client.get_state(), ClientState::ACCEPTED_AND_NAVIGATING);
+
+  gm_client.pause();
+  spin();
+  ASSERT_TRUE(gm_server_.is_paused());
+
+  // Cancelling a paused navigation must clear the pause flag too.
+  gm_client.cancel();
+  spin();
+
+  ASSERT_EQ(gm_server_.get_state(), ServerState::IDLE);
+  ASSERT_FALSE(gm_server_.is_paused());
+  ASSERT_FALSE(nav_state_.get_safe<bool>("navigation_paused"));
+
+  gm_client.reset();
+
+  // A brand new goal must start unpaused.
+  gm_client.send_goal(goal_ahead());
+  spin();
+
+  ASSERT_EQ(gm_client.get_state(), ClientState::ACCEPTED_AND_NAVIGATING);
+  ASSERT_FALSE(gm_server_.is_paused());
+  ASSERT_FALSE(nav_state_.get_safe<bool>("navigation_paused"));
+
+  gm_client.pause();
+  spin();
+  ASSERT_TRUE(gm_server_.is_paused());
+
+  // Finishing a paused navigation must also clear the pause flag.
+  gm_server_.set_finished();
+  spin();
+
+  ASSERT_EQ(gm_server_.get_state(), ServerState::IDLE);
+  ASSERT_FALSE(gm_server_.is_paused());
+  ASSERT_FALSE(nav_state_.get_safe<bool>("navigation_paused"));
+}
+
+TEST_F(GoalManagerTestCase, FinalInfoPublishedWhenMissionEnds)
+{
+  // Info is throttled while navigating, but the end of the mission is always published.
+  auto goal = goal_at(1.0, 0.0);
+  goal.header.stamp = now();
+  pose_pub_.set(goal);
+
+  spin();
+  ASSERT_EQ(gm_server_.get_state(), ServerState::ACTIVE);
+  ASSERT_FALSE(infos_.empty());
+  ASSERT_EQ(infos_.back().status, kActive);
+
+  // Arrival: last info is IDLE, no goals, last distance.
+  set_robot(0.99, 0.0);
+
+  spin();
+  ASSERT_EQ(gm_server_.get_state(), ServerState::IDLE);
+  ASSERT_EQ(infos_.back().status, kIdle);
+  ASSERT_TRUE(infos_.back().goals.goals.empty());
+  ASSERT_NEAR(infos_.back().position_distance, 0.01, 1e-6);
+
+  // Same when the mission ends outside update().
+  goal.header.stamp = now();
+  goal.pose.position.x = 1000.0;
+  pose_pub_.set(goal);
+  spin();
+  ASSERT_EQ(infos_.back().status, kActive);
+
+  gm_server_.set_error("aborted");
+  spin();
+  ASSERT_EQ(infos_.back().status, kIdle);
+}
+
+// GoalManagerInfo across mission ends, sequences and multi-goal missions.
+class GoalManagerInfoTest : public GoalManagerTestCase
+{
+protected:
+  GoalManagerInfoTest() {set_robot(0.0, 0.0);}
+
+  GoalManagerClient & gm_client_ {gm_client1_};
 };
 
 TEST_F(GoalManagerInfoTest, NothingPublishedWhileIdle)
 {
-  spin_for(400ms);
+  spin();
   EXPECT_TRUE(infos_.empty());
 }
 
 TEST_F(GoalManagerInfoTest, FinalInfoOnClientCancel)
 {
-  gm_client_->send_goal(goal_at(100.0, 0.0));
-  spin_for(400ms);
-  ASSERT_EQ(gm_server_->get_state(), easynav::GoalManager::State::ACTIVE);
+  gm_client_.send_goal(goal_at(100.0, 0.0));
+  spin();
+  ASSERT_EQ(gm_server_.get_state(), ServerState::ACTIVE);
   ASSERT_FALSE(infos_.empty());
   ASSERT_EQ(infos_.back().status, kActive);
 
-  gm_client_->cancel();
-  spin_for(300ms);
-  ASSERT_EQ(gm_server_->get_state(), easynav::GoalManager::State::IDLE);
+  gm_client_.cancel();
+  spin();
+  ASSERT_EQ(gm_server_.get_state(), ServerState::IDLE);
   EXPECT_EQ(infos_.back().status, kIdle);
   EXPECT_TRUE(infos_.back().goals.goals.empty());
 }
 
 TEST_F(GoalManagerInfoTest, FinalInfoOnFailure)
 {
-  gm_client_->send_goal(goal_at(100.0, 0.0));
-  spin_for(400ms);
+  gm_client_.send_goal(goal_at(100.0, 0.0));
+  spin();
+  ASSERT_FALSE(infos_.empty());
   ASSERT_EQ(infos_.back().status, kActive);
 
-  gm_server_->set_failed("no way");
-  spin_for(200ms);
+  gm_server_.set_failed("no way");
+  spin();
   EXPECT_EQ(infos_.back().status, kIdle);
 }
 
@@ -1900,22 +771,23 @@ TEST_F(GoalManagerInfoTest, MultiGoalMissionStaysActiveUntilTheLastGoal)
   nav_msgs::msg::Goals goals;
   goals.header.frame_id = "map";
   goals.goals = {goal_at(1.0, 0.0), goal_at(2.0, 0.0)};
-  gm_client_->send_goals(goals);
-  spin_for(400ms);
+  gm_client_.send_goals(goals);
+  spin();
+  ASSERT_FALSE(infos_.empty());
   ASSERT_EQ(infos_.back().goals.goals.size(), 2u);
 
   // First goal reached: still active, one goal left.
   set_robot(1.0, 0.0);
-  spin_for(300ms);
-  ASSERT_EQ(gm_server_->get_state(), easynav::GoalManager::State::ACTIVE);
+  spin();
+  ASSERT_EQ(gm_server_.get_state(), ServerState::ACTIVE);
   EXPECT_EQ(infos_.back().status, kActive);
   EXPECT_EQ(infos_.back().goals.goals.size(), 1u);
   EXPECT_EQ(count(kIdle), 0);
 
   // Last goal reached.
   set_robot(2.0, 0.0);
-  spin_for(300ms);
-  ASSERT_EQ(gm_server_->get_state(), easynav::GoalManager::State::IDLE);
+  spin();
+  ASSERT_EQ(gm_server_.get_state(), ServerState::IDLE);
   EXPECT_EQ(infos_.back().status, kIdle);
   EXPECT_TRUE(infos_.back().goals.goals.empty());
   EXPECT_NEAR(infos_.back().position_distance, 0.0, 1e-6);
@@ -1923,12 +795,13 @@ TEST_F(GoalManagerInfoTest, MultiGoalMissionStaysActiveUntilTheLastGoal)
 
 TEST_F(GoalManagerInfoTest, FinalInfoPublishedOnlyOnce)
 {
-  gm_client_->send_goal(goal_at(1.0, 0.0));
-  spin_for(400ms);
+  gm_client_.send_goal(goal_at(1.0, 0.0));
+  spin();
   set_robot(1.0, 0.0);
-  spin_for(1000ms);  // Many idle cycles after the end.
+  spin(1000);  // Many idle cycles after the end.
 
   EXPECT_EQ(count(kIdle), 1);
+  ASSERT_FALSE(infos_.empty());
   EXPECT_EQ(infos_.back().status, kIdle);
 }
 
@@ -1936,13 +809,14 @@ TEST_F(GoalManagerInfoTest, ConsecutiveMissionsEachEndIdle)
 {
   for (int mission = 1; mission <= 3; ++mission) {
     const double x = static_cast<double>(mission);
-    gm_client_->reset();  // The client must be reset after a finished mission.
-    gm_client_->send_goal(goal_at(x, 0.0));
-    spin_for(400ms);
+    gm_client_.reset();  // The client must be reset after a finished mission.
+    gm_client_.send_goal(goal_at(x, 0.0));
+    spin();
+    ASSERT_FALSE(infos_.empty());
     ASSERT_EQ(infos_.back().status, kActive) << "mission " << mission;
 
     set_robot(x, 0.0);
-    spin_for(300ms);
+    spin();
     ASSERT_EQ(infos_.back().status, kIdle) << "mission " << mission;
     EXPECT_EQ(count(kIdle), mission);
   }
@@ -1951,44 +825,43 @@ TEST_F(GoalManagerInfoTest, ConsecutiveMissionsEachEndIdle)
 TEST_F(GoalManagerInfoTest, MissionFinishedOnItsFirstCycleEndsIdle)
 {
   // Goal where the robot already is: finished before any ACTIVE info.
-  gm_client_->send_goal(goal_at(0.0, 0.0));
-  spin_for(400ms);
+  gm_client_.send_goal(goal_at(0.0, 0.0));
+  spin();
 
-  ASSERT_EQ(gm_server_->get_state(), easynav::GoalManager::State::IDLE);
+  ASSERT_EQ(gm_server_.get_state(), ServerState::IDLE);
   ASSERT_FALSE(infos_.empty());
   EXPECT_EQ(infos_.back().status, kIdle);
   EXPECT_EQ(count(kIdle), 1);
+  EXPECT_EQ(count(kActive), 0);
   EXPECT_NEAR(infos_.back().position_distance, 0.0, 1e-6);
 }
 
 TEST_F(GoalManagerInfoTest, MissionCancelledBeforeAnyCycleEndsIdle)
 {
-  // Accept and cancel without running update() in between.
-  auto spin_until = [this](easynav::GoalManager::State state) {
-      const auto start = client_node_->now();
-      while (client_node_->now() - start < 1s && gm_server_->get_state() != state) {
-        exe_->spin_some();
-        rclcpp::sleep_for(10ms);
-      }
-      return gm_server_->get_state() == state;
-    };
-  gm_client_->send_goal(goal_at(100.0, 0.0));
-  ASSERT_TRUE(spin_until(easynav::GoalManager::State::ACTIVE));
-  // The client can only cancel once it got the acceptance.
-  const auto start = client_node_->now();
-  while (client_node_->now() - start < 1s &&
-    gm_client_->get_state() != easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING)
-  {
-    exe_->spin_some();
-    rclcpp::sleep_for(10ms);
-  }
-  ASSERT_EQ(
-    gm_client_->get_state(), easynav::GoalManagerClient::State::ACCEPTED_AND_NAVIGATING);
-  gm_client_->cancel();
-  ASSERT_TRUE(spin_until(easynav::GoalManager::State::IDLE));
-  ASSERT_TRUE(infos_.empty());
+  // Request and cancel between two updates: the manager attends both in the same one, so
+  // the mission never sees the part of update() that follows it. A GoalManagerClient
+  // only cancels what it knows accepted, so the messages are written as they are.
+  Control request;
+  request.type = Control::REQUEST;
+  request.user_id = "impatient_client";
+  request.goals.header.frame_id = "map";
+  request.goals.goals = {goal_at(100.0, 0.0)};
+  Control cancel;
+  cancel.type = Control::CANCEL;
+  cancel.user_id = request.user_id;
+  cancel.seq = 2;
+  const std::uint64_t before = gm_server_.get_goals_revision();
+  control_pub_.set(request);
+  control_pub_.set(cancel);
 
-  spin_for(200ms);
+  spin(1);
+  ASSERT_EQ(gm_server_.get_state(), ServerState::IDLE);
+  ASSERT_NE(gm_server_.get_goals_revision(), before) << "the request was accepted";
+  ASSERT_TRUE(received(Control::ACCEPT));
+  ASSERT_TRUE(received(Control::CANCELLED));
+  ASSERT_FALSE(received(Control::FEEDBACK));
+
+  spin();
   ASSERT_FALSE(infos_.empty());
   EXPECT_EQ(infos_.back().status, kIdle);
   EXPECT_EQ(count(kActive), 0);
@@ -1998,40 +871,41 @@ TEST_F(GoalManagerInfoTest, MissionCancelledBeforeAnyCycleEndsIdle)
 // The goals revision changes once per change of the goals, whatever their stamps.
 TEST_F(GoalManagerInfoTest, GoalsRevisionIgnoresStamps)
 {
-  const uint64_t idle = gm_server_->get_goals_revision();
-  spin_for(200ms);
-  EXPECT_EQ(gm_server_->get_goals_revision(), idle) << "idle cycles change nothing";
+  const std::uint64_t idle = gm_server_.get_goals_revision();
+  spin();
+  EXPECT_EQ(gm_server_.get_goals_revision(), idle) << "idle cycles change nothing";
 
-  const auto now = client_node_->now();
-  const std::vector<std::pair<std::string, rclcpp::Time>> stamps = {
-    {"a day ahead", now + rclcpp::Duration::from_seconds(86400.0)},
-    {"zero", rclcpp::Time(0, 0, now.get_clock_type())},
-    {"in the past", now - rclcpp::Duration::from_seconds(1.0)}};
+  const std::int64_t now_ns = client_node1_.now_ns();
+  const std::vector<std::pair<std::string, std::int64_t>> stamps = {
+    {"a day ahead", now_ns + easynav::from_seconds(86400.0)},
+    {"zero", 0},
+    {"in the past", now_ns - easynav::from_seconds(1.0)}};
   double x = 0.0;
-  for (const auto & [name, stamp] : stamps) {
+  for (const auto & [name, stamp_ns] : stamps) {
+    const auto stamp = easynav::to_stamp(stamp_ns);
     x += 1.0;
-    gm_client_->reset();
+    gm_client_.reset();
     nav_msgs::msg::Goals goals;
     goals.header.frame_id = "map";
     goals.header.stamp = stamp;
     goals.goals = {goal_at(x + 100.0, 0.0)};
     goals.goals.front().header.stamp = stamp;
-    const uint64_t before = gm_server_->get_goals_revision();
-    gm_client_->send_goals(goals);
-    spin_for(300ms);
-    ASSERT_EQ(gm_server_->get_state(), easynav::GoalManager::State::ACTIVE) << name;
-    const uint64_t accepted = gm_server_->get_goals_revision();
+    const std::uint64_t before = gm_server_.get_goals_revision();
+    gm_client_.send_goals(goals);
+    spin();
+    ASSERT_EQ(gm_server_.get_state(), ServerState::ACTIVE) << name;
+    const std::uint64_t accepted = gm_server_.get_goals_revision();
     EXPECT_NE(accepted, before) << name;
-    spin_for(300ms);
-    EXPECT_EQ(gm_server_->get_goals_revision(), accepted) << name << ": steady while navigating";
+    spin();
+    EXPECT_EQ(gm_server_.get_goals_revision(), accepted) << name << ": steady while navigating";
 
-    gm_client_->cancel();
-    spin_for(300ms);
-    ASSERT_EQ(gm_server_->get_state(), easynav::GoalManager::State::IDLE) << name;
-    const uint64_t cancelled = gm_server_->get_goals_revision();
+    gm_client_.cancel();
+    spin();
+    ASSERT_EQ(gm_server_.get_state(), ServerState::IDLE) << name;
+    const std::uint64_t cancelled = gm_server_.get_goals_revision();
     EXPECT_NE(cancelled, accepted) << name << ": a cancel changes the goals";
-    spin_for(300ms);
-    EXPECT_EQ(gm_server_->get_goals_revision(), cancelled) << name << ": steady when idle";
+    spin();
+    EXPECT_EQ(gm_server_.get_goals_revision(), cancelled) << name << ": steady when idle";
   }
 }
 
@@ -2040,111 +914,87 @@ TEST_F(GoalManagerInfoTest, GoalsRevisionFollowsWaypoints)
   nav_msgs::msg::Goals goals;
   goals.header.frame_id = "map";
   goals.goals = {goal_at(1.0, 0.0), goal_at(2.0, 0.0)};
-  gm_client_->send_goals(goals);
-  spin_for(300ms);
-  const uint64_t accepted = gm_server_->get_goals_revision();
+  gm_client_.send_goals(goals);
+  spin();
+  const std::uint64_t accepted = gm_server_.get_goals_revision();
 
   // First goal reached: the next one is a new target
   set_robot(1.0, 0.0);
-  spin_for(300ms);
-  ASSERT_EQ(gm_server_->get_state(), easynav::GoalManager::State::ACTIVE);
-  const uint64_t next = gm_server_->get_goals_revision();
+  spin();
+  ASSERT_EQ(gm_server_.get_state(), ServerState::ACTIVE);
+  const std::uint64_t next = gm_server_.get_goals_revision();
   EXPECT_NE(next, accepted);
-  spin_for(300ms);
-  EXPECT_EQ(gm_server_->get_goals_revision(), next);
+  spin();
+  EXPECT_EQ(gm_server_.get_goals_revision(), next);
 
   // Last goal reached: no goals
   set_robot(2.0, 0.0);
-  spin_for(300ms);
-  ASSERT_EQ(gm_server_->get_state(), easynav::GoalManager::State::IDLE);
-  const uint64_t done = gm_server_->get_goals_revision();
+  spin();
+  ASSERT_EQ(gm_server_.get_state(), ServerState::IDLE);
+  const std::uint64_t done = gm_server_.get_goals_revision();
   EXPECT_NE(done, next);
-  spin_for(300ms);
-  EXPECT_EQ(gm_server_->get_goals_revision(), done);
+  spin();
+  EXPECT_EQ(gm_server_.get_goals_revision(), done);
 }
 
 TEST_F(GoalManagerInfoTest, GoalsRevisionChangesOnFailure)
 {
-  gm_client_->send_goal(goal_at(100.0, 0.0));
-  spin_for(300ms);
-  const uint64_t accepted = gm_server_->get_goals_revision();
-  gm_server_->set_failed("no way");
-  spin_for(300ms);
-  const uint64_t failed = gm_server_->get_goals_revision();
+  gm_client_.send_goal(goal_at(100.0, 0.0));
+  spin();
+  const std::uint64_t accepted = gm_server_.get_goals_revision();
+  gm_server_.set_failed("no way");
+  spin();
+  const std::uint64_t failed = gm_server_.get_goals_revision();
   EXPECT_NE(failed, accepted);
-  spin_for(300ms);
-  EXPECT_EQ(gm_server_->get_goals_revision(), failed);
+  spin();
+  EXPECT_EQ(gm_server_.get_goals_revision(), failed);
 }
 
 // Height tolerance: readable default that ignores height, and a configured one that does not.
 class GoalManagerHeightTest : public GoalManagerTestCase
 {
 protected:
-  void make_server(std::vector<rclcpp::Parameter> overrides = {})
+  explicit GoalManagerHeightTest(const Parameters & parameters = Parameters())
+  : GoalManagerTestCase(parameters)
   {
-    nav_state_ = std::make_shared<easynav::NavState>();
-    system_node_ = rclcpp_lifecycle::LifecycleNode::make_shared(
-      "height_system_node", rclcpp::NodeOptions().parameter_overrides(overrides));
-    gm_server_ = easynav::GoalManager::make_shared(*nav_state_, system_node_);
-    set_robot_z(0.0);
-  }
-
-  void set_robot_z(double z)
-  {
-    nav_msgs::msg::Odometry odom;
-    odom.pose.pose.position.z = z;
-    odom.pose.pose.orientation.w = 1.0;
-    nav_state_->set("robot_pose", odom);
+    set_robot(0.0, 0.0, 0.0);
   }
 
   // Sends a goal above the robot (same x/y) and runs a few cycles.
   bool reaches_goal_at_height(double goal_z)
   {
-    auto client_node = rclcpp::Node::make_shared("height_client_node");
-    rclcpp::executors::SingleThreadedExecutor exe;
-    exe.add_node(client_node);
-    exe.add_node(system_node_->get_node_base_interface());
-    auto pose_pub = client_node->create_publisher<geometry_msgs::msg::PoseStamped>(
-      "goal_pose", 100);
-
-    geometry_msgs::msg::PoseStamped goal;
+    PoseStamped goal;
     goal.header.frame_id = "map";
-    goal.header.stamp = system_node_->now();
+    goal.header.stamp = now();
     goal.pose.position.z = goal_z;
     goal.pose.orientation.w = 1.0;
-    pose_pub->publish(goal);
+    controls_.clear();
+    pose_pub_.set(goal);
 
-    // Wait for the goal, then let the manager check it.
-    const auto start = client_node->now();
-    while (client_node->now() - start < 500ms &&
-      gm_server_->get_state() == easynav::GoalManager::State::IDLE)
-    {
-      exe.spin_some();
-      rclcpp::sleep_for(10ms);
-    }
-    if (gm_server_->get_state() != easynav::GoalManager::State::ACTIVE) {
+    // The manager takes the goal and checks it.
+    spin(5);
+    if (!received(Control::ACCEPT)) {
       ADD_FAILURE() << "goal at z = " << goal_z << " was not accepted";
       return false;
     }
-    for (int i = 0; i < 5; ++i) {
-      gm_server_->update(*nav_state_);
-      exe.spin_some();
-    }
-    return gm_server_->get_state() == easynav::GoalManager::State::IDLE;
+    return gm_server_.get_state() == ServerState::IDLE;
   }
+};
 
-  std::shared_ptr<easynav::NavState> nav_state_;
-  rclcpp_lifecycle::LifecycleNode::SharedPtr system_node_;
-  easynav::GoalManager::SharedPtr gm_server_;
+// The same with a "height_tolerance" of half a metre.
+class GoalManagerLimitedHeightTest : public GoalManagerHeightTest
+{
+protected:
+  GoalManagerLimitedHeightTest()
+  : GoalManagerHeightTest(Parameters().set("height_tolerance", 0.5)) {}
 };
 
 TEST_F(GoalManagerHeightTest, DefaultIsReadableInNavState)
 {
-  make_server();
-  ASSERT_DOUBLE_EQ(nav_state_->get<double>("goal_tolerance.height"), 10000.0);
+  ASSERT_DOUBLE_EQ(nav_state_.get<double>("goal_tolerance.height"), 10000.0);
 
   // Its line in the NavState dump stays short (DBL_MAX printed 300+ digits).
-  std::istringstream lines(nav_state_->debug_string());
+  std::istringstream lines(nav_state_.debug_string());
   std::string line;
   bool found = false;
   while (std::getline(lines, line)) {
@@ -2158,154 +1008,166 @@ TEST_F(GoalManagerHeightTest, DefaultIsReadableInNavState)
 
 TEST_F(GoalManagerHeightTest, DefaultIgnoresHeight)
 {
-  make_server();
   EXPECT_TRUE(reaches_goal_at_height(0.0));
   EXPECT_TRUE(reaches_goal_at_height(3.0));
   EXPECT_TRUE(reaches_goal_at_height(-50.0));
 }
 
-TEST_F(GoalManagerHeightTest, ConfiguredToleranceLimitsHeight)
+TEST_F(GoalManagerLimitedHeightTest, ConfiguredToleranceLimitsHeight)
 {
-  make_server({rclcpp::Parameter("height_tolerance", 0.5)});
-  ASSERT_DOUBLE_EQ(nav_state_->get<double>("goal_tolerance.height"), 0.5);
+  ASSERT_DOUBLE_EQ(nav_state_.get<double>("goal_tolerance.height"), 0.5);
 
   EXPECT_FALSE(reaches_goal_at_height(3.0)) << "3 m above, tolerance 0.5 m";
 }
 
-TEST_F(GoalManagerHeightTest, ConfiguredToleranceAcceptsCloseHeights)
+TEST_F(GoalManagerLimitedHeightTest, ConfiguredToleranceAcceptsCloseHeights)
 {
-  make_server({rclcpp::Parameter("height_tolerance", 0.5)});
   EXPECT_TRUE(reaches_goal_at_height(0.3));
 }
 
 TEST_F(GoalManagerTestCase, ProgressHoldIsOffByDefaultAndToggles)
 {
-  easynav::NavState nav_state;
-  auto system_node = rclcpp_lifecycle::LifecycleNode::make_shared("hold_toggle_node");
-  auto gm_server = easynav::GoalManager::make_shared(nav_state, system_node);
-
-  EXPECT_FALSE(gm_server->is_progress_held());
-  gm_server->set_progress_held(true);
-  gm_server->set_progress_held(true);  // Idempotent
-  EXPECT_TRUE(gm_server->is_progress_held());
-  gm_server->set_progress_held(false);
-  EXPECT_FALSE(gm_server->is_progress_held());
-  gm_server->set_progress_held(false);
-  EXPECT_FALSE(gm_server->is_progress_held());
+  EXPECT_FALSE(gm_server_.is_progress_held());
+  gm_server_.set_progress_held(true);
+  gm_server_.set_progress_held(true);  // Idempotent
+  EXPECT_TRUE(gm_server_.is_progress_held());
+  gm_server_.set_progress_held(false);
+  EXPECT_FALSE(gm_server_.is_progress_held());
+  gm_server_.set_progress_held(false);
+  EXPECT_FALSE(gm_server_.is_progress_held());
 }
 
 TEST_F(GoalManagerTestCase, HeldProgressDoesNotFinishGoal)
 {
   // A recovery is handling a problem (e.g. AMCL diverged): the robot pose, which happens to be
   // on the goal, cannot be trusted, so the goal must not be taken as reached.
-  auto nav_state = std::make_shared<easynav::NavState>();
-  nav_msgs::msg::Odometry odom;
-  odom.pose.pose.orientation.w = 1.0;
-  nav_state->set("robot_pose", odom);
+  set_robot(0.0, 0.0);
+  gm_server_.set_progress_held(true);
+  ASSERT_TRUE(gm_server_.is_progress_held());
 
-  auto client_node = rclcpp::Node::make_shared("hold_client_node");
-  auto system_node = rclcpp_lifecycle::LifecycleNode::make_shared("hold_system_node");
-
-  rclcpp::executors::SingleThreadedExecutor exe;
-  exe.add_node(client_node);
-  exe.add_node(system_node->get_node_base_interface());
-
-  std::vector<uint8_t> control_types;
-  auto control_sub = client_node->create_subscription<easynav_interfaces::msg::NavigationControl>(
-    "easynav_control", 100,
-    [&control_types](easynav_interfaces::msg::NavigationControl::UniquePtr msg) {
-      control_types.push_back(msg->type);
-    });
-
-  auto pose_pub = client_node->create_publisher<geometry_msgs::msg::PoseStamped>(
-    "goal_pose", 100);
-
-  auto gm_server = easynav::GoalManager::make_shared(*nav_state, system_node);
-  gm_server->set_progress_held(true);
-  ASSERT_TRUE(gm_server->is_progress_held());
-
-  auto spin_for = [&](std::chrono::milliseconds duration) {
-      rclcpp::Rate rate(20);
-      auto start = client_node->now();
-      while (client_node->now() - start < duration) {
-        gm_server->update(*nav_state);
-        exe.spin_some();
-        rate.sleep();
-      }
-    };
-  auto received = [&control_types](uint8_t type) {
-      return std::find(control_types.begin(), control_types.end(), type) != control_types.end();
-    };
-
-  geometry_msgs::msg::PoseStamped goal;
+  PoseStamped goal;
   goal.header.frame_id = "map";
-  goal.header.stamp = system_node->now();
+  goal.header.stamp = now();
   goal.pose.orientation.w = 1.0;  // Exactly where the robot is.
-  pose_pub->publish(goal);
+  pose_pub_.set(goal);
 
-  spin_for(500ms);
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
+  spin();
+  ASSERT_EQ(gm_server_.get_state(), ServerState::ACTIVE);
   // Feedback keeps flowing while held.
-  EXPECT_TRUE(received(easynav_interfaces::msg::NavigationControl::FEEDBACK));
-  EXPECT_FALSE(received(easynav_interfaces::msg::NavigationControl::FINISHED));
+  EXPECT_TRUE(received(Control::FEEDBACK));
+  EXPECT_FALSE(received(Control::FINISHED));
 
   // The recovery gives up and aborts the mission: the client gets ERROR, never FINISHED.
-  gm_server->set_error("localization diverged");
-  spin_for(200ms);
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  ASSERT_TRUE(received(easynav_interfaces::msg::NavigationControl::ERROR));
-  ASSERT_FALSE(received(easynav_interfaces::msg::NavigationControl::FINISHED));
+  gm_server_.set_error("localization diverged");
+  spin();
+  ASSERT_EQ(gm_server_.get_state(), ServerState::IDLE);
+  ASSERT_TRUE(received(Control::ERROR));
+  ASSERT_FALSE(received(Control::FINISHED));
 
   // The hold outlives the mission; once released, the same goal is reached.
-  goal.header.stamp = system_node->now();
-  pose_pub->publish(goal);
-  spin_for(300ms);
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
+  goal.header.stamp = now();
+  pose_pub_.set(goal);
+  spin();
+  ASSERT_EQ(gm_server_.get_state(), ServerState::ACTIVE);
 
-  gm_server->set_progress_held(false);
-  spin_for(300ms);
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  ASSERT_EQ(control_types.back(), easynav_interfaces::msg::NavigationControl::FINISHED);
+  gm_server_.set_progress_held(false);
+  spin();
+  ASSERT_EQ(gm_server_.get_state(), ServerState::IDLE);
+  ASSERT_EQ(controls_.back().type, Control::FINISHED);
 }
 
 TEST_F(GoalManagerTestCase, HeldProgressCanBeCancelled)
 {
-  auto nav_state = std::make_shared<easynav::NavState>();
-  nav_msgs::msg::Odometry odom;
-  odom.pose.pose.orientation.w = 1.0;
-  nav_state->set("robot_pose", odom);
+  set_robot(0.0, 0.0);
+  gm_server_.set_progress_held(true);
 
-  auto system_node = rclcpp_lifecycle::LifecycleNode::make_shared("hold_cancel_system_node");
-  auto client_node = rclcpp::Node::make_shared("hold_cancel_client_node");
-  rclcpp::executors::SingleThreadedExecutor exe;
-  exe.add_node(client_node);
-  exe.add_node(system_node->get_node_base_interface());
-
-  auto gm_server = easynav::GoalManager::make_shared(*nav_state, system_node);
-  auto gm_client = easynav::GoalManagerClient::make_shared(client_node);
-  gm_server->set_progress_held(true);
-
-  auto spin_for = [&](std::chrono::milliseconds duration) {
-      auto start = client_node->now();
-      while (client_node->now() - start < duration) {
-        gm_server->update(*nav_state);
-        exe.spin_some();
-        rclcpp::sleep_for(10ms);
-      }
-    };
-
-  geometry_msgs::msg::PoseStamped goal;
+  PoseStamped goal;
   goal.header.frame_id = "map";
   goal.pose.orientation.w = 1.0;
   nav_msgs::msg::Goals goals;
   goals.goals.push_back(goal);
-  gm_client->send_goals(goals);
+  gm_client1_.send_goals(goals);
 
-  spin_for(300ms);
-  ASSERT_EQ(gm_server->get_state(), easynav::GoalManager::State::ACTIVE);
+  spin();
+  ASSERT_EQ(gm_server_.get_state(), ServerState::ACTIVE);
 
-  gm_client->cancel();
-  spin_for(300ms);
-  EXPECT_EQ(gm_server->get_state(), easynav::GoalManager::State::IDLE);
-  EXPECT_EQ(gm_client->get_state(), easynav::GoalManagerClient::State::NAVIGATION_CANCELLED);
+  gm_client1_.cancel();
+  spin();
+  EXPECT_EQ(gm_server_.get_state(), ServerState::IDLE);
+  EXPECT_EQ(gm_client1_.get_state(), ClientState::NAVIGATION_CANCELLED);
+}
+
+// Control messages are events: what several clients say between two updates of the manager
+// is attended, all of it and in order, and so is what it answers between two of a client.
+TEST_F(GoalManagerTestCase, NoControlMessageIsLostBetweenUpdates)
+{
+  const int n = 40;
+  Control pause_msg;
+  pause_msg.type = Control::PAUSE;
+  pause_msg.user_id = "some_client";
+  for (int i = 0; i < n; ++i) {
+    pause_msg.seq = 10 * i;
+    control_pub_.set(pause_msg);
+  }
+  gm_client1_.send_goal(goal_ahead());
+
+  // One update of the manager, and nobody listens meanwhile.
+  in_cycles(system_node_, [&](crom::Cycle & cycle) {gm_server_.update(cycle, nav_state_);});
+  listen();
+
+  std::vector<std::int64_t> rejected;
+  for (const auto & msg : controls_) {
+    if (msg.user_id == "easynav_system" && msg.type == Control::REJECT) {
+      rejected.push_back(msg.seq);
+    }
+  }
+  ASSERT_EQ(rejected.size(), static_cast<std::size_t>(n));
+  for (int i = 0; i < n; ++i) {
+    EXPECT_EQ(rejected[i], 10 * i + 1) << "in the order they were asked";
+  }
+  // The client got its acceptance and then the first feedback, in that order.
+  EXPECT_EQ(gm_client1_.get_state(), ClientState::ACCEPTED_AND_NAVIGATING);
+  EXPECT_EQ(gm_client1_.get_last_control().type, Control::FEEDBACK);
+}
+
+// More goals than a control message holds: nothing is asked, the client is told and both
+// sides keep working.
+TEST_F(GoalManagerTestCase, MoreGoalsThanAMessageHoldsAreRefusedAndNothingBreaks)
+{
+  nav_msgs::msg::Goals many;
+  many.header.frame_id = "map";
+  many.goals.assign(5000, goal_ahead());
+  EXPECT_THROW(gm_client1_.send_goals(many), crom::Error);
+  EXPECT_EQ(gm_client1_.get_state(), ClientState::IDLE);
+  spin();
+  EXPECT_TRUE(server_is(ServerState::IDLE));
+
+  gm_client1_.send_goal(goal_ahead());
+  spin();
+  EXPECT_TRUE(server_is(ServerState::ACTIVE));
+  EXPECT_EQ(gm_client1_.get_state(), ClientState::ACCEPTED_AND_NAVIGATING);
+
+  // Neither while a mission goes on: it is the one that keeps going.
+  EXPECT_THROW(gm_client1_.send_goals(many), crom::Error);
+  EXPECT_EQ(gm_client1_.get_state(), ClientState::ACCEPTED_AND_NAVIGATING);
+  spin();
+  EXPECT_TRUE(server_is(ServerState::ACTIVE));
+  EXPECT_EQ(gm_server_.get_goals().goals.size(), 1u);
+}
+
+// is_connected() tells whether somebody else reads the control topic.
+TEST(GoalManagerClientTest, IsConnectedOnceAManagerReads)
+{
+  easynav::testing::Domain domain;
+  crom::Component client_node("client_node", "/", Parameters().arguments());
+  GoalManagerClient gm_client(client_node);
+  gm_client.update();
+  EXPECT_FALSE(gm_client.is_connected());
+  EXPECT_EQ(gm_client.get_state(), ClientState::IDLE);
+
+  easynav::NavState nav_state;
+  crom::Component system_node("system_node", "/", Parameters().arguments());
+  GoalManager gm_server(nav_state, system_node);
+  gm_client.update();
+  EXPECT_TRUE(gm_client.is_connected());
 }

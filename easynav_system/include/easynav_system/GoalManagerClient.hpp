@@ -20,7 +20,8 @@
 
 #include <string>
 
-#include "rclcpp/rclcpp.hpp"
+#include "crom/crom.hpp"
+
 #include "easynav_interfaces/msg/navigation_control.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "nav_msgs/msg/goals.hpp"
@@ -32,13 +33,13 @@ namespace easynav
  * @class GoalManagerClient
  * @brief Client-side interface for interacting with GoalManager.
  *
- * Sends navigation goals, handles feedback and result updates, and manages goal lifecycle state.
+ * Sends navigation goals and follows them: update(), which the user calls in its cycle or
+ * loop, takes in the acceptances, feedback and results that arrived since the last call, and
+ * the state and the getters tell what they said. Nothing changes between two calls of it.
  */
 class GoalManagerClient
 {
 public:
-  RCLCPP_SMART_PTR_DEFINITIONS(GoalManagerClient)
-
   /**
    * @enum State
    * @brief Internal state of the client-side goal manager.
@@ -58,9 +59,17 @@ public:
 
   /**
    * @brief Constructor.
-   * @param node Shared pointer to a ROS 2 node.
+   * @param component Component of the user: its topics and log are the ones used. It must
+   * outlive the client. Its name tells the client apart among those of a GoalManager.
    */
-  explicit GoalManagerClient(rclcpp::Node::SharedPtr node);
+  explicit GoalManagerClient(crom::Component & component);
+
+  /**
+   * @brief Takes in what the GoalManager said since the last call, every message of it.
+   *
+   * Call it in every cycle or turn of the loop of the user, before looking at the state.
+   */
+  void update();
 
   /**
    * @brief Send a single goal to the GoalManager.
@@ -71,6 +80,8 @@ public:
   /**
    * @brief Send a list of goals to the GoalManager.
    * @param goals List of goals to navigate.
+   * @throws crom::Error if they cannot be sent (e.g. more goals than a message holds):
+   * nothing was asked then.
    */
   void send_goals(const nav_msgs::msg::Goals & goals);
 
@@ -111,12 +122,12 @@ public:
   [[nodiscard]] State get_state() const {return state_;}
 
   /**
-  * @brief Check whether another subscriber besides the client is present on the control topic.
-  * @return True if at least one additional control-topic subscriber is detected.
+  * @brief Check whether another reader besides the client is present on the control topic.
+  * @return True if at least one additional control-topic reader is detected.
   */
   [[nodiscard]] bool is_connected() const
   {
-    return control_pub_->get_subscription_count() > 1;
+    return control_out_.readers() > 1;
   }
 
   /**
@@ -138,17 +149,17 @@ public:
   [[nodiscard]] const easynav_interfaces::msg::NavigationControl & get_result() const;
 
 private:
-  /// @brief Underlying ROS 2 node.
-  rclcpp::Node::SharedPtr node_;
+  /// @brief Component of the user (outlives the client).
+  crom::Component & component_;
 
-  /// @brief Publisher for control commands.
-  rclcpp::Publisher<easynav_interfaces::msg::NavigationControl>::SharedPtr control_pub_;
+  /// @brief Control commands (events: it keeps its last messages for whoever drains).
+  crom::Out<easynav_interfaces::msg::NavigationControl> control_out_;
 
-  /// @brief Subscriber for control responses, feedback, and results.
-  rclcpp::Subscription<easynav_interfaces::msg::NavigationControl>::SharedPtr control_sub_;
+  /// @brief Control responses, feedback, and results.
+  crom::In<easynav_interfaces::msg::NavigationControl> control_in_;
 
-  /// @brief Last received control message (raw pointer).
-  easynav_interfaces::msg::NavigationControl::UniquePtr last_control_;
+  /// @brief Last received control message.
+  easynav_interfaces::msg::NavigationControl last_control_;
 
   /// @brief Last feedback message.
   easynav_interfaces::msg::NavigationControl last_feedback_;
@@ -160,13 +171,13 @@ private:
   std::string id_;
 
   /// @brief Internal state of the client.
-  State state_;
+  State state_ {State::IDLE};
 
   /// @brief Whether the currently navigating goal is paused.
   bool paused_ {false};
 
-  /// @brief Callback for incoming control messages.
-  void control_callback(easynav_interfaces::msg::NavigationControl::UniquePtr msg);
+  /// @brief Attends a control message that arrived.
+  void handle_control(const easynav_interfaces::msg::NavigationControl & msg);
 };
 
 }  // namespace easynav

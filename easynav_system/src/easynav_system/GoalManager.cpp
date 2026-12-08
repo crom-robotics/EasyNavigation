@@ -15,14 +15,18 @@
 /// \file
 /// \brief Implementation of the GoalManager class.
 
+#include <chrono>
 #include <cmath>
-#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
-#include "tf2/utils.hpp"
+#include <cstdint>
+#include <sstream>
+#include <string>
+
+#include "builtin_interfaces/msg/duration.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 
-#include "easynav_common/Parameters.hpp"
+#include "easynav_common/Time.hpp"
+#include "easynav_common/Transforms.hpp"
 #include "easynav_system/GoalManager.hpp"
-
 
 namespace easynav
 {
@@ -63,16 +67,42 @@ double calculate_angle(
   const geometry_msgs::msg::Pose & pose1,
   const geometry_msgs::msg::Pose & pose2)
 {
-  const double yaw1 = tf2::getYaw(pose1.orientation);
-  const double yaw2 = tf2::getYaw(pose2.orientation);
+  const double yaw1 = get_yaw(pose1.orientation);
+  const double yaw2 = get_yaw(pose2.orientation);
   return norm_angle(yaw1 - yaw2);
 }
 
+namespace
+{
 
-GoalManager::GoalManager(
-  NavState & nav_state,
-  rclcpp_lifecycle::LifecycleNode::SharedPtr parent_node)
-: parent_node_(parent_node)
+/// @brief A span of time as messages carry it.
+builtin_interfaces::msg::Duration to_duration(std::int64_t ns)
+{
+  const auto stamp = to_stamp(ns);
+  builtin_interfaces::msg::Duration duration;
+  duration.sec = stamp.sec;
+  duration.nanosec = stamp.nanosec;
+  return duration;
+}
+
+/// @brief Control messages are events: the output keeps them for readers that drain it.
+crom::Options event_options()
+{
+  crom::Options options;
+  options.history = 100;
+  return options;
+}
+
+}  // namespace
+
+GoalManager::GoalManager(NavState & nav_state, crom::Component & component)
+: component_(component),
+  control_out_(component.connect_out<easynav_interfaces::msg::NavigationControl>(
+      "easynav_control", event_options())),
+  control_in_(component.connect<easynav_interfaces::msg::NavigationControl>("easynav_control")),
+  goal_pose_in_(component.connect<geometry_msgs::msg::PoseStamped>("goal_pose")),
+  info_out_(component.connect_out<easynav_interfaces::msg::GoalManagerInfo>(
+      "easynav_manager_info"))
 {
   nav_state.set("navigation_state", state_);
   nav_state.set("navigation_paused", paused_);
@@ -82,35 +112,9 @@ GoalManager::GoalManager(
   // here would skip this write, since a fresh instance defaults it to true.
   nav_state.set("goals", goals_);
 
-  // Use the constructor parameter directly here, not parent_node_: it's a live
-  // shared_ptr for the duration of this constructor, no need to lock() it.
-  easynav::declare_parameter_if_absent(*parent_node, "allow_preempt_goal", allow_preempt_goal_);
-  easynav::declare_parameter_if_absent(
-    *parent_node, "position_tolerance",
-    goal_tolerance_.position);
-  easynav::declare_parameter_if_absent(*parent_node, "height_tolerance", goal_tolerance_.height);
-  easynav::declare_parameter_if_absent(*parent_node, "angle_tolerance", goal_tolerance_.yaw);
-  easynav::declare_parameter_if_absent(*parent_node, "update_frequency", update_frequency_);
   read_parameters(nav_state);
 
-  control_sub_ = parent_node->create_subscription<easynav_interfaces::msg::NavigationControl>(
-    "easynav_control", 100,
-    std::bind(&GoalManager::control_callback, this, std::placeholders::_1)
-  );
-
-  comanded_pose_sub_ = parent_node->create_subscription<geometry_msgs::msg::PoseStamped>(
-    "goal_pose", 100,
-    std::bind(&GoalManager::comanded_pose_callback, this, std::placeholders::_1)
-  );
-
-  control_pub_ = parent_node->create_publisher<easynav_interfaces::msg::NavigationControl>(
-    "easynav_control", 100);
-
-  info_pub_ = parent_node->create_publisher<easynav_interfaces::msg::GoalManagerInfo>(
-    "easynav_manager_info", 100);
-
   id_ = "easynav_system";
-  last_control_ = std::make_unique<easynav_interfaces::msg::NavigationControl>();
 
   NavState::register_printer<State>(
     [](const State & state) {
@@ -122,29 +126,24 @@ GoalManager::GoalManager(
       }
       return ret.str();
     });
-
-  // parent_node->get_logger().set_level(rclcpp::Logger::Level::Debug);
 }
 
 void
 GoalManager::read_parameters(NavState & nav_state)
 {
-  auto node = get_node();
-  if (!node) {return;}
-
-  node->get_parameter("allow_preempt_goal", allow_preempt_goal_);
-  node->get_parameter("position_tolerance", goal_tolerance_.position);
-  node->get_parameter("height_tolerance", goal_tolerance_.height);
-  node->get_parameter("angle_tolerance", goal_tolerance_.yaw);
-  node->get_parameter("update_frequency", update_frequency_);
+  const GoalTolerance defaults;
+  allow_preempt_goal_ = component_.param("allow_preempt_goal", true).get();
+  goal_tolerance_.position = component_.param("position_tolerance", defaults.position).get();
+  goal_tolerance_.height = component_.param("height_tolerance", defaults.height).get();
+  goal_tolerance_.yaw = component_.param("angle_tolerance", defaults.yaw).get();
+  update_frequency_ = component_.param("update_frequency", 20.0).get();
   if (update_frequency_ <= 0.0) {
-    RCLCPP_WARN(
-      node->get_logger(),
+    component_.warn(
       "Parameter 'update_frequency' must be > 0.0 (got %.3f); falling back to 20.0",
       update_frequency_);
     update_frequency_ = 20.0;
   }
-  update_period_ = rclcpp::Duration::from_seconds(1.0 / update_frequency_);
+  update_period_ = from_seconds(1.0 / update_frequency_);
 
   // Tolerances in NavState, so controllers can reuse them.
   nav_state.set("goal_tolerance.position", goal_tolerance_.position);
@@ -152,23 +151,14 @@ GoalManager::read_parameters(NavState & nav_state)
   nav_state.set("goal_tolerance.yaw", goal_tolerance_.yaw);
 }
 
-rclcpp_lifecycle::LifecycleNode::SharedPtr
-GoalManager::get_node() const
-{
-  return parent_node_.lock();
-}
-
 void
 GoalManager::accept_request(
   const easynav_interfaces::msg::NavigationControl & msg,
-  easynav_interfaces::msg::NavigationControl & response)
+  easynav_interfaces::msg::NavigationControl & response, std::int64_t now_ns)
 {
-  auto node = get_node();
-  if (!node) {return;}
+  nav_start_time_ = now_ns;
 
-  nav_start_time_ = node->now();
-
-  RCLCPP_DEBUG(node->get_logger(), "Accepted navigation request");
+  component_.debug("Accepted navigation request");
 
   goals_ = msg.goals;
   ++goals_revision_;
@@ -185,71 +175,64 @@ GoalManager::accept_request(
   state_ = State::ACTIVE;
 }
 
-
 void
-GoalManager::control_callback(easynav_interfaces::msg::NavigationControl::UniquePtr msg)
+GoalManager::handle_control(
+  const easynav_interfaces::msg::NavigationControl & msg, std::int64_t now_ns)
 {
-  if (msg->user_id == id_) {return;}  // Avoid self messages
+  if (msg.user_id == id_) {return;}  // Avoid self messages
 
-  auto node = get_node();
-  if (!node) {return;}
-
-  RCLCPP_DEBUG(node->get_logger(), "Managing navigation control message received");
+  component_.debug("Managing navigation control message received");
 
   easynav_interfaces::msg::NavigationControl response;
-  response = *msg;
-  response.header.stamp = node->now();
-  response.seq = msg->seq + 1;
+  response = msg;
+  response.header.stamp = to_stamp(now_ns);
+  response.seq = msg.seq + 1;
   response.user_id = id_;
 
-  switch (msg->type) {
+  switch (msg.type) {
     case easynav_interfaces::msg::NavigationControl::REQUEST:
-      RCLCPP_DEBUG(node->get_logger(), "Navigation request");
-      if (msg->goals.goals.empty()) {
-        RCLCPP_DEBUG(node->get_logger(), "Rejected navigation request (empty goals)");
+      component_.debug("Navigation request");
+      if (msg.goals.goals.empty()) {
+        component_.debug("Rejected navigation request (empty goals)");
 
         response.status_message = "Goals are empty";
         response.type = easynav_interfaces::msg::NavigationControl::REJECT;
-        response.nav_current_user_id = msg->user_id;
+        response.nav_current_user_id = msg.user_id;
       } else {
         if (state_ == State::IDLE) {
-          accept_request(*msg, response);
+          accept_request(msg, response, now_ns);
         } else {
           if (allow_preempt_goal_) {
-            if (msg->user_id != current_client_id_) {
-              set_preempted();
+            if (msg.user_id != current_client_id_) {
+              set_preempted(now_ns);
             }
-            accept_request(*msg, response);
+            accept_request(msg, response, now_ns);
           } else {
-            RCLCPP_DEBUG(
-              node->get_logger(),
-              "Rejected navigation request (unable to preempt)");
+            component_.debug("Rejected navigation request (unable to preempt)");
 
             response.status_message = "Goal rejected; unable to preempt current active goal";
             response.type = easynav_interfaces::msg::NavigationControl::REJECT;
-            response.nav_current_user_id = msg->user_id;
+            response.nav_current_user_id = msg.user_id;
           }
         }
       }
       break;
     case easynav_interfaces::msg::NavigationControl::CANCEL:
-      RCLCPP_DEBUG(node->get_logger(), "Navigation cancelation requested");
+      component_.debug("Navigation cancelation requested");
 
-      if (current_client_id_ != msg->user_id) {
-        RCLCPP_DEBUG(node->get_logger(), "Navigation cancelation rejected (not yours)");
+      if (current_client_id_ != msg.user_id) {
+        component_.debug("Navigation cancelation rejected (not yours)");
         response.status_message = "Trying to cancel a navigation not commanded by you";
         response.type = easynav_interfaces::msg::NavigationControl::REJECT;
-        response.nav_current_user_id = msg->user_id;
+        response.nav_current_user_id = msg.user_id;
       } else {
         if (state_ == State::IDLE) {
-          RCLCPP_DEBUG(
-            node->get_logger(),
-            "Navigation cancelation rejected (not navigating)");
+          component_.debug("Navigation cancelation rejected (not navigating)");
           response.status_message = "Nothing to cancel; easynav is idle";
           response.type = easynav_interfaces::msg::NavigationControl::ERROR;
-          response.nav_current_user_id = msg->user_id;
+          response.nav_current_user_id = msg.user_id;
         } else {
-          RCLCPP_DEBUG(node->get_logger(), "Navigation cancelation accepted");
+          component_.debug("Navigation cancelation accepted");
           goals_.goals.clear();
           ++goals_revision_;
           response.status_message = "Goal cancelled";
@@ -261,92 +244,94 @@ GoalManager::control_callback(easynav_interfaces::msg::NavigationControl::Unique
       }
       break;
     case easynav_interfaces::msg::NavigationControl::PAUSE:
-      RCLCPP_DEBUG(node->get_logger(), "Navigation pause requested");
+      component_.debug("Navigation pause requested");
 
       // Unlike CANCEL, pausing is not restricted to the goal's owner: any
       // GoalManagerClient (an operator tool, a fleet-level conflict monitor...)
       // may pause/resume whatever navigation is currently active.
       if (state_ == State::IDLE) {
-        RCLCPP_DEBUG(node->get_logger(), "Navigation pause rejected (not navigating)");
+        component_.debug("Navigation pause rejected (not navigating)");
         response.status_message = "Nothing to pause; easynav is idle";
         response.type = easynav_interfaces::msg::NavigationControl::REJECT;
       } else {
-        RCLCPP_DEBUG(node->get_logger(), "Navigation pause accepted");
+        component_.debug("Navigation pause accepted");
         paused_ = true;
         response.status_message = "Navigation paused";
         response.type = easynav_interfaces::msg::NavigationControl::PAUSED;
       }
-      response.nav_current_user_id = msg->user_id;
+      response.nav_current_user_id = msg.user_id;
       break;
     case easynav_interfaces::msg::NavigationControl::RESUME:
-      RCLCPP_DEBUG(node->get_logger(), "Navigation resume requested");
+      component_.debug("Navigation resume requested");
 
       if (state_ == State::IDLE) {
-        RCLCPP_DEBUG(node->get_logger(), "Navigation resume rejected (not navigating)");
+        component_.debug("Navigation resume rejected (not navigating)");
         response.status_message = "Nothing to resume; easynav is idle";
         response.type = easynav_interfaces::msg::NavigationControl::REJECT;
       } else {
-        RCLCPP_DEBUG(node->get_logger(), "Navigation resume accepted");
+        component_.debug("Navigation resume accepted");
         paused_ = false;
         response.status_message = "Navigation resumed";
         response.type = easynav_interfaces::msg::NavigationControl::RESUMED;
       }
-      response.nav_current_user_id = msg->user_id;
+      response.nav_current_user_id = msg.user_id;
       break;
     default:
-      RCLCPP_WARN(node->get_logger(), "Received erroneous control message %d", msg->type);
+      component_.warn("Received erroneous control message %d", msg.type);
       response.status_message = "Unable to process message";
       response.type = easynav_interfaces::msg::NavigationControl::ERROR;
-      response.nav_current_user_id = msg->user_id;
+      response.nav_current_user_id = msg.user_id;
       break;
   }
 
-  control_pub_->publish(response);
-  last_control_ = std::move(msg);
+  tell(response);
+  last_control_ = msg;
 }
 
 void
-GoalManager::set_preempted()
+GoalManager::set_preempted(std::int64_t now_ns)
 {
-  auto node = get_node();
-  if (!node) {return;}
-
   goals_.goals.clear();
   ++goals_revision_;
 
   easynav_interfaces::msg::NavigationControl response;
-  response = *last_control_;
-  response.header.stamp = node->now();
-  response.seq = last_control_->seq + 1;
+  response = last_control_;
+  response.header.stamp = to_stamp(now_ns);
+  response.seq = last_control_.seq + 1;
   response.user_id = id_;
   response.type = easynav_interfaces::msg::NavigationControl::CANCELLED;
   response.nav_current_user_id = current_client_id_;
   response.status_message = "Navigation preempted by others";
 
-  control_pub_->publish(response);
+  tell(response);
 }
 
 void
-GoalManager::set_finished()
+GoalManager::end_mission(uint8_t type, const std::string & status_message, std::int64_t now_ns)
 {
-  auto node = get_node();
-  if (!node) {return;}
-
   state_ = State::IDLE;
   goals_ = nav_msgs::msg::Goals();
   ++goals_revision_;
   paused_ = false;
 
   easynav_interfaces::msg::NavigationControl response;
-  response = *last_control_;
-  response.header.stamp = node->now();
-  response.seq = last_control_->seq + 1;
+  response = last_control_;
+  response.header.stamp = to_stamp(now_ns);
+  response.seq = last_control_.seq + 1;
   response.user_id = id_;
-  response.type = easynav_interfaces::msg::NavigationControl::FINISHED;
+  response.type = type;
   response.nav_current_user_id = current_client_id_;
-  response.status_message = "Navigation succesfully finished";
+  response.status_message = status_message;
 
-  control_pub_->publish(response);
+  tell(response);
+}
+
+void
+GoalManager::set_finished()
+{
+  end_mission(
+    easynav_interfaces::msg::NavigationControl::FINISHED, "Navigation succesfully finished",
+    component_.now_ns());
 }
 
 void
@@ -354,79 +339,72 @@ GoalManager::set_progress_held(bool held)
 {
   if (progress_held_.exchange(held) == held) {return;}
 
-  if (auto node = get_node()) {
-    if (held) {
-      RCLCPP_WARN(
-        node->get_logger(), "Mission progress held by recovery: no goal will be taken as reached");
-    } else {
-      RCLCPP_INFO(node->get_logger(), "Mission progress released by recovery");
-    }
+  if (held) {
+    component_.warn("Mission progress held by recovery: no goal will be taken as reached");
+  } else {
+    component_.info("Mission progress released by recovery");
   }
 }
 
 void
 GoalManager::set_error(const std::string & reason)
 {
-  auto node = get_node();
-  if (!node) {return;}
-
-  state_ = State::IDLE;
-  goals_ = nav_msgs::msg::Goals();
-  ++goals_revision_;
-  paused_ = false;
-
-  easynav_interfaces::msg::NavigationControl response;
-  response = *last_control_;
-  response.header.stamp = node->now();
-  response.seq = last_control_->seq + 1;
-  response.user_id = id_;
-  response.type = easynav_interfaces::msg::NavigationControl::ERROR;
-  response.nav_current_user_id = current_client_id_;
-  response.status_message = reason;
-
-  control_pub_->publish(response);
+  end_mission(easynav_interfaces::msg::NavigationControl::ERROR, reason, component_.now_ns());
 }
 
 void
 GoalManager::set_failed(const std::string & reason)
 {
-  auto node = get_node();
-  if (!node) {return;}
-
-  state_ = State::IDLE;
-  goals_ = nav_msgs::msg::Goals();
-  ++goals_revision_;
-  paused_ = false;
-
-  easynav_interfaces::msg::NavigationControl response;
-  response = *last_control_;
-  response.header.stamp = node->now();
-  response.seq = last_control_->seq + 1;
-  response.user_id = id_;
-  response.type = easynav_interfaces::msg::NavigationControl::FAILED;
-  response.nav_current_user_id = current_client_id_;
-  response.status_message = reason;
-
-  control_pub_->publish(response);
+  end_mission(easynav_interfaces::msg::NavigationControl::FAILED, reason, component_.now_ns());
 }
 
 void
-GoalManager::comanded_pose_callback(geometry_msgs::msg::PoseStamped::UniquePtr msg)
+GoalManager::handle_goal_pose(const geometry_msgs::msg::PoseStamped & msg, std::int64_t now_ns)
 {
-  auto command = std::make_unique<easynav_interfaces::msg::NavigationControl>();
-  command->header = msg->header;
-  command->seq = last_control_->seq + 1;
-  command->user_id = id_ + "_initpose";
-  command->type = easynav_interfaces::msg::NavigationControl::REQUEST;
-  command->goals.header = msg->header;
-  command->goals.goals.push_back(*msg);
+  easynav_interfaces::msg::NavigationControl command;
+  command.header = msg.header;
+  command.seq = last_control_.seq + 1;
+  command.user_id = id_ + "_initpose";
+  command.type = easynav_interfaces::msg::NavigationControl::REQUEST;
+  command.goals.header = msg.header;
+  command.goals.goals.push_back(msg);
 
-  control_callback(std::move(command));
+  handle_control(command, now_ns);
 }
 
 void
-GoalManager::update(NavState & nav_state)
+GoalManager::tell(const easynav_interfaces::msg::NavigationControl & msg)
 {
+  try {
+    control_out_.set(msg);
+  } catch (const crom::Error & e) {
+    // E.g. more goals than a message holds: the mission goes on, its clients are not told
+    component_.error("Navigation control message %d not sent: %s", msg.type, e.what());
+  }
+}
+
+void
+GoalManager::update(crom::Cycle & cycle, NavState & nav_state)
+{
+  // The same instant for everything this update does.
+  const std::int64_t now = cycle.now_ns();
+
+  // What arrived since the last update, every message of it, oldest first.
+  try {
+    control_in_.drain(
+      [&](const easynav_interfaces::msg::NavigationControl & msg, const crom::SampleInfo &) {
+        handle_control(msg, now);
+      });
+    goal_pose_in_.drain(
+      [&](const geometry_msgs::msg::PoseStamped & msg, const crom::SampleInfo &) {
+        handle_goal_pose(msg, now);
+      });
+  } catch (const crom::Error & e) {
+    // A message nobody can read is not attended; the rest of the update goes on
+    static crom::Throttle rarely(std::chrono::seconds(1));
+    if (rarely()) {component_.error("Unreadable navigation message: %s", e.what());}
+  }
+
   if (last_synced_navigation_state_ != state_) {
     nav_state.set("navigation_state", state_);
     last_synced_navigation_state_ = state_;
@@ -443,7 +421,7 @@ GoalManager::update(NavState & nav_state)
   nav_state.set("goal_tolerance.yaw", goal_tolerance_.yaw);
 
   if (state_ == State::IDLE) {
-    // The mission may have ended outside update() (set_error(), CANCEL...).
+    // The mission may have ended outside update() (set_error()) or on a CANCEL.
     publish_final_info();
     if (!goals_synced_empty_) {
       goals_ = nav_msgs::msg::Goals();
@@ -454,11 +432,8 @@ GoalManager::update(NavState & nav_state)
     return;
   }
 
-  auto node = get_node();
-  if (!node) {return;}
-
   if (!nav_state.has("robot_pose")) {
-    RCLCPP_WARN(node->get_logger(), "No robot pose at GoalManager::Update");
+    component_.warn("No robot pose at GoalManager::Update");
     return;
   }
 
@@ -467,15 +442,15 @@ GoalManager::update(NavState & nav_state)
 
   easynav_interfaces::msg::NavigationControl feedback;
   feedback.type = easynav_interfaces::msg::NavigationControl::FEEDBACK;
-  feedback.header.stamp = node->now();
-  feedback.seq = last_control_->seq + 1;
+  feedback.header.stamp = to_stamp(now);
+  feedback.seq = last_control_.seq + 1;
   feedback.user_id = id_;
   feedback.nav_current_user_id = current_client_id_;
 
   feedback.goals = goals_;
   feedback.current_pose.header = odom.header;
   feedback.current_pose.pose = odom.pose.pose;
-  feedback.navigation_time = node->now() - nav_start_time_;
+  feedback.navigation_time = to_duration(now - nav_start_time_);
 
   // Copy (not reference): check_goals() below may erase the front goal, which would
   // otherwise leave this dangling.
@@ -486,16 +461,14 @@ GoalManager::update(NavState & nav_state)
 
   // Throttle only the periodic FEEDBACK / GoalManagerInfo publishing so these topics
   // aren't saturated. The nav_state bookkeeping below (goals, navigation_state) must run
-  // every cycle regardless, since the planner reacts to it as soon as a new goal's
-  // timestamp is newer than its last planned one (see SystemNode::system_cycle()); delaying
-  // that sync here would make the planner compute a path from stale/empty goals.
-  const auto now = node->now();
+  // every cycle regardless, since the planner reacts to it as soon as the goals change;
+  // delaying that sync here would make the planner compute a path from stale/empty goals.
   const bool should_publish = first_update_ || (now - last_update_time_) >= update_period_;
 
   if (should_publish) {
-    RCLCPP_DEBUG(node->get_logger(), "Sending navigation feedback");
-    control_pub_->publish(feedback);
-    *last_control_ = feedback;
+    component_.debug("Sending navigation feedback");
+    tell(feedback);
+    last_control_ = feedback;
     first_update_ = false;
     last_update_time_ = now;
   }
@@ -520,7 +493,9 @@ GoalManager::update(NavState & nav_state)
   }
 
   if (goals_.goals.empty()) {
-    set_finished();
+    end_mission(
+      easynav_interfaces::msg::NavigationControl::FINISHED, "Navigation succesfully finished",
+      now);
   }
 
   if (last_synced_navigation_state_ != state_) {
@@ -530,10 +505,10 @@ GoalManager::update(NavState & nav_state)
 
   if (state_ == State::IDLE) {
     publish_final_info();
-  } else if (should_publish && info_pub_->get_subscription_count() > 0) {
+  } else if (should_publish && info_out_.readers() > 0) {
     info_.status = easynav_interfaces::msg::GoalManagerInfo::ACTIVE;
     info_.goals = goals_;
-    info_pub_->publish(info_);
+    info_out_.set(info_);
   }
 }
 
@@ -545,8 +520,8 @@ GoalManager::publish_final_info()
 
   info_.status = easynav_interfaces::msg::GoalManagerInfo::IDLE;
   info_.goals = goals_;
-  if (info_pub_->get_subscription_count() > 0) {
-    info_pub_->publish(info_);
+  if (info_out_.readers() > 0) {
+    info_out_.set(info_);
   }
 }
 

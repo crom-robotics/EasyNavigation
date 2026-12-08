@@ -1,0 +1,362 @@
+// Copyright 2025 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#include <chrono>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "gtest/gtest.h"
+
+#include "geometry_msgs/msg/twist.hpp"
+#include "std_msgs/msg/string.hpp"
+
+#include "easynav_common/RobotGeometry.hpp"
+#include "easynav_common/TFInfo.hpp"
+#include "easynav_common/testing/Domain.hpp"
+#include "easynav_common/testing/LogCapture.hpp"
+#include "easynav_core/VelocityCommand.hpp"
+#include "easynav_recovery/DummyRecoveryManager.hpp"
+#include "easynav_system/SystemNode.hpp"
+
+using easynav::SystemNode;
+using easynav::testing::Parameters;
+using State = easynav::NodeBase::State;
+using namespace std::chrono_literals;
+
+class SystemNodeTest : public ::testing::Test
+{
+protected:
+  void SetUp() override
+  {
+    easynav::set_tf_info(easynav::TFInfo());
+    easynav::RobotGeometryRegistry::getInstance()->set_geometry(easynav::RobotGeometry{});
+  }
+
+  // EasyNav with the dummy plugin of every kind, and loops slow enough to count their
+  // cycles: 100 per second, without asking for real time.
+  static Parameters dummies()
+  {
+    const std::vector<std::string> one {"dummy"};
+    return Parameters().set("rt_freq", 100.0).set("freq", 100.0).set("use_real_time", false)
+           .set("controller_types", one).set("dummy.plugin", "easynav_controller/DummyController")
+           .set("localizer_types", one).set("planner_types", one).set("map_types", one);
+  }
+
+  // The same, with the class of each plugin said to the node it is for.
+  static std::vector<std::string> arguments(Parameters parameters = dummies())
+  {
+    auto all = parameters.arguments();
+    for (const auto & [node, plugin] : std::vector<std::pair<std::string, std::string>>{
+      {"controller_node", "easynav_controller/DummyController"},
+      {"localizer_node", "easynav_localizer/DummyLocalizer"},
+      {"planner_node", "easynav_planner/DummyPlanner"},
+      {"maps_manager_node", "easynav_maps_manager/DummyMapsManager"}})
+    {
+      all.push_back("-p");
+      all.push_back(node + ":dummy.plugin:=" + plugin);
+    }
+    return all;
+  }
+
+  easynav::testing::Domain domain_;
+};
+
+TEST_F(SystemNodeTest, ItIsSevenComponentsWithOneLifeCycle)
+{
+  SystemNode system(arguments());
+  EXPECT_EQ(system.get_name(), "system_node");
+  EXPECT_EQ(system.controller_node().get_name(), "controller_node");
+  EXPECT_EQ(system.recovery_node().get_name(), "recovery_node");
+  // Each one already follows the system.
+  EXPECT_THROW(system.sensors_node().component().follow(system.component()), crom::Error);
+  EXPECT_EQ(system.planner_node().component().state(), crom::State::Unconfigured);
+}
+
+TEST_F(SystemNodeTest, EveryNodeIsTakenThroughEachTransitionAndBack)
+{
+  SystemNode system(arguments());
+  const auto states = [&] {
+      return std::vector<State>{system.get_state(), system.controller_node().get_state(),
+      system.localizer_node().get_state(), system.maps_manager_node().get_state(),
+      system.planner_node().get_state(), system.recovery_node().get_state(),
+      system.sensors_node().get_state()};
+    };
+  const auto all = [](State state) {return std::vector<State>(7, state);};
+  for (int round = 0; round < 2; ++round) {
+    EXPECT_TRUE(system.on_transition(crom::Transition::Configure));
+    EXPECT_EQ(states(), all(State::INACTIVE));
+    EXPECT_NE(system.recovery_node().get_recovery_manager(), nullptr);
+    EXPECT_EQ(system.controller_node().get_loaded_controller(), "dummy");
+    EXPECT_TRUE(system.on_transition(crom::Transition::Activate));
+    EXPECT_EQ(states(), all(State::ACTIVE));
+    // Out of order: nothing moves.
+    EXPECT_FALSE(system.on_transition(crom::Transition::Configure));
+    EXPECT_FALSE(system.on_transition(crom::Transition::Cleanup));
+    EXPECT_EQ(states(), all(State::ACTIVE));
+    EXPECT_TRUE(system.on_transition(crom::Transition::Deactivate));
+    EXPECT_EQ(states(), all(State::INACTIVE));
+    EXPECT_TRUE(system.on_transition(crom::Transition::Cleanup));
+    EXPECT_EQ(states(), all(State::UNCONFIGURED));
+    EXPECT_EQ(system.controller_node().get_loaded_controller(), "");
+  }
+  EXPECT_TRUE(system.on_transition(crom::Transition::Shutdown));
+  EXPECT_EQ(states(), all(State::FINALIZED));
+}
+
+TEST_F(SystemNodeTest, OneNodeThatCannotBeConfiguredLeavesNobodyHalfWay)
+{
+  // The planner is the fourth to be configured: three were already.
+  auto with_broken_planner = arguments();
+  with_broken_planner.push_back("-p");
+  with_broken_planner.push_back("planner_node:dummy.plugin:=easynav_planner/NoSuchPlanner");
+  SystemNode system(with_broken_planner);
+  easynav::testing::LogCapture log;
+  EXPECT_FALSE(system.on_transition(crom::Transition::Configure));
+  EXPECT_EQ(system.get_state(), State::UNCONFIGURED);
+  EXPECT_EQ(system.controller_node().get_state(), State::UNCONFIGURED);
+  EXPECT_EQ(system.localizer_node().get_state(), State::UNCONFIGURED);
+  EXPECT_EQ(system.maps_manager_node().get_state(), State::UNCONFIGURED);
+  EXPECT_EQ(system.controller_node().get_loaded_controller(), "");
+  EXPECT_EQ(log.count({"Unable to configure [planner_node]"}, "ERROR"), 1u);
+  EXPECT_FALSE(system.on_transition(crom::Transition::Activate));
+}
+
+TEST_F(SystemNodeTest, TheFramesAndTheGeometryOfTheRobotAreSetWhenItIsConfigured)
+{
+  SystemNode system(
+    arguments(
+      dummies().set("tf_prefix", "r1").set("robot_frame", "base").set("map_frame", "world_map")
+      .set("robot_geometry.radius", 0.4).set("robot_geometry.height", 1.1)));
+  ASSERT_TRUE(system.on_transition(crom::Transition::Configure));
+  const auto frames = easynav::get_tf_info();
+  EXPECT_EQ(frames.robot_frame, "r1/base");
+  EXPECT_EQ(frames.map_frame, "r1/world_map");
+  EXPECT_EQ(frames.odom_frame, "r1/odom");
+  const auto geometry = easynav::RobotGeometryRegistry::getInstance()->get_geometry();
+  EXPECT_DOUBLE_EQ(geometry.radius, 0.4);
+  EXPECT_DOUBLE_EQ(geometry.inscribed_radius, 0.4) << "a round robot, unless told otherwise";
+  EXPECT_DOUBLE_EQ(geometry.height, 1.1);
+  EXPECT_TRUE(easynav::RobotGeometryRegistry::getInstance()->is_configured("radius"));
+  EXPECT_FALSE(easynav::RobotGeometryRegistry::getInstance()->is_configured("inscribed_radius"));
+}
+
+TEST_F(SystemNodeTest, AFootprintGivesTheRadiiUnlessTheyAreGiven)
+{
+  const std::vector<double> rectangle {0.4, 0.2, -0.4, 0.2, -0.4, -0.2, 0.4, -0.2};
+  SystemNode system(arguments(dummies().set("robot_geometry.footprint", rectangle)));
+  ASSERT_TRUE(system.on_transition(crom::Transition::Configure));
+  const auto geometry = easynav::RobotGeometryRegistry::getInstance()->get_geometry();
+  ASSERT_EQ(geometry.footprint.size(), 4u);
+  EXPECT_NEAR(geometry.radius, std::hypot(0.4, 0.2), 1e-12);
+  EXPECT_NEAR(geometry.inscribed_radius, 0.2, 1e-12);
+}
+
+TEST_F(SystemNodeTest, ParametersThatMakeNoSenseAreAllToldAndNothingRuns)
+{
+  const std::vector<double> two_points {0.1, 0.1, 0.2, 0.2};
+  const std::vector<double> odd {0.1, 0.1, 0.2, 0.2, 0.3, 0.3, 0.4};
+  struct Case {Parameters parameters; std::string told;};
+  const std::vector<Case> cases {
+    {dummies().set("freq", 0.0), "Invalid parameter: freq"},
+    {dummies().set("rt_freq", -5.0), "Invalid parameter: rt_freq"},
+    {dummies().set("robot_geometry.radius", -0.1), "Invalid parameter: robot_geometry.radius"},
+    {dummies().set("robot_geometry.footprint", two_points), "robot_geometry.footprint (4 values"},
+    {dummies().set("robot_geometry.footprint", odd), "robot_geometry.footprint (7 values"},
+  };
+  for (const auto & item : cases) {
+    SystemNode system(arguments(item.parameters));
+    easynav::testing::LogCapture log;
+    const auto result = system.run(5);
+    EXPECT_FALSE(result.ok) << item.told;
+    EXPECT_EQ(result.reason, "Invalid parameters") << item.told;
+    EXPECT_EQ(result.nort.whole.steps, 0u) << item.told;
+    EXPECT_GE(log.count({item.told}, "ERROR"), 1u) << item.told;
+  }
+}
+
+TEST_F(SystemNodeTest, AStageCannotRunMoreOftenThanItsLoop)
+{
+  auto fast = arguments();
+  for (const std::string override : {"planner_node:dummy.freq:=500.0",
+      "controller_node:dummy.rt_freq:=150.0"})
+  {
+    fast.push_back("-p");
+    fast.push_back(override);
+  }
+  SystemNode system(fast);
+  easynav::testing::LogCapture log;
+  const auto result = system.run(5);
+  EXPECT_FALSE(result.ok);
+  EXPECT_EQ(result.reason, "Invalid parameters");
+  // Both are told, not just the first one found.
+  EXPECT_EQ(log.count({"planner_node", "freq = 500.0 Hz: above freq = 100.0 Hz"}, "ERROR"), 1u);
+  EXPECT_EQ(
+    log.count({"controller_node", "rt_freq = 150.0 Hz: above rt_freq = 100.0 Hz"}, "ERROR"), 1u);
+}
+
+TEST_F(SystemNodeTest, ItRunsItsTwoLoopsWithEveryStageAtItsRate)
+{
+  auto with_rates = arguments();
+  for (const std::string override : {"planner_node:dummy.freq:=10.0",
+      "maps_manager_node:dummy.freq:=20.0", "localizer_node:dummy.freq:=50.0",
+      "localizer_node:dummy.rt_freq:=50.0", "controller_node:dummy.rt_freq:=25.0",
+      "recovery_node:recovery_manager.freq:=10.0", "recovery_node:recovery_manager.rt_freq:=100.0"})
+  {
+    with_rates.push_back("-p");
+    with_rates.push_back(override);
+  }
+  SystemNode system(with_rates);
+  // 100 cycles of the loop that is not real-time: one second.
+  const auto result = system.run(100);
+  EXPECT_TRUE(result.ok) << result.reason;
+  EXPECT_EQ(result.reason, "");
+
+  // The loop that is not real-time: system, sensors, localizer, maps, goals, planner, recovery.
+  ASSERT_EQ(result.nort.stages.size(), 7u);
+  EXPECT_EQ(result.nort.whole.steps, 100u);
+  const auto & nort = result.nort.stages;
+  // The first cycle is the one that configures and activates: the system runs in all of
+  // them, and those that follow it from the next one.
+  EXPECT_EQ(nort[0].steps, 100u);
+  EXPECT_NEAR(static_cast<double>(nort[1].steps), 100.0, 2.0);
+  EXPECT_NEAR(static_cast<double>(nort[2].steps), 50.0, 3.0);
+  EXPECT_NEAR(static_cast<double>(nort[3].steps), 20.0, 3.0);
+  EXPECT_NEAR(static_cast<double>(nort[4].steps), 100.0, 2.0);
+  EXPECT_NEAR(static_cast<double>(nort[5].steps), 10.0, 3.0);
+  EXPECT_NEAR(static_cast<double>(nort[6].steps), 10.0, 3.0);
+
+  // The real-time loop ran next to it for the same second: sensors, localizer, controller,
+  // recovery, command.
+  ASSERT_EQ(result.rt.stages.size(), 5u);
+  const auto & rt = result.rt.stages;
+  EXPECT_GT(rt[0].steps, 60u);
+  EXPECT_LT(rt[0].steps, 140u);
+  const double seconds = static_cast<double>(rt[0].steps) / 100.0;
+  EXPECT_NEAR(static_cast<double>(rt[1].steps), 50.0 * seconds, 5.0);
+  EXPECT_NEAR(static_cast<double>(rt[2].steps), 25.0 * seconds, 5.0);
+  EXPECT_NEAR(static_cast<double>(rt[3].steps), 100.0 * seconds, 5.0);
+  EXPECT_NEAR(static_cast<double>(rt[4].steps), 100.0 * seconds, 5.0);
+  EXPECT_FALSE(result.rt.whole.realtime.has_value()) << "it was not asked for";
+
+  // And when it ends, EasyNav is over.
+  EXPECT_EQ(system.get_state(), State::FINALIZED);
+  EXPECT_EQ(system.controller_node().get_state(), State::FINALIZED);
+  EXPECT_FALSE(crom::shutdown_requested()) << "what it asked of its loops is not left behind";
+}
+
+TEST_F(SystemNodeTest, IfItCannotBeConfiguredItEndsAndSaysSo)
+{
+  auto broken = arguments();
+  broken.push_back("-p");
+  broken.push_back("localizer_node:dummy.plugin:=easynav_localizer/NoSuchLocalizer");
+  SystemNode system(broken);
+  const auto start = std::chrono::steady_clock::now();
+  const auto result = system.run();
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 5s) << "it does not stay waiting";
+  EXPECT_FALSE(result.ok);
+  EXPECT_EQ(result.reason, "Unable to configure EasyNav");
+  // Nothing of EasyNav ever ran.
+  for (const auto & stage : result.rt.stages) {
+    EXPECT_EQ(stage.steps, 0u);
+  }
+  EXPECT_FALSE(crom::shutdown_requested());
+}
+
+TEST_F(SystemNodeTest, AShutdownRequestedByTheRecoverySystemEndsItWithItsReason)
+{
+  SystemNode system(arguments());
+  std::thread recovery([&] {
+      // Once EasyNav works, something unrecoverable is found.
+      const auto deadline = std::chrono::steady_clock::now() + 10s;
+      while (system.get_state() != State::ACTIVE && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(2ms);
+      }
+      std::this_thread::sleep_for(50ms);
+      system.request_shutdown("the map is gone");
+      system.request_shutdown("a later reason");
+    });
+  const auto result = system.run();
+  recovery.join();
+  EXPECT_FALSE(result.ok);
+  EXPECT_EQ(result.reason, "the map is gone") << "the first reason is the one kept";
+  EXPECT_TRUE(system.is_shutdown_requested());
+  EXPECT_GT(result.nort.stages[0].steps, 2u);
+  EXPECT_EQ(system.get_state(), State::FINALIZED);
+}
+
+TEST_F(SystemNodeTest, WhenItEndsTheRobotIsLeftStopped)
+{
+  // A robot that reaches any speed at once and brakes at one metre per second squared.
+  auto with_limits = arguments(
+    dummies().set("robot_limits.max_linear_vel", 1.0).set("robot_limits.max_linear_acc", 1000.0)
+    .set("robot_limits.max_linear_decel", 1.0));
+  SystemNode system(with_limits);
+  crom::Component robot("robot", "/", Parameters().arguments());
+  auto cmd_vel = robot.connect<geometry_msgs::msg::Twist>("cmd_vel");
+  std::atomic<double> top {0.0};
+  std::thread driver([&] {
+      // Something keeps commanding the robot, as a recovery behaviour would.
+      auto nav_state = system.get_nav_state();
+      const auto deadline = std::chrono::steady_clock::now() + 10s;
+      while (system.get_state() != State::FINALIZED &&
+      std::chrono::steady_clock::now() < deadline)
+      {
+        geometry_msgs::msg::TwistStamped cmd;
+        cmd.twist.linear.x = 0.5;
+        easynav::velocity_command::propose(*nav_state, easynav::VelocitySource::TAKEOVER, cmd);
+        if (const auto * twist = cmd_vel.get()) {
+          top = std::max(top.load(), twist->linear.x);
+        }
+        std::this_thread::sleep_for(1ms);
+      }
+    });
+  const auto result = system.run(50);
+  driver.join();
+  EXPECT_TRUE(result.ok) << result.reason;
+  EXPECT_NEAR(top.load(), 0.5, 1e-9) << "it was moving";
+  ASSERT_NE(cmd_vel.get(), nullptr);
+  EXPECT_EQ(*cmd_vel.get(), geometry_msgs::msg::Twist()) << "and the last word is a stop";
+}
+
+TEST_F(SystemNodeTest, TheNavStateIsPublishedWhileSomebodyLooks)
+{
+  SystemNode system(arguments());
+  crom::Component viewer("viewer", "/", Parameters().arguments());
+  auto navstate = viewer.connect<std_msgs::msg::String>(
+    "easynav_navstate", crom::Options::with_capacity(1024 * 1024));
+  const auto result = system.run(20);
+  EXPECT_TRUE(result.ok) << result.reason;
+  const auto * text = navstate.get();
+  ASSERT_NE(text, nullptr);
+  EXPECT_NE(text->data.find("navigation_state"), std::string::npos) << text->data;
+}
+
+TEST_F(SystemNodeTest, TheRecoverySystemWorksInBothLoopsAndAsksThingsOfTheSystem)
+{
+  SystemNode system(arguments());
+  ASSERT_TRUE(system.on_transition(crom::Transition::Configure));
+  auto manager = std::dynamic_pointer_cast<easynav::DummyRecoveryManager>(
+    system.recovery_node().get_recovery_manager());
+  ASSERT_NE(manager, nullptr);
+  ASSERT_TRUE(system.on_transition(crom::Transition::Activate));
+  EXPECT_TRUE(manager->is_active());
+  // Without a mission there is nothing to abort, and nothing breaks.
+  EXPECT_NO_THROW(system.abort_mission("nothing to abort"));
+  EXPECT_NO_THROW(system.hold_mission_progress(true));
+  EXPECT_NO_THROW(system.hold_mission_progress(false));
+  ASSERT_TRUE(system.on_transition(crom::Transition::Deactivate));
+  EXPECT_FALSE(manager->is_active());
+}

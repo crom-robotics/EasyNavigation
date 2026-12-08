@@ -82,6 +82,15 @@ public:
    */
   [[nodiscard]] RobotGeometry get_robot_geometry(const LegacyRobotGeometryNames & legacy = {});
 
+  /// @brief The name of a topic of this plugin: "<node>/<plugin>/<name>".
+  [[nodiscard]] std::string topic(const std::string & name) const;
+
+  /// @brief The transforms as the cycles that are not real-time see them. For update().
+  [[nodiscard]] crom::Tf & get_tf();
+
+  /// @brief The transforms as the real-time cycles see them. For update_rt().
+  [[nodiscard]] crom::Tf & get_rt_tf();
+
   /// @brief How often the real-time update runs: "<plugin>.rt_freq" (Hz).
   [[nodiscard]] double get_rt_frequency() const {return rt_frequency_;}
 
@@ -111,6 +120,9 @@ protected:
 
 private:
   crom::Component * component_ {nullptr};
+  // Made the first time each is asked for, by the thread that uses it.
+  std::optional<crom::Tf> tf_;
+  std::optional<crom::Tf> rt_tf_;
   std::string plugin_name_;
   double rt_frequency_ {10.0};
   double frequency_ {10.0};

@@ -13,30 +13,24 @@
 // limitations under the License.
 
 /// \file
-/// \brief Declaration of the SystemNode class, the central coordinator node for Easy Navigation
-/// components.
+/// \brief Declaration of the SystemNode class, which puts EasyNav together and runs it.
 
 #ifndef EASYNAV_SYSTEM__SYSTEMNODE_HPP_
 #define EASYNAV_SYSTEM__SYSTEMNODE_HPP_
 
 #include <atomic>
 #include <cstdint>
-#include <chrono>
-#include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
-#include <memory>
 
-#include "rclcpp/rclcpp.hpp"
-#include "rclcpp/macros.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
-#include "geometry_msgs/msg/twist.hpp"
-#include "geometry_msgs/msg/twist_stamped.hpp"
 #include "std_msgs/msg/string.hpp"
+
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_controller/ControllerNode.hpp"
+#include "easynav_core/NodeBase.hpp"
 #include "easynav_core/SystemActions.hpp"
 #include "easynav_localizer/LocalizerNode.hpp"
 #include "easynav_maps_manager/MapsManagerNode.hpp"
@@ -44,264 +38,166 @@
 #include "easynav_recovery/RecoveryManagerNode.hpp"
 #include "easynav_sensors/SensorsNode.hpp"
 #include "easynav_system/GoalManager.hpp"
-#include "easynav_system/safety/SafetySupervisor.hpp"
 
 namespace easynav
 {
 
 /**
- * @struct SystemNodeInfo
- * @brief Structure holding runtime information for a subnode.
- */
-struct SystemNodeInfo
-{
-  /// Shared pointer to the managed lifecycle node.
-  rclcpp_lifecycle::LifecycleNode::SharedPtr node_ptr;
-  /// Associated real-time callback group.
-  rclcpp::CallbackGroup::SharedPtr realtime_cbg;
-};
-
-/**
  * @class SystemNode
- * @brief ROS 2 lifecycle node coordinating all Easy Navigation components.
+ * @brief EasyNav as a whole: the component "system_node", the six nodes it puts together,
+ * and the two loops that run them.
  *
- * Manages lifecycle transitions, real-time execution, and communication
- * between planner, controller, localizer, map manager, and sensor nodes.
+ * **One life cycle.** EasyNav is configured, activated, deactivated and shut down as one:
+ * the life cycle is the one of "system_node" (`crom lifecycle set /system_node ...`), and
+ * the components of the other nodes follow it. This node runs the code for each transition:
+ * it takes every node through it, in order, and if one of them cannot, none stays half way.
  *
- * Safety ("safety.*" parameters, configuration hash): safety::SafetySupervisor.
+ * **Two loops, with the schedule in sight.** run() builds two sequences of stages, each
+ * stage a kind of cycles of one of the components, at its own rate. CROM keeps the rates
+ * without drift, counts every cycle that ran, was late or was skipped, and traces when each
+ * stage ran: `crom ps` and `crom trace` show the schedule EasyNav really keeps.
+ *
+ *     real time, in its thread, "rt_freq" times per second ("use_real_time"):
+ *       /sensors_node:rt         every cycle     the sensors are read
+ *       /localizer_node:rt       <loc>.rt_freq   where the robot is
+ *       /controller_node:rt      <ctrl>.rt_freq  the command is computed
+ *       /recovery_node:rt        <rec>.rt_freq   the recovery system has its say
+ *       /controller_node:cmd_vel every cycle     the command is selected, smoothed, sent
+ *
+ *     the rest, "freq" times per second:
+ *       /system_node             every cycle     life cycle, supervision
+ *       /sensors_node            every cycle     groups of sensors, points for whoever looks
+ *       /localizer_node          <loc>.freq      localization that is not real-time
+ *       /maps_manager_node       <map>.freq      the maps
+ *       /system_node:goals       every cycle     goals: requests, progress, arrival
+ *       /planner_node            <plan>.freq     the path to the goals
+ *       /recovery_node           <rec>.freq      the recovery system looks at it all
+ *
+ * A stage works on what the stages before it left in this very cycle (the NavState, and
+ * for inputs and transforms the picture of when its step began). Nothing runs because a
+ * message arrived: every stage runs when the schedule says.
+ *
+ * It is also what the recovery system asks things of (SystemActions).
  */
-class SystemNode : public rclcpp_lifecycle::LifecycleNode, public SystemActions
+class SystemNode : public NodeBase, public SystemActions
 {
 public:
-  RCLCPP_SMART_PTR_DEFINITIONS(SystemNode)
-  using CallbackReturnT = rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
+  /// @brief The name of the cycles of this node that attend the goals.
+  static constexpr char kGoalsCycle[] = "goals";
+
+  /// @brief How a run of EasyNav ended.
+  struct Result
+  {
+    /// Whether it ended in order: asked to stop, or after the cycles it was given.
+    bool ok {true};
+    /// Why it ended otherwise.
+    std::string reason;
+    /// What each loop did: the sequence as a whole and each of its stages, in order.
+    crom::SequenceReport rt;
+    crom::SequenceReport nort;
+  };
+
+  /// @param arguments The command line every component of EasyNav takes its parameters
+  /// from; none: the one of the process.
+  explicit SystemNode(const NodeArguments & arguments = std::nullopt);
+  ~SystemNode() override;
 
   /**
-   * @brief Constructor.
-   * @param options Node options.
+   * @brief Runs EasyNav: configures it, activates it and runs its two loops until it is
+   * told to stop (SIGINT, SIGTERM, a shutdown of its life cycle, a request of the recovery
+   * system), and then leaves the robot stopped.
+   * @param max_cycles For tests: ends after this many cycles of the loop that is not
+   * real-time.
    */
-  explicit SystemNode(const rclcpp::NodeOptions & options = rclcpp::NodeOptions());
-
-  /// @brief Destructor.
-  ~SystemNode();
-
-  /**
-   * @brief Configure the node.
-   * @param state Lifecycle state.
-   * @return SUCCESS if configuration succeeded.
-   */
-  CallbackReturnT on_configure(const rclcpp_lifecycle::State & state);
+  Result run(std::optional<std::uint64_t> max_cycles = std::nullopt);
 
   /**
-   * @brief Activate the node.
-   * @param state Lifecycle state.
-   * @return SUCCESS if activation succeeded.
+   * @brief The code of EasyNav for a transition of its life cycle: every node is taken
+   * through it, in order. Called by the life cycle of "system_node".
+   * @return Whether EasyNav made the transition; if not, it stays where it was.
    */
-  CallbackReturnT on_activate(const rclcpp_lifecycle::State & state);
+  bool on_transition(crom::Transition transition);
 
-  /**
-   * @brief Deactivate the node.
-   * @param state Lifecycle state.
-   * @return SUCCESS if deactivation succeeded.
-   */
-  CallbackReturnT on_deactivate(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Cleanup the node.
-   * @param state Lifecycle state.
-   * @return SUCCESS if cleanup succeeded.
-   */
-  CallbackReturnT on_cleanup(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Shutdown the node.
-   * @param state Lifecycle state.
-   * @return SUCCESS if shutdown succeeded.
-   */
-  CallbackReturnT on_shutdown(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Handle lifecycle transition error.
-   * @param state Lifecycle state.
-   * @return SUCCESS if error handled.
-   */
-  CallbackReturnT on_error(const rclcpp_lifecycle::State & state);
-
-  /**
-   * @brief Get the real-time callback group.
-   * @return Shared pointer to the callback group.
-   */
-  rclcpp::CallbackGroup::SharedPtr get_real_time_cbg();
-
-  /**
-   * @brief Get all system nodes managed by this coordinator.
-   * @return Map of node names to node information.
-   */
-  std::map<std::string, SystemNodeInfo> get_system_nodes();
-
-  /**
-   * @brief Real-time system cycle.
-   */
-  void system_cycle_rt();
-
-  /**
-   * @brief Non-real-time system cycle.
-   */
-  void system_cycle();
-
-  /**
-   * @brief Access to the shared navigation state (for testing and tools).
-   * @return Shared pointer to the NavState.
-   */
+  /// @brief The NavState every node works on.
   [[nodiscard]] std::shared_ptr<NavState> get_nav_state() const {return nav_state_;}
 
-  /// @brief EasyNav nodes with use_sim_time whose ROS clock has not started (still at 0):
-  /// no /clock reaches them, so their components never run.
-  [[nodiscard]] std::vector<std::string> get_nodes_without_clock();
-
-  /// @brief While Active, how often system_cycle() warns about get_nodes_without_clock().
-  static constexpr std::chrono::seconds kClockCheckPeriod {5};
-
-  /**
-   * @brief Whether the recovery system asked EasyNav to terminate (request_shutdown()).
-   * Whoever drives this node's lifecycle should then deactivate it, which ends in Finalized
-   * (see on_deactivate()/on_error()).
-   */
+  /// @brief Whether a shutdown was requested (see request_shutdown()).
   [[nodiscard]] bool is_shutdown_requested() const {return shutdown_requested_;}
 
-  /// @brief Why the shutdown was requested.
+  /// @brief Reason of the shutdown request; empty if none.
   [[nodiscard]] std::string get_shutdown_reason() const;
 
-  /// @brief SystemActions: aborts the active mission, if any, telling its client why.
+  /// @brief Aborts the active mission, if any (SystemActions).
   void abort_mission(const std::string & reason) override;
 
-  /// @brief SystemActions: while held, GoalManager takes no goal as reached.
+  /// @brief Holds or releases the mission's progress (SystemActions).
   void hold_mission_progress(bool hold) override;
 
-  /// @brief SystemActions: records that EasyNav must terminate (see is_shutdown_requested()).
+  /// @brief Requests EasyNav to terminate (SystemActions). The reason is kept, and
+  /// run() ends with it.
   void request_shutdown(const std::string & reason) override;
 
-  /// @brief SystemActions: pending until apply_pending_reconfigure(); rejected in safety mode.
-  bool request_reconfigure(
-    const std::vector<ParameterChange> & changes, const std::string & reason) override;
+  ControllerNode & controller_node() {return *controller_node_;}
+  LocalizerNode & localizer_node() {return *localizer_node_;}
+  MapsManagerNode & maps_manager_node() {return *maps_manager_node_;}
+  PlannerNode & planner_node() {return *planner_node_;}
+  SensorsNode & sensors_node() {return *sensors_node_;}
+  RecoveryManagerNode & recovery_node() {return *recovery_node_;}
 
-  /// @brief SystemActions: pending until apply_pending_reconfigure(); rejected in safety mode.
-  bool request_restore_parameters(const std::string & reason) override;
-
-  /// @brief Safety mode, memory lock and configuration hash, as of the last configure.
-  [[nodiscard]] const safety::SafetySupervisor & get_safety() const {return safety_;}
-
-  /// @brief Every EasyNav parameter, one "node/parameter=value" per line, sorted.
-  [[nodiscard]] std::string get_configuration_dump();
-
-  /**
-   * @brief Applies the pending reconfiguration request, if any, while Active: cycles through
-   * unconfigured, setting the parameters there. Called by whoever drives this node's lifecycle,
-   * between cycles (never from a cycle: the recovery system is reloaded).
-   * @return True if EasyNav was reconfigured (with the new values or, if they failed, the
-   * previous ones).
-   */
-  bool apply_pending_reconfigure();
-
-  /// @brief Whether a reconfiguration is pending.
-  [[nodiscard]] bool is_reconfigure_pending() const;
+protected:
+  bool on_configure() override;
+  bool on_activate() override;
+  bool on_deactivate() override;
+  bool on_cleanup() override;
+  void on_shutdown() override;
 
 private:
-  /// @brief Leaves a zero "cmd_vel" in NavState (ControllerNode stops the robot).
-  void clear_cmd_vel();
+  // The nodes, in the order they are taken through a transition.
+  std::vector<NodeBase *> nodes();
 
-  /// @brief Applies a deprecated "system_node.use_cmd_vel_stamped" to controller_node.
-  void forward_deprecated_use_cmd_vel_stamped();
-
-  /// @brief Shares "robot_geometry.*" (RobotGeometryRegistry) before the subnodes configure.
+  // Reads "robot_geometry.*" and sets RobotGeometryRegistry.
   void configure_robot_geometry();
 
-  /// @brief Checks this node's parameters (frequencies, geometry).
+  // Checks the parameters of this node; reports every invalid one.
   bool check_system_parameters();
 
-  /// @brief Checks that no component's "*.rt_freq" / "*.freq" exceeds rt_freq / freq.
-  bool check_component_frequencies();
+  // A stage cannot run more often than its loop: reports every rate that would.
+  bool check_stage_rates();
 
-  /// @brief Leaves every configured subnode unconfigured again (after a failed configure).
-  void cleanup_subnodes();
+  // The step of the main cycles of this node: supervision.
+  void supervise(crom::Cycle & cycle);
 
-  /// @brief This node and its subnodes, by name (get_system_nodes(): only the subnodes).
-  std::map<std::string, rclcpp_lifecycle::LifecycleNode::SharedPtr> get_all_nodes();
+  crom::SequenceReport run_rt(bool realtime);
 
-  /// @brief Warns, every kClockCheckPeriod (wall time), about get_nodes_without_clock().
-  void check_clocks();
+  // Declared first: the nodes below are destroyed before it.
+  std::shared_ptr<NavState> nav_state_;
 
-  /// @brief When EasyNav was activated and when check_clocks() checks next.
-  std::chrono::steady_clock::time_point activated_at_;
-  std::chrono::steady_clock::time_point next_clock_check_;
+  std::unique_ptr<ControllerNode> controller_node_;
+  std::unique_ptr<LocalizerNode> localizer_node_;
+  std::unique_ptr<MapsManagerNode> maps_manager_node_;
+  std::unique_ptr<PlannerNode> planner_node_;
+  std::unique_ptr<SensorsNode> sensors_node_;
+  std::unique_ptr<RecoveryManagerNode> recovery_node_;
 
-  /// @brief Safety checks, configuration hash and frozen configuration.
-  safety::SafetySupervisor safety_;
+  // Kept across cleanup and configure: the mission is not lost.
+  std::unique_ptr<GoalManager> goal_manager_;
 
-  /// @brief Serializes the RT cycle with activation/deactivation.
-  std::mutex rt_mutex_;
+  // What the recovery system asks things of: this node, for as long as it lives.
+  std::shared_ptr<SystemActions> actions_;
 
-  /// @brief Whether the RT cycle may run and publish (guarded by rt_mutex_).
-  bool active_ {false};
+  double rt_freq_ {200.0};
+  double freq_ {200.0};
 
-  /// @brief Real-time callback group.
-  rclcpp::CallbackGroup::SharedPtr realtime_cbg_;
-
-  /// @brief Controller node.
-  ControllerNode::SharedPtr controller_node_;
-
-  /// @brief Localizer node.
-  LocalizerNode::SharedPtr localizer_node_;
-
-  /// @brief Maps manager node.
-  MapsManagerNode::SharedPtr maps_manager_node_;
-
-  /// @brief Planner node.
-  PlannerNode::SharedPtr planner_node_;
-
-  /// @brief Sensors node.
-  SensorsNode::SharedPtr sensors_node_;
-
-  /// @brief Hosts the recovery system (a RecoveryManagerBase plugin).
-  RecoveryManagerNode::SharedPtr recovery_node_;
-
-  /// @brief Set by request_shutdown(), see is_shutdown_requested().
+  // Set by request_shutdown(): the loops end, and the reason is told.
   std::atomic<bool> shutdown_requested_ {false};
   std::string shutdown_reason_;
   mutable std::mutex shutdown_reason_mutex_;
 
-  /// @brief A reconfiguration requested by the recovery system (see apply_pending_reconfigure()).
-  struct ReconfigureRequest
-  {
-    std::vector<ParameterChange> changes;
-    bool restore {false};
-    std::string reason;
-  };
-  std::optional<ReconfigureRequest> pending_reconfigure_;
-  mutable std::mutex reconfigure_mutex_;
+  // Tells the real-time loop to end when the other one did.
+  std::atomic<bool> stop_ {false};
 
-  /// @brief Value of each changed parameter before its first change, by "node/parameter".
-  std::map<std::string, ParameterChange> original_parameters_;
-
-  /// @brief EasyNav node by name (a subnode or this one), or nullptr.
-  rclcpp_lifecycle::LifecycleNode::SharedPtr find_node(const std::string & name);
-
-  /// @brief Goes to unconfigured, sets \p changes and goes back to active.
-  /// @return True if every change was set and EasyNav is active again.
-  bool restart_with(const std::vector<ParameterChange> & changes);
-
-  /// @brief Shared navigation state.
-  std::shared_ptr<NavState> nav_state_;
-
-  /// @brief Goal manager.
-  GoalManager::SharedPtr goal_manager_;
-
-  /// @brief Goals revision the planner was last forced for.
-  uint64_t planned_goals_revision_ {0};
-
-
-  /// @brief Publisher for nav_state as string.
-  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr navstate_pub_;
+  // The whole NavState as text, for whoever looks ("easynav_navstate").
+  crom::Out<std_msgs::msg::String> navstate_pub_;
 };
 
 }  // namespace easynav

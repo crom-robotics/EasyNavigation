@@ -16,6 +16,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "easynav_common/Cycles.hpp"
 #include "easynav_common/RobotGeometry.hpp"
 #include "easynav_core/MethodBase.hpp"
 
@@ -27,6 +28,8 @@ MethodBase::initialize(crom::Component & component, const std::string & plugin_n
 {
   component_ = &component;
   plugin_name_ = plugin_name;
+  tf_.reset();
+  rt_tf_.reset();
 
   for (auto [name, frequency] : {std::pair{"rt_freq", &rt_frequency_}, {"freq", &frequency_}}) {
     *frequency = parameter(name, 10.0);
@@ -48,6 +51,26 @@ MethodBase::get_component() const
     throw std::runtime_error("the plugin was not initialized: it has no component yet");
   }
   return *component_;
+}
+
+std::string
+MethodBase::topic(const std::string & name) const
+{
+  return get_component().name() + "/" + plugin_name_ + "/" + name;
+}
+
+crom::Tf &
+MethodBase::get_tf()
+{
+  if (!tf_) {tf_.emplace(get_component().tf());}
+  return *tf_;
+}
+
+crom::Tf &
+MethodBase::get_rt_tf()
+{
+  if (!rt_tf_) {rt_tf_.emplace(get_component().tf(kRealTimeCycle));}
+  return *rt_tf_;
 }
 
 const std::string &

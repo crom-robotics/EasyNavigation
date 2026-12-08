@@ -23,10 +23,8 @@
 #include <memory>
 #include <string>
 
-#include "rclcpp/subscription.hpp"
-#include "rclcpp/publisher.hpp"
-#include "rclcpp/macros.hpp"
-#include "rclcpp_lifecycle/lifecycle_node.hpp"
+#include "crom/crom.hpp"
+
 #include "easynav_interfaces/msg/navigation_control.hpp"
 #include "easynav_interfaces/msg/goal_manager_info.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
@@ -40,13 +38,15 @@ namespace easynav
  * @class GoalManager
  * @brief Handles navigation goals, their lifecycle, and command interface.
  *
- * Manages goal state, handles external control messages, and interacts with navigation components.
+ * It is the server side of the navigation control protocol ("easynav_control"): update(),
+ * called in every cycle of the system, attends the control messages and the goal poses
+ * ("goal_pose") that arrived since the last one, follows the progress of the mission against
+ * the robot pose in the NavState, and tells about it: feedback and the end of the mission on
+ * "easynav_control", and a summary on "easynav_manager_info".
  */
 class GoalManager
 {
 public:
-  RCLCPP_SMART_PTR_DEFINITIONS(GoalManager)
-
   /**
    * @enum State
    * @brief Current internal goal state.
@@ -73,12 +73,11 @@ public:
 
   /**
    * @brief Constructor.
-   * @param nav_state Shared pointer to navigation state.
-   * @param parent_node Lifecycle node for parameter and interface management.
+   * @param nav_state Navigation state.
+   * @param component Component of the system: its parameters, topics, clock and log are the
+   * ones used. It must outlive the manager.
    */
-  GoalManager(
-    NavState & nav_state,
-    rclcpp_lifecycle::LifecycleNode::SharedPtr parent_node);
+  GoalManager(NavState & nav_state, crom::Component & component);
 
   /**
    * @brief Get current goals.
@@ -133,9 +132,12 @@ public:
   [[nodiscard]] bool is_progress_held() const {return progress_held_;}
 
   /**
-   * @brief Update internal logic, including preemption and timeout checks.
+   * @brief Attends the control messages and goal poses that arrived since the last call, and
+   * then updates the mission: feedback, goals reached and its end.
+   * @param cycle Cycle it is called in: its time is the time of the whole update.
+   * @param nav_state Navigation state.
    */
-  void update(NavState & nav_state);
+  void update(crom::Cycle & cycle, NavState & nav_state);
 
   /// @brief (Re)reads the parameters (on every configure: the GoalManager outlives cleanup).
   void read_parameters(NavState & nav_state);
@@ -155,12 +157,11 @@ public:
   );
 
 private:
-  /// @brief Locks \ref parent_node_, returning nullptr if the owning SystemNode has
-  /// already been destroyed.
-  rclcpp_lifecycle::LifecycleNode::SharedPtr get_node() const;
+  /// @brief Sends a control message; one that cannot be sent is told in the log.
+  void tell(const easynav_interfaces::msg::NavigationControl & msg);
 
-  /// @brief Lifecycle node.
-  std::weak_ptr<rclcpp_lifecycle::LifecycleNode> parent_node_;
+  /// @brief Component of the system (outlives the manager).
+  crom::Component & component_;
 
   /// @brief Goal tolerance (translation and rotation).
   GoalTolerance goal_tolerance_ {};
@@ -171,20 +172,20 @@ private:
   /// @brief Incremented on every change of goals_ (see get_goals_revision()).
   uint64_t goals_revision_ {0};
 
-  /// @brief Publisher for goal control responses.
-  rclcpp::Publisher<easynav_interfaces::msg::NavigationControl>::SharedPtr control_pub_;
+  /// @brief Control responses (events: it keeps its last messages for whoever drains).
+  crom::Out<easynav_interfaces::msg::NavigationControl> control_out_;
 
-  /// @brief Subscription to external goal control commands.
-  rclcpp::Subscription<easynav_interfaces::msg::NavigationControl>::SharedPtr control_sub_;
+  /// @brief External goal control commands.
+  crom::In<easynav_interfaces::msg::NavigationControl> control_in_;
 
-  /// @brief Subscription to pose-stamped goals (GUI or RViz).
-  rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr comanded_pose_sub_;
+  /// @brief Pose-stamped goals (GUI or RViz).
+  crom::In<geometry_msgs::msg::PoseStamped> goal_pose_in_;
 
-  /// @brief Publisher for publishing internal info.
-  rclcpp::Publisher<easynav_interfaces::msg::GoalManagerInfo>::SharedPtr info_pub_;
+  /// @brief Internal info.
+  crom::Out<easynav_interfaces::msg::GoalManagerInfo> info_out_;
 
-  /// @brief Last received navigation control message.
-  easynav_interfaces::msg::NavigationControl::UniquePtr last_control_;
+  /// @brief Last navigation control message received, or feedback sent.
+  easynav_interfaces::msg::NavigationControl last_control_;
 
   /// @brief My ID.
   std::string id_;
@@ -195,17 +196,17 @@ private:
   /// @brief Whether goal preemption is allowed.
   bool allow_preempt_goal_ {true};
 
-  /// @brief Timestamp when the current navigation started.
-  rclcpp::Time nav_start_time_;
+  /// @brief When the current navigation started (ns).
+  std::int64_t nav_start_time_ {0};
 
   /// @brief Maximum frequency (Hz) at which FEEDBACK / GoalManagerInfo is published.
   double update_frequency_ {20.0};
 
-  /// @brief Minimum period between consecutive FEEDBACK / GoalManagerInfo publications.
-  rclcpp::Duration update_period_ {0, 0};
+  /// @brief Minimum period between consecutive FEEDBACK / GoalManagerInfo publications (ns).
+  std::int64_t update_period_ {0};
 
-  /// @brief Timestamp of the last FEEDBACK / GoalManagerInfo publication.
-  rclcpp::Time last_update_time_;
+  /// @brief When FEEDBACK / GoalManagerInfo were last published (ns).
+  std::int64_t last_update_time_ {0};
 
   /// @brief Whether feedback/info has been published at least once.
   bool first_update_ {true};
@@ -213,16 +214,19 @@ private:
   /// @brief Handle new goal request and populate the response.
   void accept_request(
     const easynav_interfaces::msg::NavigationControl & msg,
-    easynav_interfaces::msg::NavigationControl & response);
+    easynav_interfaces::msg::NavigationControl & response, std::int64_t now_ns);
 
-  /// @brief Handle incoming control messages.
-  void control_callback(easynav_interfaces::msg::NavigationControl::UniquePtr msg);
+  /// @brief Attends a control message that arrived.
+  void handle_control(const easynav_interfaces::msg::NavigationControl & msg, std::int64_t now_ns);
 
-  /// @brief Handle goal poses received via PoseStamped messages.
-  void comanded_pose_callback(geometry_msgs::msg::PoseStamped::UniquePtr msg);
+  /// @brief Attends a goal pose that arrived: a request of its own.
+  void handle_goal_pose(const geometry_msgs::msg::PoseStamped & msg, std::int64_t now_ns);
 
   /// @brief Mark current goal as preempted.
-  void set_preempted();
+  void set_preempted(std::int64_t now_ns);
+
+  /// @brief Ends the mission (IDLE, no goals) and tells its client how it ended.
+  void end_mission(uint8_t type, const std::string & status_message, std::int64_t now_ns);
 
   /// @brief Internal goal state.
   State state_ {State::IDLE};
@@ -231,7 +235,7 @@ private:
   /// full cycle, but SystemNode publishes zero velocity while this is true.
   bool paused_ {false};
 
-  /// @brief Atomic: also released from a lifecycle transition (recovery system unloaded).
+  /// @brief Atomic: also released from a transition (recovery system unloaded).
   std::atomic<bool> progress_held_ {false};
 
   /// @brief Value of "navigation_state" as last pushed to NavState by this class

@@ -237,6 +237,48 @@ TEST_F(CoreMethodTest, InitializeGivesItsComponentItsNameAndItsParameters)
   EXPECT_DOUBLE_EQ(method.get_frequency(), 10.0);
 }
 
+TEST_F(CoreMethodTest, ItsTopicsCarryTheNamesOfTheNodeAndThePlugin)
+{
+  MockMethod method;
+  EXPECT_THROW((void)method.topic("path"), std::runtime_error);
+  method.initialize(node(), "mock");
+  EXPECT_EQ(method.topic("path"), "test_node_0/mock/path");
+  method.initialize(node(), "other");
+  EXPECT_EQ(method.topic("path"), "test_node_1/other/path");
+}
+
+TEST_F(CoreMethodTest, TransformsOfEachKindOfCycleAreKeptApart)
+{
+  auto & component = node();
+  auto told = component.tf_broadcaster();
+  MockMethod method;
+  EXPECT_THROW((void)method.get_tf(), std::runtime_error);
+  EXPECT_THROW((void)method.get_rt_tf(), std::runtime_error);
+  method.initialize(component, "mock");
+  // Asked for again, each is the same one.
+  EXPECT_EQ(&method.get_tf(), &method.get_tf());
+  EXPECT_EQ(&method.get_rt_tf(), &method.get_rt_tf());
+  EXPECT_NE(&method.get_tf(), &method.get_rt_tf());
+
+  std::int64_t stamp = 0;
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      stamp = cycle.now_ns();
+      told.send("map", "odom", stamp, crom::Transform::from_xy_yaw(1.0, 2.0, 0.0));
+    });
+  bool seen = false, seen_rt = false;
+  in_cycles(
+    component, [&](crom::Cycle &) {
+      seen = seen || method.get_tf().at("map", "odom", stamp).has_value();
+    }, 20);
+  easynav::testing::in_rt_cycles(
+    component, [&](crom::Cycle &) {
+      seen_rt = seen_rt || method.get_rt_tf().at("map", "odom", stamp).has_value();
+    }, 20);
+  EXPECT_TRUE(seen);
+  EXPECT_TRUE(seen_rt);
+}
+
 TEST_F(CoreMethodTest, ParametersAreThoseOfThePluginInItsComponent)
 {
   auto & component = node(

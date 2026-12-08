@@ -6,61 +6,20 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 find_package(ament_cmake REQUIRED)
-find_package(rclcpp REQUIRED)
-find_package(rclcpp_lifecycle REQUIRED)
-find_package(easynav_interfaces)
-find_package(easynav_common)
-find_package(easynav_controller)
-find_package(easynav_localizer)
-find_package(easynav_maps_manager)
-find_package(easynav_planner)
-find_package(easynav_recovery)
-find_package(easynav_sensors)
-find_package(geometry_msgs)
-find_package(tf2_geometry_msgs)
-find_package(tf2)
-find_package(rcl_logging_interface REQUIRED)
-find_package(rcutils REQUIRED)
-find_package(std_msgs REQUIRED)
-find_package(diagnostic_msgs REQUIRED)
-
-set(dependencies
-  rclcpp::rclcpp
-  rclcpp_lifecycle::rclcpp_lifecycle
-  easynav_common::easynav_common
-  easynav_controller::easynav_controller
-  easynav_localizer::easynav_localizer
-  easynav_maps_manager::easynav_maps_manager
-  easynav_planner::easynav_planner
-  easynav_recovery::easynav_recovery
-  easynav_sensors::easynav_sensors
-  tf2::tf2
-  ${geometry_msgs_TARGETS}
-  ${easynav_interfaces_TARGETS}
-  ${tf2_geometry_msgs_TARGETS}
-)
-
-set(package_dependencies
-  rclcpp
-  rclcpp_lifecycle
-  easynav_interfaces
-  easynav_common
-  easynav_core
-  easynav_controller
-  easynav_localizer
-  easynav_maps_manager
-  easynav_planner
-  easynav_recovery
-  easynav_sensors
-  geometry_msgs
-  tf2_geometry_msgs
-  lifecycle_msgs
-  std_msgs
-  diagnostic_msgs
-  tf2
-)
-
-include_directories(include)
+find_package(easynav_common REQUIRED)
+find_package(easynav_core REQUIRED)
+find_package(easynav_controller REQUIRED)
+find_package(easynav_localizer REQUIRED)
+find_package(easynav_maps_manager REQUIRED)
+find_package(easynav_planner REQUIRED)
+find_package(easynav_recovery REQUIRED)
+find_package(easynav_sensors REQUIRED)
+find_package(easynav_interfaces REQUIRED)
+find_package(crom_cpp REQUIRED)
+find_package(crom_geometry_msgs REQUIRED)
+find_package(crom_nav_msgs REQUIRED)
+find_package(crom_std_msgs REQUIRED)
+find_package(Threads REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
   src/easynav_system/SystemNode.cpp
@@ -72,8 +31,6 @@ target_include_directories(${PROJECT_NAME} PUBLIC
   $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
 )
 target_link_libraries(${PROJECT_NAME} PUBLIC
-  rclcpp::rclcpp
-  rclcpp_lifecycle::rclcpp_lifecycle
   easynav_common::easynav_common
   easynav_core::easynav_core
   easynav_controller::easynav_controller
@@ -82,29 +39,16 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
   easynav_planner::easynav_planner
   easynav_recovery::easynav_recovery
   easynav_sensors::easynav_sensors
-  tf2_geometry_msgs::tf2_geometry_msgs
-  ${easynav_interfaces_TARGETS}
-  ${geometry_msgs_TARGETS}
-  ${sensor_msgs_TARGETS}
-  ${nav_msgs_TARGETS}
-  ${lifecycle_msgs_TARGETS}
-  ${std_msgs_TARGETS}
-  ${diagnostic_msgs_TARGETS}
-)
-target_link_libraries(${PROJECT_NAME} PRIVATE
-  rcl_logging_interface::rcl_logging_interface
-  rcutils::rcutils
+  crom_cpp::crom_cpp
+  crom::easynav_interfaces
+  crom::geometry_msgs
+  crom::nav_msgs
+  crom::std_msgs
+  Threads::Threads
 )
 
 add_executable(system_main src/system_main.cpp)
-target_link_libraries(system_main PUBLIC
-  ${PROJECT_NAME}
-)
-
-add_executable(goalmanager_test_main src/goalmanager_test_main.cpp)
-target_link_libraries(goalmanager_test_main PUBLIC
-  ${PROJECT_NAME}
-)
+target_link_libraries(system_main ${PROJECT_NAME})
 
 install(
   DIRECTORY include/
@@ -113,11 +57,13 @@ install(
 
 install(TARGETS
   ${PROJECT_NAME}
-  system_main
-  goalmanager_test_main
   EXPORT export_${PROJECT_NAME}
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
+  RUNTIME DESTINATION lib/${PROJECT_NAME}
+)
+
+install(TARGETS system_main
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -132,23 +78,20 @@ endif()
 ament_export_include_directories("include/${PROJECT_NAME}")
 ament_export_libraries(${PROJECT_NAME})
 ament_export_targets(export_${PROJECT_NAME})
+
 ament_export_dependencies(
-  rclcpp
-  rclcpp_lifecycle
-  easynav_interfaces
   easynav_common
+  easynav_core
   easynav_controller
   easynav_localizer
   easynav_maps_manager
   easynav_planner
   easynav_recovery
   easynav_sensors
-  geometry_msgs
-  sensor_msgs
-  nav_msgs
-  tf2_geometry_msgs
-  lifecycle_msgs
-  std_msgs
-  diagnostic_msgs
+  easynav_interfaces
+  crom_cpp
+  crom_geometry_msgs
+  crom_nav_msgs
+  crom_std_msgs
 )
 ament_package()
