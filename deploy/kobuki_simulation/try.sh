@@ -9,7 +9,8 @@ SIM_SETUP=$(cd "$(dirname "${1:?the setup.bash of the Kobuki simulation}")" && p
 GOAL_X=${2:-3.0}; GOAL_Y=${3:-1.0}
 HERE=$(cd "$(dirname "$0")" && pwd)
 DOMAIN=52; PORT=2223; ROBOT=easynav-fake-robot
-WORK=${TRY_DIR:-/tmp/easynav-try-$(id -u)}
+# On disk: /tmp is memory on many machines.
+WORK=${TRY_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/easynav-deploy-try}
 mkdir -p "$WORK"
 [ -d "$HERE/src/CROM" ] || { echo "run ./setup.sh first" >&2; exit 2; }
 command -v crom >/dev/null || { echo "crom is not on PATH: source the CROM install" >&2; exit 2; }
