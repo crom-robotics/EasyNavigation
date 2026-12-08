@@ -16,6 +16,7 @@
 #include <cmath>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -426,6 +427,51 @@ TEST_F(SensorsNodeTest, EachSensorPublishesItsPerceptionAndReadersKeepTheLatestO
     points += perception->data.size();
   }
   EXPECT_EQ(points, 5u + 3u);
+}
+
+TEST_F(SensorsNodeTest, AReaderLeavesOutThePerceptionsOfAWriterThatFellSilent)
+{
+  // Two sensors of points, as two writers: one goes on, the other one fell silent (a
+  // process that hangs) and cannot publish its empty cloud.
+  crom::Component consumer("consumer", "/", Parameters().arguments());
+  easynav::PointPerceptionsReader reader(consumer, easynav::kPointPerceptionsTopic, 100ms);
+  crom::Component silent("silent", "/", Parameters().arguments());
+  auto silent_out = silent.connect_out<sensor_msgs::msg::PointCloud2>(
+    easynav::kPointPerceptionsTopic, crom::Options::with_capacity(1024 * 1024));
+  auto alive = driver_.connect_out<sensor_msgs::msg::PointCloud2>(
+    easynav::kPointPerceptionsTopic, crom::Options::with_capacity(1024 * 1024));
+  const std::int64_t start = driver_.now_ns();
+  auto cloud = easynav::points_to_rosmsg(pcl::PointCloud<pcl::PointXYZ>(3, 1));
+  cloud.header.frame_id = "silent";
+  cloud.header.stamp = easynav::to_stamp(start);
+  silent_out.set(cloud);
+  cloud = easynav::points_to_rosmsg(pcl::PointCloud<pcl::PointXYZ>(5, 1));
+  cloud.header.frame_id = "alive";
+  cloud.header.stamp = easynav::to_stamp(start + 150'000'000);
+  alive.set(cloud);
+
+  // Without an instant: everything there is.
+  EXPECT_EQ(reader.read().size(), 2u);
+  // At an instant: only what is at most 100 ms old then.
+  ASSERT_EQ(reader.read(start + 160'000'000).size(), 1u);
+  EXPECT_EQ(reader.read(start + 160'000'000)[0]->frame_id, "alive");
+  EXPECT_EQ(reader.read(start + 50'000'000).size(), 2u) << "both recent at that instant";
+  EXPECT_EQ(reader.read(start + 100'000'000).size(), 2u) << "exactly 100 ms is still in";
+  EXPECT_TRUE(reader.read(start + 300'000'000).empty()) << "both old";
+  // The latest of each is still kept: a new one of the silent writer counts again.
+  cloud.header.frame_id = "silent";
+  cloud.header.stamp = easynav::to_stamp(start + 290'000'000);
+  silent_out.set(cloud);
+  ASSERT_EQ(reader.read(start + 300'000'000).size(), 1u);
+  EXPECT_EQ(reader.read(start + 300'000'000)[0]->frame_id, "silent");
+
+  // An age that is no age is refused.
+  EXPECT_THROW(
+    easynav::PointPerceptionsReader(consumer, easynav::kPointPerceptionsTopic, 0ms),
+    std::invalid_argument);
+  EXPECT_THROW(
+    easynav::PointPerceptionsReader(consumer, easynav::kPointPerceptionsTopic, -1ms),
+    std::invalid_argument);
 }
 
 TEST_F(SensorsNodeTest, APerceptionThatGrowsOldGoesOutEmptyOnceAndBackWithNewData)

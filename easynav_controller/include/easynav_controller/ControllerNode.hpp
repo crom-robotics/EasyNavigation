@@ -28,6 +28,7 @@
 #include "geometry_msgs/msg/twist.hpp"
 #include "easynav_interfaces/msg/navigation_state.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
+#include "nav_msgs/msg/odometry.hpp"
 
 #include "easynav_controller/VelocityMux.hpp"
 #include "easynav_controller/VelocitySmoother.hpp"
@@ -57,8 +58,9 @@ namespace easynav
  * It owns the robot limits ("robot_limits.*"), which the controller plugins ask it for.
  *
  * The robot is never left with a command nobody stands behind: a command that is not finite
- * is not published; if nobody proposes one for "cmd_timeout" seconds the robot is braked to
- * a stop; and when EasyNav is deactivated or shut down it is braked within its deceleration
+ * is not published; the controller only computes with a robot pose at most "pose_max_age"
+ * seconds old (a freshness contract on "/odometry/filtered", see pose_contract()); if nobody
+ * proposes a command for "cmd_timeout" seconds the robot is braked to a stop; and when EasyNav is deactivated or shut down it is braked within its deceleration
  * limits, and the last command published is an exact zero.
  */
 class ControllerNode : public NodeBase, public RobotLimitsProvider
@@ -87,6 +89,12 @@ public:
   {
     mux_.propose(source, cmd);
   }
+
+  /// @brief The robot pose the controller stage needs: "/odometry/filtered", with a
+  /// freshness contract of "pose_max_age" seconds. Declared as an input of the stage, its
+  /// cycles are held while the pose is older (no localizer, or a stuck one): nobody proposes a
+  /// command, and the robot is braked when "cmd_timeout" passes. `crom why` tells it.
+  [[nodiscard]] crom::In<nav_msgs::msg::Odometry> & pose_contract() {return pose_contract_;}
 
   /// @brief The alias of the loaded controller plugin, or empty if none.
   [[nodiscard]] std::string get_loaded_controller() const;
@@ -131,6 +139,9 @@ private:
   bool use_cmd_vel_stamped_ {false};
   // Nobody proposing a command for this long stops the robot (s).
   double cmd_timeout_ {0.5};
+  // The oldest robot pose the controller computes with (s).
+  double pose_max_age_ {0.5};
+  crom::In<nav_msgs::msg::Odometry> pose_contract_;
 
   // One of the two, by "use_cmd_vel_stamped". Written by the real-time loop, and by
   // whoever stops the robot while that loop keeps away (stopping_).

@@ -16,6 +16,7 @@
 
 #include <chrono>
 #include <exception>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -25,9 +26,23 @@ namespace easynav
 {
 
 PointPerceptionsReader::PointPerceptionsReader(
-  crom::Component & component, const std::string & topic)
-: in_(component.connect<sensor_msgs::msg::PointCloud2>(topic))
+  crom::Component & component, const std::string & topic, std::chrono::nanoseconds max_age)
+: in_(component.connect<sensor_msgs::msg::PointCloud2>(topic)), max_age_ns_(max_age.count())
 {
+  if (max_age_ns_ <= 0) {
+    throw std::invalid_argument("the largest age of a perception must be positive");
+  }
+}
+
+const PointPerceptions &
+PointPerceptionsReader::read(std::int64_t now_ns)
+{
+  read();
+  recent_.clear();
+  for (const auto & perception : perceptions_) {
+    if (now_ns - perception->stamp <= max_age_ns_) {recent_.push_back(perception);}
+  }
+  return recent_;
 }
 
 const PointPerceptions &

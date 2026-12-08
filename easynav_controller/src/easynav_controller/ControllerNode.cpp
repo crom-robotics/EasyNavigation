@@ -80,6 +80,7 @@ bool is_finite(const geometry_msgs::msg::Twist & t)
 
 ControllerNode::ControllerNode(const NodeArguments & arguments)
 : NodeBase("controller_node", arguments),
+  pose_contract_(component().connect<nav_msgs::msg::Odometry>("/odometry/filtered")),
   controller_(component(), "easynav_core", "easynav::ControllerMethodBase", "controller_types")
 {
   read_parameters();
@@ -100,6 +101,11 @@ ControllerNode::on_configure()
     component().error("Invalid parameter: cmd_timeout = %f (> 0)", cmd_timeout_);
     return false;
   }
+  if (!std::isfinite(pose_max_age_) || pose_max_age_ <= 0.0) {
+    component().error("Invalid parameter: pose_max_age = %f (> 0)", pose_max_age_);
+    return false;
+  }
+  pose_contract_.set_max_age(std::chrono::nanoseconds(from_seconds(pose_max_age_)));
 
   {
     std::lock_guard<std::mutex> lock(publish_mutex_);
@@ -319,6 +325,7 @@ ControllerNode::read_parameters()
 
   use_cmd_vel_stamped_ = component().param("use_cmd_vel_stamped", false).get();
   cmd_timeout_ = component().param("cmd_timeout", 0.5).get();
+  pose_max_age_ = component().param("pose_max_age", 0.5).get();
 
   {
     std::lock_guard<std::mutex> lock(robot_limits_mutex_);

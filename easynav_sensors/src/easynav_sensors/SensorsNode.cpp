@@ -341,7 +341,7 @@ SensorsNode::report_data_age(
 }
 
 void
-SensorsNode::cycle([[maybe_unused]] crom::Cycle & cycle)
+SensorsNode::cycle(crom::Cycle & cycle)
 {
   // The points of every sensor together, only while somebody looks.
   if (percept_pub_.readers() == 0) {
@@ -352,7 +352,7 @@ SensorsNode::cycle([[maybe_unused]] crom::Cycle & cycle)
   {
     std::lock_guard<std::mutex> lock(fused_readers_mutex_);
     for (auto & reader : fused_readers_) {
-      for (const auto & perception : reader.read()) {
+      for (const auto & perception : reader.read(cycle.now_ns())) {
         if (perception && !perception->data.empty()) {points_perceptions.push_back(perception);}
       }
     }

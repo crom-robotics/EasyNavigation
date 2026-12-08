@@ -20,6 +20,7 @@
 
   <depend>crom_cpp</depend>
   <depend>crom_geometry_msgs</depend>
+  <depend>crom_nav_msgs</depend>
   <depend>easynav_common</depend>
   <depend>easynav_core</depend>
   <!-- Whether navigation is paused -->

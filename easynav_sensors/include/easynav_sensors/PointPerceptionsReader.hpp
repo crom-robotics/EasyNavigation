@@ -18,6 +18,7 @@
 #ifndef EASYNAV_SENSORS__POINTPERCEPTIONSREADER_HPP_
 #define EASYNAV_SENSORS__POINTPERCEPTIONSREADER_HPP_
 
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -40,23 +41,36 @@ constexpr char kPointPerceptionsTopic[] = "/perceptions/points";
  * cloud in its own frame and with its own stamp, and the latest of each one kept.
  *
  * A sensor whose data grew old publishes an empty cloud: its points are not used any more.
- * Open it where its component may be connected (not in a cycle); read it in the cycles.
+ * A writer that is gone cannot say so: read(now) leaves out the perceptions older than
+ * "max_age", whoever wrote them. Open it where its component may be connected (not in a
+ * cycle); read it in the cycles.
  */
 class PointPerceptionsReader
 {
 public:
+  /// The age by default above which a perception is not used: that of "forget_time".
+  static constexpr std::chrono::nanoseconds kDefaultMaxAge {std::chrono::seconds(1)};
+
   explicit PointPerceptionsReader(
-    crom::Component & component, const std::string & topic = kPointPerceptionsTopic);
+    crom::Component & component, const std::string & topic = kPointPerceptionsTopic,
+    std::chrono::nanoseconds max_age = kDefaultMaxAge);
 
   /// @brief Takes what arrived since the last call; the perceptions, one per sensor, as they
   /// are now. A cloud that cannot be read leaves the last one of its sensor.
   const PointPerceptions & read();
+
+  /// @brief As read(), but only the perceptions at most "max_age" old at \p now_ns (time of
+  /// the domain): those of a writer that is gone are left out.
+  const PointPerceptions & read(std::int64_t now_ns);
 
 private:
   crom::In<sensor_msgs::msg::PointCloud2> in_;
   // By writer: the latest perception of each sensor.
   std::map<std::uint64_t, std::shared_ptr<PointPerception>> latest_;
   PointPerceptions perceptions_;
+  std::int64_t max_age_ns_;
+  // What read(now) gives; its capacity is kept from one call to the next.
+  PointPerceptions recent_;
 };
 
 }  // namespace easynav

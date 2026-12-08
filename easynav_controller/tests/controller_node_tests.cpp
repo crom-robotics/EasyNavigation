@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
@@ -24,6 +25,7 @@
 
 #include "geometry_msgs/msg/twist.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
+#include "nav_msgs/msg/odometry.hpp"
 
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
@@ -148,7 +150,8 @@ TEST_F(ControllerNodeTest, LimitsThatMakeNoSenseRefuseTheConfiguration)
   for (const auto & [name, value] : std::vector<std::pair<std::string, double>>{
     {"robot_limits.max_linear_vel", -1.0}, {"robot_limits.max_linear_acc", 0.0},
     {"robot_limits.min_linear_vel", 0.5}, {"robot_limits.max_angular_decel", -2.0},
-    {"cmd_timeout", 0.0}, {"cmd_timeout", -1.0}})
+    {"cmd_timeout", 0.0}, {"cmd_timeout", -1.0}, {"pose_max_age", 0.0},
+    {"pose_max_age", -0.5}, {"pose_max_age", std::numeric_limits<double>::infinity()}})
   {
     ControllerNode node(with_controller().set(name, value).arguments());
     EXPECT_FALSE(node.configure()) << name << " = " << value;
@@ -470,6 +473,58 @@ TEST_F(ControllerNodeTest, WithStampedCommandsTheTimeOfTheCycleGoesWithThem)
   EXPECT_EQ(cmd->header.frame_id, "base_link");
   EXPECT_EQ(easynav::to_ns(cmd->header.stamp), now);
   EXPECT_EQ(cmd_vel_.get(), nullptr) << "one topic or the other";
+}
+
+TEST_F(ControllerNodeTest, WithoutARecentRobotPoseTheControllerStageIsHeld)
+{
+  // 50 ms of pose at most, cycles of 1 ms.
+  auto node = active(with_controller().set("pose_max_age", 0.05));
+  EXPECT_EQ(node->pose_contract().max_age(), std::chrono::milliseconds(50));
+  auto pose = robot_.connect_out<nav_msgs::msg::Odometry>("/odometry/filtered");
+  // Both active, as the system leaves them before its sequences run.
+  for (auto * component : {&robot_, &node->component()}) {
+    easynav::testing::in_cycles(*component, [](crom::Cycle &) {});
+  }
+  int ran = 0;
+  // A localizer that gives the pose of its cycle when `gives` says so, and the controller.
+  auto run = [&](int cycles, const std::function<bool(std::uint64_t)> & gives) {
+      crom::Sequence sequence;
+      sequence.add(
+        robot_, crom::Inputs(), [&](crom::Cycle & cycle) {
+          if (gives(cycle.number())) {
+            nav_msgs::msg::Odometry odom;
+            odom.header.stamp = easynav::to_stamp(cycle.now_ns());
+            pose.set(odom);
+          }
+        });
+      sequence.add(
+        node->component(), crom::Inputs(node->pose_contract()), [&](crom::Cycle & cycle) {
+          ++ran;
+          (void)node->cycle_rt(cycle);
+        }).cycle("rt");
+      return sequence.run(crom::Schedule::hz(1000.0).max_cycles(cycles)).stages.at(1);
+    };
+
+  // No localizer: it never computes.
+  auto stage = run(20, [](std::uint64_t) {return false;});
+  EXPECT_EQ(stage.steps, 0u);
+  EXPECT_EQ(stage.held, 20u);
+  EXPECT_EQ(ran, 0);
+
+  // A pose in every cycle: it computes in every one.
+  ran = 0;
+  stage = run(20, [](std::uint64_t) {return true;});
+  EXPECT_EQ(stage.steps, 20u);
+  EXPECT_EQ(stage.held, 0u);
+  EXPECT_EQ(ran, 20);
+
+  // The localizer stops: it goes on while the last pose is recent, and then it is held.
+  ran = 0;
+  stage = run(300, [](std::uint64_t number) {return number == 1;});
+  EXPECT_GE(stage.steps, 20u);
+  EXPECT_LE(stage.steps, 80u) << "about 50 ms of cycles";
+  EXPECT_GE(stage.held, 200u);
+  EXPECT_EQ(stage.steps + stage.held, 300u);
 }
 
 TEST_F(ControllerNodeTest, EveryPathOfItsLifeCanBeRepeated)

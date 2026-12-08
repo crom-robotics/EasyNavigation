@@ -21,6 +21,7 @@
 #include "gtest/gtest.h"
 
 #include "geometry_msgs/msg/twist.hpp"
+#include "nav_msgs/msg/odometry.hpp"
 
 #include "easynav_common/RobotGeometry.hpp"
 #include "easynav_common/TFInfo.hpp"
@@ -245,7 +246,10 @@ TEST_F(SystemNodeTest, ItRunsItsTwoLoopsWithEveryStageAtItsRate)
   EXPECT_LT(rt[0].steps, 140u);
   const double seconds = static_cast<double>(rt[0].steps) / 100.0;
   EXPECT_NEAR(static_cast<double>(rt[1].steps), 50.0 * seconds, 5.0);
-  EXPECT_NEAR(static_cast<double>(rt[2].steps), 25.0 * seconds, 5.0);
+  // The dummy localizer gives no pose: the controller never computes (its freshness
+  // contract), and every one of its cycles is held.
+  EXPECT_EQ(rt[2].steps, 0u);
+  EXPECT_NEAR(static_cast<double>(rt[2].held), 25.0 * seconds, 5.0);
   EXPECT_NEAR(static_cast<double>(rt[3].steps), 100.0 * seconds, 5.0);
   EXPECT_NEAR(static_cast<double>(rt[4].steps), 100.0 * seconds, 5.0);
   EXPECT_FALSE(result.rt.whole.realtime.has_value()) << "it was not asked for";
@@ -254,6 +258,42 @@ TEST_F(SystemNodeTest, ItRunsItsTwoLoopsWithEveryStageAtItsRate)
   EXPECT_EQ(system.get_state(), State::FINALIZED);
   EXPECT_EQ(system.controller_node().get_state(), State::FINALIZED);
   EXPECT_FALSE(crom::shutdown_requested()) << "what it asked of its loops is not left behind";
+}
+
+TEST_F(SystemNodeTest, TheControllerComputesOnlyWhileTheRobotPoseIsRecent)
+{
+  auto with_contract = arguments();
+  for (const std::string override : {"controller_node:dummy.rt_freq:=100.0",
+      "controller_node:pose_max_age:=0.1"})
+  {
+    with_contract.push_back("-p");
+    with_contract.push_back(override);
+  }
+  SystemNode system(with_contract);
+  crom::Component localizer("localizer", "/", Parameters().arguments());
+  auto pose = localizer.connect_out<nav_msgs::msg::Odometry>("/odometry/filtered");
+  std::thread giving([&] {
+      // A pose every few milliseconds for 400 ms once EasyNav works, and then none.
+      const auto deadline = std::chrono::steady_clock::now() + 10s;
+      while (system.get_state() != State::ACTIVE && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+      }
+      const auto until = std::chrono::steady_clock::now() + 400ms;
+      while (std::chrono::steady_clock::now() < until) {
+        nav_msgs::msg::Odometry odom;
+        odom.header.stamp = easynav::to_stamp(localizer.now_ns());
+        pose.set(odom);
+        std::this_thread::sleep_for(2ms);
+      }
+    });
+  const auto result = system.run(100);
+  giving.join();
+  ASSERT_TRUE(result.ok) << result.reason;
+  const auto & controller = result.rt.stages.at(2);
+  // About 40 cycles with a pose, and the rest held: loose, the loops are not real-time here.
+  EXPECT_GE(controller.steps, 15u);
+  EXPECT_LE(controller.steps, 70u);
+  EXPECT_GE(controller.held, 15u);
 }
 
 TEST_F(SystemNodeTest, IfItCannotBeConfiguredItEndsAndSaysSo)
