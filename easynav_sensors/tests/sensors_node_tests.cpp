@@ -583,6 +583,65 @@ TEST_F(SensorsNodeTest, APerceptionThatGrowsOldGoesOutEmptyOnceAndBackWithNewDat
   EXPECT_EQ(reader.read()[0]->data.size(), 4u);
 }
 
+TEST_F(SensorsNodeTest, WhileARequiredSensorHasNoRecentDataNoPerceptionIsPublished)
+{
+  // Two lasers: the first one required. Without it nothing is published, so that the
+  // perceptions age and a controller with a contract on them is held.
+  auto two = Parameters().set("sensors", std::vector<std::string>{"laser1", "laser2"})
+    .set("laser1.topic", "scan").set("laser1.type", "sensor_msgs/msg/LaserScan")
+    .set("laser1.required", true)
+    .set("laser2.topic", "scan2").set("laser2.type", "sensor_msgs/msg/LaserScan")
+    .set("forget_time", 0.05);
+  SensorsNode node(two.arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  crom::Component consumer("consumer", "/", Parameters().arguments());
+  auto raw = consumer.connect<sensor_msgs::msg::PointCloud2>("/perceptions/points");
+  auto required = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+  auto other = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan2");
+  const auto drain = [&] {
+      std::size_t n = 0;
+      raw.drain([&](const sensor_msgs::msg::PointCloud2 &, const crom::SampleInfo &) {++n;});
+      return n;
+    };
+
+  // Only the other one has data: the required one has none yet, and nothing goes out.
+  easynav::testing::LogCapture log;
+  other.set(scan_at(driver_.now_ns()));
+  cycle_rt(node);
+  EXPECT_EQ(drain(), 0u) << "nothing without the required sensor";
+  EXPECT_EQ(log.count({"Required sensor [laser1] has no recent data"}, "ERROR"), 1u);
+
+  // Both: both go out.
+  required.set(scan_at(driver_.now_ns()));
+  other.set(scan_at(driver_.now_ns(), 4));
+  cycle_rt(node);
+  EXPECT_EQ(drain(), 2u);
+
+  // The required one stops: once it is old, nothing goes out, whatever the other says.
+  std::this_thread::sleep_for(80ms);
+  other.set(scan_at(driver_.now_ns(), 6));
+  cycle_rt(node);
+  cycle_rt(node);
+  EXPECT_EQ(drain(), 0u) << "the other one is not enough";
+
+  // It comes back: everything goes out again.
+  required.set(scan_at(driver_.now_ns()));
+  other.set(scan_at(driver_.now_ns(), 5));
+  cycle_rt(node);
+  EXPECT_EQ(drain(), 2u);
+
+  // The other one, not required, stops: the required one goes on (and the other one says
+  // once that its points are not used any more).
+  std::this_thread::sleep_for(80ms);
+  required.set(scan_at(driver_.now_ns()));
+  cycle_rt(node);
+  EXPECT_EQ(drain(), 2u) << "the required one, and the other one empty";
+  required.set(scan_at(driver_.now_ns(), 3));
+  cycle_rt(node);
+  EXPECT_EQ(drain(), 1u);
+}
+
 TEST_F(SensorsNodeTest, ASensorOfAGroupPublishesOnTheTopicOfItsGroup)
 {
   SensorsNode node(with_laser().set("laser1.group", "low").arguments());

@@ -115,11 +115,16 @@ private:
 
   // The perception of each sensor of points, on "perceptions/points" (or "/perceptions/<group>"),
   // one writer per sensor; by the index of its handler, none for the others. Published from the
-  // real-time cycle when there is a new one, and empty once when it grows old.
+  // real-time cycle when there is a new one, and empty once when it grows old. While a
+  // required sensor (`<sensor>.required`) has no recent data nothing is published at all: the
+  // perceptions age, and a controller with a freshness contract on them is held (it brakes
+  // the robot).
   void publish_perceptions(const std::vector<std::shared_ptr<PerceptionHandler>> & handlers);
   std::vector<std::optional<crom::Out<sensor_msgs::msg::PointCloud2>>> perception_outs_;
   std::vector<std::int64_t> published_stamps_;
   std::vector<bool> published_empty_;
+  // By the index of its handler: whether the sensor is required.
+  std::vector<bool> required_;
   // The transforms as its main cycles see them: what the fusion above asks.
   crom::Tf tf_;
 

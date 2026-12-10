@@ -153,7 +153,9 @@ TEST_F(ControllerNodeTest, LimitsThatMakeNoSenseRefuseTheConfiguration)
     {"robot_limits.max_linear_vel", -1.0}, {"robot_limits.max_linear_acc", 0.0},
     {"robot_limits.min_linear_vel", 0.5}, {"robot_limits.max_angular_decel", -2.0},
     {"cmd_timeout", 0.0}, {"cmd_timeout", -1.0}, {"pose_max_age", 0.0},
-    {"pose_max_age", -0.5}, {"pose_max_age", std::numeric_limits<double>::infinity()}})
+    {"pose_max_age", -0.5}, {"pose_max_age", std::numeric_limits<double>::infinity()},
+    {"perceptions_max_age", -0.1},
+    {"perceptions_max_age", std::numeric_limits<double>::infinity()}})
   {
     ControllerNode node(with_controller().set(name, value).arguments());
     EXPECT_FALSE(easynav::make_transition(node,
@@ -528,6 +530,16 @@ TEST_F(ControllerNodeTest, WithoutARecentRobotPoseTheControllerStageIsHeld)
   EXPECT_LE(stage.steps, 80u) << "about 50 ms of cycles";
   EXPECT_GE(stage.held, 200u);
   EXPECT_EQ(stage.steps + stage.held, 300u);
+}
+
+TEST_F(ControllerNodeTest, ItAsksForRecentPerceptionsOnlyIfToldTo)
+{
+  // By default no contract on the perceptions: a robot without sensors of points moves.
+  auto node = active(with_controller());
+  EXPECT_FALSE(node->perceptions_contract().max_age().has_value());
+  EXPECT_EQ(node->perceptions_contract().topic(), "/perceptions/points");
+  auto told = active(with_controller().set("perceptions_max_age", 0.25));
+  EXPECT_EQ(told->perceptions_contract().max_age(), std::chrono::milliseconds(250));
 }
 
 TEST_F(ControllerNodeTest, WhenItsStageIsHeldTheRobotIsBrakedAtOnce)

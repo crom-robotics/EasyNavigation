@@ -110,6 +110,7 @@ SensorsNode::on_configure()
   }
 
   std::vector<std::shared_ptr<PerceptionHandler>> handlers;
+  std::vector<bool> required;
   for (const auto & sensor_id : sensors) {
     const std::string topic = param(sensor_id + ".topic", std::string()).get();
     const std::string msg_type = param(sensor_id + ".type", std::string()).get();
@@ -148,6 +149,7 @@ SensorsNode::on_configure()
     }
 
     const std::string group = param(sensor_id + ".group", std::string()).get();
+    required.push_back(param(sensor_id + ".required", false).get());
     handlers.push_back(handler);
 
     info(
@@ -169,6 +171,7 @@ SensorsNode::on_configure()
     perception_outs_.resize(handler_list_.size());
     published_stamps_.assign(handler_list_.size(), -1);
     published_empty_.assign(handler_list_.size(), false);
+    required_ = std::move(required);
     for (std::size_t i = 0; i < handler_list_.size(); ++i) {
       if (!std::dynamic_pointer_cast<PointPerception>(handler_list_[i]->get_perception())) {
         continue;
@@ -238,8 +241,22 @@ SensorsNode::cycle_rt(crom::Cycle & cycle)
 void
 SensorsNode::publish_perceptions(const std::vector<std::shared_ptr<PerceptionHandler>> & handlers)
 {
-  if (perception_outs_.size() != handlers.size()) {
+  if (perception_outs_.size() != handlers.size() || required_.size() != handlers.size() ||
+    data_states_.size() != handlers.size())
+  {
     return;  // Reconfiguring.
+  }
+  // A required sensor without recent data: nothing is published, so that the perceptions age.
+  for (std::size_t i = 0; i < handlers.size(); ++i) {
+    if (required_[i] && data_states_[i] != DataState::FRESH) {
+      static crom::Throttle rarely(std::chrono::seconds(1));
+      if (rarely()) {
+        error(
+          "Required sensor [%s] has no recent data: no perception is published",
+          handlers[i]->get_sensor_name().c_str());
+      }
+      return;
+    }
   }
   for (std::size_t i = 0; i < handlers.size(); ++i) {
     if (!perception_outs_[i]) {continue;}

@@ -29,6 +29,7 @@
 #include "easynav_interfaces/msg/navigation_state.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
+#include "sensor_msgs/msg/point_cloud2.hpp"
 
 #include "easynav_controller/VelocityMux.hpp"
 #include "easynav_controller/VelocitySmoother.hpp"
@@ -103,6 +104,15 @@ public:
   /// command, and the robot is braked when "cmd_timeout" passes. `crom why` tells it.
   [[nodiscard]] crom::In<nav_msgs::msg::Odometry> & pose_contract() {return pose_contract_;}
 
+  /// @brief The perceptions the controller stage needs: "perceptions/points", with a freshness
+  /// contract of "perceptions_max_age" seconds (0, the default: none). Declared as an input of
+  /// the stage, its cycles are held while the perceptions are older: the sensors stopped, or a
+  /// required one did (`<sensor>.required` of the sensors), and the robot is braked.
+  [[nodiscard]] crom::In<sensor_msgs::msg::PointCloud2> & perceptions_contract()
+  {
+    return perceptions_contract_;
+  }
+
   /// @brief The alias of the loaded controller plugin, or empty if none.
   [[nodiscard]] std::string get_loaded_controller() const;
 
@@ -149,6 +159,8 @@ private:
   // The oldest robot pose the controller computes with (s).
   double pose_max_age_ {0.5};
   crom::In<nav_msgs::msg::Odometry> pose_contract_;
+  double perceptions_max_age_ {0.0};
+  crom::In<sensor_msgs::msg::PointCloud2> perceptions_contract_;
 
   // One of the two, by "use_cmd_vel_stamped". Written by the real-time loop, and by
   // whoever stops the robot while that loop keeps away (stopping_).

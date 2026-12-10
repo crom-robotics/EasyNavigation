@@ -293,9 +293,11 @@ SystemNode::run_rt(bool realtime)
     localizer, crom::Inputs(), [&](crom::Cycle & cycle) {
       localizer.cycle_rt(cycle);
     }).cycle(kRealTimeCycle).hz(localizer.get_rt_frequency());
-  // It computes only with a recent robot pose: its freshness contract.
+  // It computes only with a recent robot pose, and recent perceptions if asked for: its
+  // freshness contracts.
   sequence.add(
-    controller, crom::Inputs(controller.pose_contract()), [&](crom::Cycle & cycle) {
+    controller, crom::Inputs(controller.pose_contract(), controller.perceptions_contract()),
+    [&](crom::Cycle & cycle) {
       controller.cycle_rt(cycle);
     }).cycle(kRealTimeCycle).hz(controller.get_rt_frequency());
   // The recovery system may take over or override the command before it is published.

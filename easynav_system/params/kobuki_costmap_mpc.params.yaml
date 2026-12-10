@@ -8,6 +8,8 @@
 
 controller_node:
   ros__parameters:
+    # It computes only with recent perceptions: the obstacles it avoids.
+    perceptions_max_age: 0.5
     # What the robot can do: the controller plans with it and every command is kept inside.
     robot_limits:
       max_linear_vel: 1.0
@@ -78,6 +80,9 @@ sensors_node:
     laser1:
       topic: scan_raw
       type: sensor_msgs/msg/LaserScan
+      # Without it the robot does not move: with no recent scan no perception is published,
+      # and the controller (perceptions_max_age) is held and brakes.
+      required: true
 
 system_node:
   ros__parameters:
