@@ -201,6 +201,14 @@ private:
   std::string shutdown_reason_;
   mutable std::mutex shutdown_reason_mutex_;
 
+  // A mission abort asked by the recovery system, from its loop (slow or real time); the
+  // goals stage applies it in its own loop: the mission is only touched from there.
+  std::mutex abort_mutex_;
+  std::optional<std::string> abort_reason_;
+
+  // In the goals stage: the abort asked meanwhile, if any.
+  void apply_abort_request();
+
   // Tells the real-time loop to end when the other one did.
   std::atomic<bool> stop_ {false};
 };

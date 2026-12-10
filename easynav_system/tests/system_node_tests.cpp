@@ -24,6 +24,7 @@
 #include "easynav_interfaces/msg/navigation_state.hpp"
 #include "std_msgs/msg/string.hpp"
 
+#include "geometry_msgs/msg/pose_stamped.hpp"
 #include "geometry_msgs/msg/twist.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 
@@ -473,4 +474,58 @@ TEST_F(SystemNodeTest, TheRecoverySystemWorksInBothLoopsAndAsksThingsOfTheSystem
   EXPECT_NO_THROW(system.hold_mission_progress(false));
   ASSERT_TRUE(easynav::make_transition(system, crom::Transition::Deactivate));
   EXPECT_FALSE(manager->is_active());
+}
+
+TEST_F(SystemNodeTest, AnAbortAskedFromAnotherLoopEndsTheMissionInTheGoalsLoop)
+{
+  // The recovery system runs in the slow and the real-time loops; the mission lives in the
+  // fast one. An abort asked from another thread is applied there, once.
+  SystemNode system(arguments());
+  crom::Component outside("outside", "/", Parameters().arguments());
+  auto goal = outside.connect_out<geometry_msgs::msg::PoseStamped>("/goal_pose");
+  auto state = outside.connect<easynav_interfaces::msg::NavigationState>("/navigation_state");
+  using Nav = easynav_interfaces::msg::NavigationState;
+  const auto wait_for = [&](std::uint8_t wanted) {
+      const auto deadline = std::chrono::steady_clock::now() + 10s;
+      while (std::chrono::steady_clock::now() < deadline) {
+        if (const auto * now = state.get(); now && now->state == wanted) {
+          return true;
+        }
+        std::this_thread::sleep_for(5ms);
+      }
+      return false;
+    };
+  easynav::testing::LogCapture log;
+  std::atomic<bool> done{false};
+  bool active = false, idle_again = false;
+  std::thread other_loop([&] {
+      const auto deadline = std::chrono::steady_clock::now() + 10s;
+      while (system.state() != State::Active && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(2ms);
+      }
+      geometry_msgs::msg::PoseStamped pose;
+      pose.header.frame_id = "map";
+      pose.pose.position.x = 5.0;
+      pose.pose.orientation.w = 1.0;
+      goal.set(pose);
+      active = wait_for(Nav::ACTIVE);
+      // As the recovery system would, from its own loop; twice: the first reason is told.
+      system.abort_mission("the map is gone");
+      system.abort_mission("a later reason");
+      idle_again = wait_for(Nav::IDLE);
+      // Without a mission, nothing to abort.
+      system.abort_mission("nothing to abort");
+      std::this_thread::sleep_for(50ms);
+      done = true;
+      system.request_shutdown("test over");
+    });
+  const auto result = system.run();
+  other_loop.join();
+  EXPECT_TRUE(done);
+  EXPECT_TRUE(active) << "the goal started a mission";
+  EXPECT_TRUE(idle_again) << "the abort ended it";
+  EXPECT_EQ(log.count({"Mission aborted by recovery: the map is gone"}, "ERROR"), 1u);
+  EXPECT_EQ(log.count({"a later reason"}, "ERROR"), 0u);
+  EXPECT_EQ(log.count({"nothing to abort"}, "ERROR"), 0u);
+  EXPECT_EQ(result.reason, "test over");
 }

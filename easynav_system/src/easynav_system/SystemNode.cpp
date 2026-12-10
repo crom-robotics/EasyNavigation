@@ -434,6 +434,7 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
       });
     sequence.add(
       *this, crom::Inputs(), [&](crom::Cycle & cycle) {
+        apply_abort_request();
         if (goal_manager_) {
           goal_manager_->update(cycle);
         }
@@ -497,9 +498,25 @@ SystemNode::get_shutdown_reason() const
 void
 SystemNode::abort_mission(const std::string & reason)
 {
-  if (goal_manager_ && goal_manager_->get_state() == GoalManager::State::ACTIVE) {
-    error("Mission aborted by recovery: %s", reason.c_str());
-    goal_manager_->set_error(reason);
+  // Asked from the loop of the recovery system: kept for the goals stage, the only one
+  // that touches the mission. The first reason is the one told.
+  std::lock_guard<std::mutex> lock(abort_mutex_);
+  if (!abort_reason_) {
+    abort_reason_ = reason;
+  }
+}
+
+void
+SystemNode::apply_abort_request()
+{
+  std::optional<std::string> reason;
+  {
+    std::lock_guard<std::mutex> lock(abort_mutex_);
+    reason.swap(abort_reason_);
+  }
+  if (reason && goal_manager_ && goal_manager_->get_state() == GoalManager::State::ACTIVE) {
+    error("Mission aborted by recovery: %s", reason->c_str());
+    goal_manager_->set_error(*reason);
   }
 }
 
