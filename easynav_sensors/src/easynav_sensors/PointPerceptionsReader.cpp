@@ -20,6 +20,7 @@
 #include <string>
 #include <utility>
 
+#include "easynav_common/InternalTopics.hpp"
 #include "easynav_common/Time.hpp"
 
 namespace easynav
@@ -28,7 +29,7 @@ namespace easynav
 PointPerceptionsReader::PointPerceptionsReader(
   crom::Component & component, const std::string & topic, std::chrono::nanoseconds max_age)
 : component_(component),
-  in_(component.connect<sensor_msgs::msg::PointCloud2>(topic)),
+  in_(component.connect<sensor_msgs::msg::PointCloud2>(topic, internal_input())),
   max_age_ns_(max_age.count())
 {
   if (max_age_ns_ <= 0) {
