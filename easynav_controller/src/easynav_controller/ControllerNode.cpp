@@ -23,6 +23,7 @@
 
 #include "geometry_msgs/msg/twist_stamped.hpp"
 
+#include "easynav_common/InternalTopics.hpp"
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
 #include "easynav_controller/ControllerNode.hpp"
@@ -80,7 +81,7 @@ bool is_finite(const geometry_msgs::msg::Twist & t)
 
 ControllerNode::ControllerNode(const NodeArguments & arguments)
 : crom::Component(make_component("controller_node", arguments)),
-  pose_contract_(connect<nav_msgs::msg::Odometry>("odometry/filtered")),
+  pose_contract_(connect<nav_msgs::msg::Odometry>("odometry/filtered", internal_input())),
   controller_(*this, "easynav_core", "easynav::ControllerMethodBase", "controller_types")
 {
   read_parameters();
@@ -137,17 +138,19 @@ ControllerNode::on_configure()
     }
   }
   takeover_in_.emplace(
-    connect<geometry_msgs::msg::TwistStamped>(kTakeoverVelocityTopic));
+    connect<geometry_msgs::msg::TwistStamped>(kTakeoverVelocityTopic, internal_input()));
   override_in_.emplace(
-    connect<geometry_msgs::msg::TwistStamped>(kOverrideVelocityTopic));
+    connect<geometry_msgs::msg::TwistStamped>(kOverrideVelocityTopic, internal_input()));
   navigation_in_.emplace(
-    connect<easynav_interfaces::msg::NavigationState>("navigation_state"));
+    connect<easynav_interfaces::msg::NavigationState>("navigation_state", internal_input()));
 
   // The robot was left stopped (see stop_robot()).
   smoother_.reset();
   mux_.reset();
   last_smoother_step_.reset();
   last_controller_stamp_.reset();
+  last_controller_step_.reset();
+  following_controller_ = false;
   last_fresh_.reset();
   last_published_zero_ = false;
 
@@ -201,6 +204,7 @@ ControllerNode::cycle_rt(crom::Cycle & cycle)
   // it is released meanwhile.
   auto controller_method = controller_.get();
   if (controller_method == nullptr) {return std::nullopt;}
+  last_controller_step_ = cycle.now_ns();
 
   // The command the plugin gave: proposed if it is a new one.
   auto cmd = controller_method->internal_update_rt(cycle);
@@ -255,6 +259,29 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
     selection.smooth = true;
     selection.fresh = true;
     mux_.reset();
+  }
+
+  // Whose command the robot follows: a new proposal says it; with none, the last one's.
+  if (selection.choice != VelocityMux::Choice::NONE) {
+    following_controller_ = selection.choice == VelocityMux::Choice::CONTROLLER;
+  }
+  // The controller's cycle is held (its pose is older than pose_max_age): its last command
+  // has nobody behind it any more, and the robot is braked now, not after cmd_timeout.
+  const double controller_rate = get_rt_frequency();
+  const bool held = following_controller_ && !selection.fresh &&
+    last_controller_step_ && std::isfinite(controller_rate) && controller_rate > 0.0 &&
+    now - *last_controller_step_ > from_seconds(2.0 / controller_rate) &&
+    !is_zero(selection.cmd.twist);
+  if (held) {
+    static crom::Throttle rarely(1s);
+    if (rarely()) {
+      warn("The controller is held (its robot pose is too old): stopping the robot");
+    }
+    selection.cmd.twist = geometry_msgs::msg::Twist();
+    selection.smooth = true;
+    selection.fresh = true;
+    mux_.reset();
+    following_controller_ = false;
   }
 
   // Nobody stands behind a command that nobody renews: the robot is braked.

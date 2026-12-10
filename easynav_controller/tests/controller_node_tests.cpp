@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -527,6 +528,62 @@ TEST_F(ControllerNodeTest, WithoutARecentRobotPoseTheControllerStageIsHeld)
   EXPECT_LE(stage.steps, 80u) << "about 50 ms of cycles";
   EXPECT_GE(stage.held, 200u);
   EXPECT_EQ(stage.steps + stage.held, 300u);
+}
+
+TEST_F(ControllerNodeTest, WhenItsStageIsHeldTheRobotIsBrakedAtOnce)
+{
+  // (A message of this kind may have gone out less than a second ago, in another test.)
+  std::this_thread::sleep_for(1100ms);
+  easynav::testing::LogCapture log;
+  // A pose of 50 ms at most, a controller at 1 kHz, and a command timeout that never comes
+  // into it: what brakes the robot is the held stage of the controller.
+  auto node = active(
+    with_controller().set("pose_max_age", 0.05).set("cmd_timeout", 10.0)
+    .set("dummy.rt_freq", 1000.0).set("robot_limits.max_linear_acc", 1000.0)
+    .set("robot_limits.max_linear_decel", 1000.0));
+  auto pose = robot_.connect_out<nav_msgs::msg::Odometry>("/odometry/filtered");
+  for (crom::Component * component : {&robot_, static_cast<crom::Component *>(node.get())}) {
+    easynav::testing::in_cycles(*component, [](crom::Cycle &) {});
+  }
+  // (cycle, linear velocity) of what the robot was sent.
+  std::vector<std::pair<std::uint64_t, double>> sent;
+  crom::Sequence sequence;
+  // The localizer gives a pose for 20 cycles, and then dies.
+  sequence.add(
+    robot_, crom::Inputs(), [&](crom::Cycle & cycle) {
+      if (cycle.number() <= 20) {
+        nav_msgs::msg::Odometry odom;
+        odom.header.stamp = easynav::to_stamp(cycle.now_ns());
+        pose.set(odom);
+      }
+    });
+  // The controller commands half a metre per second while it computes.
+  sequence.add(
+    *node, crom::Inputs(node->pose_contract()), [&](crom::Cycle & cycle) {
+      (void)node->cycle_rt(cycle);
+      node->propose(VelocitySource::CONTROLLER, command(0.5));
+    }).cycle("rt");
+  sequence.add(
+    *node, crom::Inputs(), [&](crom::Cycle & cycle) {
+      node->publish_cmd_vel_rt(cycle);
+      if (cmd_vel_.updated()) {
+        sent.emplace_back(cycle.number(), cmd_vel_.get()->linear.x);
+      }
+    }).cycle("cmd_vel");
+  const auto report = sequence.run(crom::Schedule::hz(1000.0).max_cycles(300));
+  ASSERT_GT(report.stages.at(1).held, 0u);
+  ASSERT_FALSE(sent.empty());
+  // It moved while its pose was recent...
+  const auto moving = std::find_if(
+    sent.begin(), sent.end(), [](const auto & s) {return std::abs(s.second - 0.5) < 1e-9;});
+  ASSERT_NE(moving, sent.end());
+  EXPECT_DOUBLE_EQ(sent.back().second, 0.0) << "and was braked";
+  // ...and was braked within a few cycles of being held (50 ms of pose after the last one,
+  // two controller periods), not after cmd_timeout.
+  const auto stop = std::find_if(moving, sent.end(), [](const auto & s) {return s.second == 0.0;});
+  ASSERT_NE(stop, sent.end());
+  EXPECT_LT(stop->first, 20u + 50u + 30u) << "braked at cycle " << stop->first;
+  EXPECT_EQ(log.count({"The controller is held", "stopping the robot"}), 1u);
 }
 
 TEST_F(ControllerNodeTest, EveryPathOfItsLifeCanBeRepeated)

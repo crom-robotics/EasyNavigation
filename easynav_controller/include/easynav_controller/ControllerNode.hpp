@@ -168,6 +168,12 @@ private:
   // new, and when somebody last proposed a command (time of the domain, ns).
   std::optional<std::int64_t> last_smoother_step_;
   std::optional<std::int64_t> last_controller_stamp_;
+
+  // When the controller's cycle last ran its step: it does not while its pose is too old
+  // (its freshness contract), and then nobody stands behind its last command.
+  std::optional<std::int64_t> last_controller_step_;
+  // Whether the command the robot follows is the controller's.
+  bool following_controller_ {false};
   std::optional<std::int64_t> last_fresh_;
   bool last_published_zero_ {false};
 
