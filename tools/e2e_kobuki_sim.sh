@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Copyright 2026 Intelligent Robotics Lab
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# EasyNav on CROM drives the simulated Kobuki of the playground to a goal, end to end, all
+# from one workspace (CROM, EasyNav and easynav_playgrounds built in it):
+#
+#   tools/e2e_kobuki_sim.sh <workspace> [x y]
+#
+# Starts a Zenoh router of its own, Gazebo without a window, and EasyNav; sends the goal
+# (3, 1 by default) and follows the Kobuki until it arrives; stops everything it started.
+# Logs go to ~/.cache/easynav_e2e.
+
+set -u
+WS=$(cd "${1:?the workspace}" && pwd)
+GOAL_X=${2:-3.0}
+GOAL_Y=${3:-1.0}
+DOMAIN=${E2E_DOMAIN:-47}
+PORT=${E2E_ZENOH_PORT:-7491}
+HERE=$(cd "$(dirname "$0")" && pwd)
+WORK="$HOME/.cache/easynav_e2e"
+mkdir -p "$WORK"
+PARAMS="$HERE/../easynav_system/params/kobuki_costmap_mpc.params.yaml"
+
+# Nothing of this domain may be running: it would mix with this run.
+for p in $(pgrep -u "$USER" -f 'gz sim|system_main|rmw_zenohd|cromd' 2>/dev/null); do
+  if tr '\0' '\n' < /proc/$p/environ 2>/dev/null | grep -qx "ROS_DOMAIN_ID=$DOMAIN"; then
+    echo "a process of domain $DOMAIN is running ($p): stop it first" >&2
+    exit 2
+  fi
+done
+
+ENV="source /opt/ros/rolling/setup.bash && source $WS/install/setup.bash && \
+export ROS_DOMAIN_ID=$DOMAIN RMW_IMPLEMENTATION=rmw_zenoh_cpp \
+ZENOH_CONFIG_OVERRIDE='connect/endpoints=[\"tcp/127.0.0.1:$PORT\"];scouting/multicast/enabled=false' \
+CROM_ZENOH_ROUTER=tcp/127.0.0.1:$PORT"
+
+PGIDS=()
+start() {  # name, command
+  setsid env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin bash -c "$2" > "$WORK/$1.log" 2>&1 &
+  PGIDS+=("$(ps -o pgid= -p $! | tr -d ' ')")
+}
+cleanup() {
+  for g in "${PGIDS[@]}"; do kill -INT -- -"$g" 2>/dev/null; done
+  sleep 3
+  for g in "${PGIDS[@]}"; do kill -KILL -- -"$g" 2>/dev/null; done
+  # The daemon of the domain lives in a session of its own.
+  for p in $(pgrep -u "$USER" -x cromd 2>/dev/null); do
+    tr '\0' '\n' < /proc/$p/environ 2>/dev/null | grep -qx "ROS_DOMAIN_ID=$DOMAIN" && kill "$p"
+  done
+}
+trap cleanup EXIT
+
+start router "source /opt/ros/rolling/setup.bash && \
+ZENOH_CONFIG_OVERRIDE='listen/endpoints=[\"tcp/127.0.0.1:$PORT\"];scouting/multicast/enabled=false' \
+exec ros2 run rmw_zenoh_cpp rmw_zenohd"
+sleep 2
+start gazebo "$ENV && exec ros2 launch easynav_playground_kobuki_worlds gazebo_sim.launch.yaml gui:=false"
+for i in $(seq 1 90); do
+  env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 10 ros2 topic list --no-daemon" \
+    2>/dev/null | grep -qx /clock && break
+  [ "$i" = 90 ] && { echo "Gazebo did not start: $WORK/gazebo.log" >&2; exit 1; }
+  sleep 1
+done
+echo "Gazebo is up"
+
+start easynav "$ENV && exec ros2 run easynav_system system_main --ros-args --params-file $PARAMS"
+RESULT=$(env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin bash -c \
+  "$ENV && timeout -s KILL 240 python3 $HERE/../deploy/kobuki_simulation/goal.py $GOAL_X $GOAL_Y 180" \
+  2>&1 | tee "$WORK/goal.log" | tail -1)
+echo "$RESULT"
+env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom ps" > "$WORK/crom_ps.txt" 2>&1
+case "$RESULT" in
+  *"arrived=True"*) echo "EasyNav on CROM: the Kobuki reached the goal"; exit 0 ;;
+  *) echo "EasyNav on CROM: the goal was not reached (logs in $WORK)"; exit 1 ;;
+esac
