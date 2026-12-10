@@ -18,6 +18,7 @@
 #ifndef EASYNAV_LOCALIZER__LOCALIZERNODE_HPP_
 #define EASYNAV_LOCALIZER__LOCALIZERNODE_HPP_
 
+#include <cstdint>
 #include <optional>
 
 #include "nav_msgs/msg/odometry.hpp"
@@ -64,8 +65,10 @@ public:
   void cycle(crom::Cycle & cycle);
 
   /// @brief What cycle_rt() (`realtime`) and cycle() do with the pose their method gives:
-  /// a valid one (LocalizerMethodBase::is_valid_pose) is published on "odometry/filtered";
-  /// one that is not is reported, and not published.
+  /// a valid one (LocalizerMethodBase::is_valid_pose) is published on "odometry/filtered",
+  /// once for each new stamp; one that is not is reported, and not published. Publishing only
+  /// what is new makes the age CROM measures of "odometry/filtered" the age of its data: if
+  /// the odometry stops, the pose ages and the controller's freshness contract holds it.
   void give(const nav_msgs::msg::Odometry & pose, bool realtime);
 
 protected:
@@ -79,6 +82,10 @@ private:
   // the node, so the last pose outlives a configure again: the method takes it up then.
   crom::Out<nav_msgs::msg::Odometry> pose_rt_out_;
   crom::Out<nav_msgs::msg::Odometry> pose_out_;
+
+  // The stamp each of them published last: a pose is published once per new stamp.
+  std::optional<std::int64_t> last_rt_stamp_;
+  std::optional<std::int64_t> last_stamp_;
 };
 
 }  // namespace easynav

@@ -66,6 +66,8 @@ bool
 LocalizerNode::on_cleanup()
 {
   localizer_.release();
+  last_rt_stamp_.reset();
+  last_stamp_.reset();
   return true;
 }
 
@@ -108,8 +110,16 @@ LocalizerNode::give(const nav_msgs::msg::Odometry & pose, bool realtime)
     }
     return;
   }
+  // Only what is new: a pose with the stamp already published says nothing more, and
+  // publishing it again would make stale data look fresh.
+  auto & last = realtime ? last_rt_stamp_ : last_stamp_;
+  const std::int64_t stamp = to_ns(pose.header.stamp);
+  if (last && stamp <= *last) {
+    return;
+  }
   try {
     out.set(pose);
+    last = stamp;
   } catch (const crom::Error & e) {
     static crom::Throttle rarely(std::chrono::seconds(1));
     if (rarely()) {error("Pose not published on /odometry/filtered: %s", e.what());}

@@ -199,10 +199,13 @@ TEST_F(LocalizerNodeTest, EachUpdateTakesTheTimeItIsToldTo)
 namespace
 {
 
+// A pose with a stamp of its own, later than every one before: new data.
 nav_msgs::msg::Odometry pose_at(double x, double y, const std::string & frame = "map")
 {
+  static std::int32_t second = 0;
   nav_msgs::msg::Odometry pose;
   pose.header.frame_id = frame;
+  pose.header.stamp.sec = ++second;
   pose.pose.pose.position.x = x;
   pose.pose.pose.position.y = y;
   pose.pose.pose.orientation.w = 1.0;
@@ -282,4 +285,44 @@ TEST_F(LocalizerNodeTest, TheLastPoseOutlivesAConfigureAgain)
   auto robot_pose = later.connect<nav_msgs::msg::Odometry>("/odometry/filtered");
   ASSERT_NE(robot_pose.get(), nullptr);
   EXPECT_DOUBLE_EQ(robot_pose.get()->pose.pose.position.x, 4.0);
+}
+
+TEST_F(LocalizerNodeTest, APoseIsPublishedOncePerNewStampSoThatItAgesWhenTheDataStops)
+{
+  easynav::set_tf_info(easynav::TFInfo());
+  LocalizerNode node(Parameters().arguments());
+  crom::Component controller("controller_node", "/", Parameters().arguments());
+  auto robot_pose = controller.connect<nav_msgs::msg::Odometry>("/odometry/filtered");
+  auto at = [](double x, std::int32_t sec) {
+      auto pose = pose_at(x, 0.0);
+      pose.header.stamp.sec = sec;
+      return pose;
+    };
+  for (const bool realtime : {true, false}) {
+    node.give(at(1.0, 1000), realtime);
+    ASSERT_TRUE(robot_pose.updated()) << realtime;
+    (void)robot_pose.get();
+    // The same stamp again (no new odometry): nothing is published, the pose ages.
+    node.give(at(2.0, 1000), realtime);
+    EXPECT_FALSE(robot_pose.updated()) << realtime;
+    // An older one neither.
+    node.give(at(3.0, 999), realtime);
+    EXPECT_FALSE(robot_pose.updated()) << realtime;
+    // A newer one goes out.
+    node.give(at(4.0, 1001), realtime);
+    ASSERT_TRUE(robot_pose.updated()) << realtime;
+    EXPECT_DOUBLE_EQ(robot_pose.get()->pose.pose.position.x, 4.0);
+  }
+  // Each cycle counts its own: the other one may publish what this one already did.
+  node.give(at(5.0, 2000), true);
+  (void)robot_pose.get();
+  node.give(at(6.0, 2000), false);
+  ASSERT_TRUE(robot_pose.updated());
+  EXPECT_DOUBLE_EQ(robot_pose.get()->pose.pose.position.x, 6.0);
+  // After a cleanup it starts again: a reconfigured localizer may begin at any stamp.
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup));
+  node.give(at(7.0, 1), true);
+  ASSERT_TRUE(robot_pose.updated());
+  EXPECT_DOUBLE_EQ(robot_pose.get()->pose.pose.position.x, 7.0);
 }
