@@ -42,7 +42,7 @@ namespace
 // for the cloud of a camera.
 crom::Options perceptions_options()
 {
-  crom::Options options = crom::Options::with_capacity(8 * 1024 * 1024);
+  crom::Options options = crom::Options::with_capacity(8 * 1024 * 1024).as_fixed();
   options.max_readers = 2;
   return options;
 }
@@ -88,6 +88,8 @@ SensorsNode::on_transition(crom::Transition transition)
     case crom::Transition::Activate: return true;
     case crom::Transition::Deactivate: return true;
     case crom::Transition::Cleanup: return on_cleanup();
+    // The error processing of ROS 2 (a fault): what was configured goes, as a cleanup.
+    case crom::Transition::Error: return on_cleanup();
     case crom::Transition::Shutdown:
       on_cleanup();
       return true;
@@ -176,7 +178,7 @@ SensorsNode::on_configure()
       perception_outs_[i].emplace(
         connect_out<sensor_msgs::msg::PointCloud2>(
           group.empty() ? std::string(kPointPerceptionsTopic) : "perceptions/" + group,
-          crom::Options::with_capacity(PointPerceptionHandler::kCloudCapacity)));
+          crom::Options::with_capacity(PointPerceptionHandler::kCloudCapacity).as_fixed()));
     }
   }
   // One reader per topic of perceptions, for the fused points.

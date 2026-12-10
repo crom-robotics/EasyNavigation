@@ -48,6 +48,8 @@ PlannerNode::on_transition(crom::Transition transition)
     case crom::Transition::Activate: return true;
     case crom::Transition::Deactivate: return true;
     case crom::Transition::Cleanup: return on_cleanup();
+    // The error processing of ROS 2 (a fault): what was configured goes, as a cleanup.
+    case crom::Transition::Error: return on_cleanup();
     case crom::Transition::Shutdown:
       on_cleanup();
       return true;
@@ -63,7 +65,8 @@ PlannerNode::on_configure()
     connect_out<diagnostic_msgs::msg::DiagnosticArray>("diagnostics"));
   plan_.emplace(
     connect_out<nav_msgs::msg::Path>("plan",
-      crom::Options::with_capacity(kPlanCapacity)));
+      // Bounded and reserved whole: the real-time controller reads it (D-85).
+      crom::Options::with_capacity(kPlanCapacity).as_fixed()));
   return true;
 }
 

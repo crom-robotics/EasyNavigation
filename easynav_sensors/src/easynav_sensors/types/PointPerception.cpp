@@ -62,7 +62,7 @@ void PointPerceptionHandler::on_initialize()
     }
     cloud_in_.emplace(
       get_component().connect<sensor_msgs::msg::PointCloud2>(
-        topic, crom::Options::with_capacity(static_cast<std::size_t>(capacity))));
+        topic, crom::Options::with_capacity(static_cast<std::size_t>(capacity)).as_fixed()));
   } else if (msg_type == "sensor_msgs/msg/LaserScan") {
     scan_in_.emplace(get_component().connect<sensor_msgs::msg::LaserScan>(topic));
   } else {

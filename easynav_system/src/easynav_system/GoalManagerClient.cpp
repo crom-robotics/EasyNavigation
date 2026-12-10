@@ -29,10 +29,11 @@ namespace easynav
 namespace
 {
 
-/// @brief Control messages are events: the output keeps them for readers that drain it.
+/// @brief Control messages are events: the output keeps them for readers that drain it. A
+/// mission has a known ceiling: what 64 KiB hold, reserved whole (D-85).
 crom::Options event_options()
 {
-  crom::Options options;
+  crom::Options options = crom::Options::with_capacity(64 * 1024).as_fixed();
   options.history = 100;
   return options;
 }

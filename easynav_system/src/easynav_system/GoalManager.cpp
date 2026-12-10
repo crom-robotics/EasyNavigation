@@ -83,10 +83,11 @@ builtin_interfaces::msg::Duration to_duration(std::int64_t ns)
   return duration;
 }
 
-/// @brief Control messages are events: the output keeps them for readers that drain it.
+/// @brief Control messages are events: the output keeps them for readers that drain it. A
+/// mission has a known ceiling: what 64 KiB hold, reserved whole (D-85).
 crom::Options event_options()
 {
-  crom::Options options;
+  crom::Options options = crom::Options::with_capacity(64 * 1024).as_fixed();
   options.history = 100;
   return options;
 }
@@ -100,10 +101,10 @@ GoalManager::GoalManager(crom::Component & component)
   goal_pose_in_(component.connect<geometry_msgs::msg::PoseStamped>("goal_pose")),
   info_out_(component.connect_out<easynav_interfaces::msg::GoalManagerInfo>(
       "easynav_manager_info")),
-  goals_out_(component.connect_out<nav_msgs::msg::Goals>("goals")),
-  robot_pose_in_(component.connect<nav_msgs::msg::Odometry>("odometry/filtered")),
   navigation_state_out_(component.connect_out<easynav_interfaces::msg::NavigationState>(
-      "navigation_state"))
+      "navigation_state")),
+  goals_out_(component.connect_out<nav_msgs::msg::Goals>("goals")),
+  robot_pose_in_(component.connect<nav_msgs::msg::Odometry>("odometry/filtered"))
 {
   // No goals yet: what a previous instance left on /goals is not followed any more.
   publish_goals();

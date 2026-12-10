@@ -100,6 +100,8 @@ ControllerNode::on_transition(crom::Transition transition)
     case crom::Transition::Activate: return true;
     case crom::Transition::Deactivate: return on_deactivate();
     case crom::Transition::Cleanup: return on_cleanup();
+    // The error processing of ROS 2 (a fault): what was configured goes, as a cleanup.
+    case crom::Transition::Error: return on_deactivate() && on_cleanup();
     case crom::Transition::Shutdown:
       on_shutdown();
       return true;

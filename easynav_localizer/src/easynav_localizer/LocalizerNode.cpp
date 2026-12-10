@@ -47,6 +47,8 @@ LocalizerNode::on_transition(crom::Transition transition)
     case crom::Transition::Activate: return true;
     case crom::Transition::Deactivate: return true;
     case crom::Transition::Cleanup: return on_cleanup();
+    // The error processing of ROS 2 (a fault): what was configured goes, as a cleanup.
+    case crom::Transition::Error: return on_cleanup();
     case crom::Transition::Shutdown:
       on_cleanup();
       return true;
