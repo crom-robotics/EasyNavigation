@@ -3,7 +3,8 @@
 #   system_main --ros-args --params-file kobuki_costmap_mpc.params.yaml
 #
 # Each plugin says how often it works (rt_freq, freq): those are the rates of the stages of
-# the two sequences of the process, and `crom ps` shows them while it runs.
+# the three sequences of the process (see system_node), and `crom ps` shows them while it
+# runs.
 
 controller_node:
   ros__parameters:
@@ -86,6 +87,12 @@ system_node:
       inscribed_radius: 0.25
       height: 0.5
     use_real_time: true
+    # The three loops: real time (rt_freq), fast (freq: supervision, sensors, goals) and
+    # slow (slow_freq: localizer, maps, planner, recovery), so that heavy work never delays
+    # the fast one. A plugin cannot ask more than the loop that runs it.
+    rt_freq: 200.0
+    freq: 200.0
+    slow_freq: 10.0
     position_tolerance: 0.1
     angle_tolerance: 0.1
 

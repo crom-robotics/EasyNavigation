@@ -83,7 +83,9 @@ SystemNode::on_transition(crom::Transition transition)
   if (transition == crom::Transition::Configure) {
     return configure_or_undo([this] {return on_configure();}, [this] {views_.reset();});
   }
-  if (transition == crom::Transition::Cleanup || transition == crom::Transition::Shutdown) {
+  if (transition == crom::Transition::Cleanup || transition == crom::Transition::Shutdown ||
+    transition == crom::Transition::Error)
+  {
     views_.reset();
   }
   // The other nodes do their part; the goal manager is kept (see on_configure()).
@@ -191,6 +193,8 @@ SystemNode::check_system_parameters()
   freq_ = param("freq", 200.0).get();
   check("rt_freq", rt_freq_, rt_freq_ > 0.0, "> 0");
   check("freq", freq_, freq_ > 0.0, "> 0");
+  slow_freq_ = param("slow_freq", 10.0).get();
+  check("slow_freq", slow_freq_, slow_freq_ > 0.0, "> 0");
   stringview_freq_ = param("stringview_freq", 5.0).get();
   check("stringview_freq", stringview_freq_, stringview_freq_ >= 0.0, ">= 0, 0: none");
 
@@ -238,13 +242,14 @@ bool
 SystemNode::check_stage_rates()
 {
   bool valid = true;
+  // The loop that runs a stage: rt_freq, or slow_freq for the slow one.
   auto check = [&](const char * node, const char * which, double rate, bool realtime) {
-      const double loop = realtime ? rt_freq_ : freq_;
+      const double loop = realtime ? rt_freq_ : slow_freq_;
       // (A rate that is no number at all is told by the plugin that reads it.)
       if (std::isfinite(rate) && rate > loop) {
         error(
           "Invalid parameter: %s runs its plugin at %s = %.1f Hz: above %s = %.1f Hz, the "
-          "loop that runs it", node, which, rate, realtime ? "rt_freq" : "freq", loop);
+          "loop that runs it", node, which, rate, realtime ? "rt_freq" : "slow_freq", loop);
         valid = false;
       }
     };
@@ -313,6 +318,45 @@ SystemNode::run_rt(bool realtime)
   return sequence.run(schedule);
 }
 
+crom::SequenceReport
+SystemNode::run_slow()
+{
+  crom::Sequence sequence;
+  sequence.add(
+    *localizer_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
+      if (stop_) {
+        cycle.stop();
+      }
+      localizer_node_->cycle(cycle);
+    }).hz(localizer_node_->get_frequency());
+  sequence.add(
+    *maps_manager_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
+      maps_manager_node_->cycle(cycle);
+    }).hz(maps_manager_node_->get_frequency());
+  sequence.add(
+    *planner_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
+      planner_node_->cycle(cycle);
+    }).hz(planner_node_->get_frequency());
+  // Last: the recovery system diagnoses what the cycle above just produced.
+  sequence.add(
+    *recovery_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
+      recovery_node_->cycle(cycle);
+    }).hz(recovery_node_->get_frequency());
+  // For people, after everything: what each topic says, as text.
+  if (stringview_freq_ > 0.0) {
+    sequence.add(
+      *this, crom::Inputs(), [&](crom::Cycle & cycle) {
+        if (views_) {
+          views_->update(cycle);
+        }
+      }).cycle(kViewsCycle).hz(stringview_freq_);
+  }
+  auto schedule = crom::Schedule::hz(slow_freq_);
+  // The signals are for the thread that started EasyNav.
+  schedule.handle_signals(false);
+  return sequence.run(schedule);
+}
+
 SystemNode::Result
 SystemNode::run(std::optional<std::uint64_t> max_cycles)
 {
@@ -330,7 +374,7 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
 
   // Why it ended otherwise, and what a loop threw.
   std::string failure;
-  std::exception_ptr rt_exception, exception;
+  std::exception_ptr rt_exception, slow_exception, exception;
 
   if (state() == crom::State::Finalized) {
     result.ok = false;
@@ -362,6 +406,15 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
         crom::request_shutdown();
       }
     });
+  // The slow work in a loop of its own: it never delays the fast one.
+  std::thread slow_thread([&] {
+      try {
+        result.slow = run_slow();
+      } catch (...) {
+        slow_exception = std::current_exception();
+        crom::request_shutdown();
+      }
+    });
 
   try {
     crom::Sequence sequence;
@@ -380,37 +433,11 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
         sensors_node_->cycle(cycle);
       });
     sequence.add(
-      *localizer_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
-        localizer_node_->cycle(cycle);
-      }).hz(localizer_node_->get_frequency());
-    sequence.add(
-      *maps_manager_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
-        maps_manager_node_->cycle(cycle);
-      }).hz(maps_manager_node_->get_frequency());
-    sequence.add(
       *this, crom::Inputs(), [&](crom::Cycle & cycle) {
         if (goal_manager_) {
           goal_manager_->update(cycle);
         }
       }).cycle(kGoalsCycle);
-    sequence.add(
-      *planner_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
-        planner_node_->cycle(cycle);
-      }).hz(planner_node_->get_frequency());
-    // Last: the recovery system diagnoses what the cycle above just produced.
-    sequence.add(
-      *recovery_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
-        recovery_node_->cycle(cycle);
-      }).hz(recovery_node_->get_frequency());
-    // For people, after everything: what each topic says, as text.
-    if (stringview_freq_ > 0.0) {
-      sequence.add(
-        *this, crom::Inputs(), [&](crom::Cycle & cycle) {
-          if (views_) {
-            views_->update(cycle);
-          }
-        }).cycle(kViewsCycle).hz(stringview_freq_);
-    }
 
     auto schedule = crom::Schedule::hz(freq_);
     if (max_cycles) {
@@ -421,11 +448,12 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
     exception = std::current_exception();
   }
 
-  // However this loop ended, the real-time one ends too, and then the robot is left
-  // stopped: the controller brakes it when it is shut down.
+  // However this loop ended, the others end too, and then the robot is left stopped: the
+  // controller brakes it when it is shut down.
   stop_ = true;
   crom::request_shutdown();
   rt_thread.join();
+  slow_thread.join();
   crom::clear_shutdown();
   if (state() != crom::State::Finalized) {
     make_transition(*this, crom::Transition::Shutdown);
@@ -439,7 +467,7 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
       "(ulimit -r, ulimit -l)");
   }
 
-  for (const auto & thrown : {exception, rt_exception}) {
+  for (const auto & thrown : {exception, rt_exception, slow_exception}) {
     if (!thrown || !failure.empty()) {
       continue;
     }

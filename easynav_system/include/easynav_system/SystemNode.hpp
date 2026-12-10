@@ -97,9 +97,12 @@ public:
     bool ok {true};
     /// Why it ended otherwise.
     std::string reason;
-    /// What each loop did: the sequence as a whole and each of its stages, in order.
+    /// What each loop did: the sequence as a whole and each of its stages, in order. The
+    /// real-time one; the fast one (supervision, sensors, goals); the slow one (localizer,
+    /// maps, planner, recovery, views), so that heavy work never delays the fast one.
     crom::SequenceReport rt;
     crom::SequenceReport nort;
+    crom::SequenceReport slow;
   };
 
   /// @param arguments The command line every component of EasyNav takes its parameters
@@ -167,6 +170,9 @@ private:
 
   crom::SequenceReport run_rt(bool realtime);
 
+  // The slow loop, at slow_freq: the plugins whose work takes long.
+  crom::SequenceReport run_slow();
+
   // Declared first: the nodes below are destroyed before it.
 
   std::unique_ptr<ControllerNode> controller_node_;
@@ -187,6 +193,7 @@ private:
 
   double rt_freq_ {200.0};
   double freq_ {200.0};
+  double slow_freq_ {10.0};
   double stringview_freq_ {5.0};
 
   // Set by request_shutdown(): the loops end, and the reason is told.

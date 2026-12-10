@@ -50,11 +50,12 @@ protected:
   }
 
   // EasyNav with the dummy plugin of every kind, and loops slow enough to count their
-  // cycles: 100 per second, without asking for real time.
+  // cycles: the three at 100 per second, without asking for real time.
   static Parameters dummies()
   {
     const std::vector<std::string> one {"dummy"};
-    return Parameters().set("rt_freq", 100.0).set("freq", 100.0).set("use_real_time", false)
+    return Parameters().set("rt_freq", 100.0).set("freq", 100.0).set("slow_freq", 100.0)
+           .set("use_real_time", false)
            .set("controller_types", one).set("dummy.plugin", "easynav_controller/DummyController")
            .set("localizer_types", one).set("planner_types", one).set("map_types", one);
   }
@@ -100,7 +101,7 @@ TEST_F(SystemNodeTest, TheViewsForPeopleGoAtTheirRateOrNotAtAll)
     auto view = outside.connect<std_msgs::msg::String>("/navigation_state/stringview");
     const auto result = system.run(10);
     ASSERT_TRUE(result.ok) << result.reason;
-    EXPECT_EQ(result.nort.stages.size(), 7u);
+    EXPECT_EQ(result.slow.stages.size(), 4u);
     EXPECT_EQ(view.get(), nullptr);
   }
   // By default: the state of the navigation, as text, for whoever reads it (and looks at it
@@ -246,6 +247,7 @@ TEST_F(SystemNodeTest, ParametersThatMakeNoSenseAreAllToldAndNothingRuns)
   struct Case {Parameters parameters; std::string told;};
   const std::vector<Case> cases {
     {dummies().set("freq", 0.0), "Invalid parameter: freq"},
+    {dummies().set("slow_freq", 0.0), "Invalid parameter: slow_freq"},
     {dummies().set("rt_freq", -5.0), "Invalid parameter: rt_freq"},
     {dummies().set("robot_geometry.radius", -0.1), "Invalid parameter: robot_geometry.radius"},
     {dummies().set("robot_geometry.footprint", two_points), "robot_geometry.footprint (4 values"},
@@ -277,12 +279,13 @@ TEST_F(SystemNodeTest, AStageCannotRunMoreOftenThanItsLoop)
   EXPECT_FALSE(result.ok);
   EXPECT_EQ(result.reason, "Invalid parameters");
   // Both are told, not just the first one found.
-  EXPECT_EQ(log.count({"planner_node", "freq = 500.0 Hz: above freq = 100.0 Hz"}, "ERROR"), 1u);
+  EXPECT_EQ(
+    log.count({"planner_node", "freq = 500.0 Hz: above slow_freq = 100.0 Hz"}, "ERROR"), 1u);
   EXPECT_EQ(
     log.count({"controller_node", "rt_freq = 150.0 Hz: above rt_freq = 100.0 Hz"}, "ERROR"), 1u);
 }
 
-TEST_F(SystemNodeTest, ItRunsItsTwoLoopsWithEveryStageAtItsRate)
+TEST_F(SystemNodeTest, ItRunsItsThreeLoopsWithEveryStageAtItsRate)
 {
   auto with_rates = arguments();
   for (const std::string override : {"planner_node:dummy.freq:=10.0",
@@ -299,21 +302,28 @@ TEST_F(SystemNodeTest, ItRunsItsTwoLoopsWithEveryStageAtItsRate)
   EXPECT_TRUE(result.ok) << result.reason;
   EXPECT_EQ(result.reason, "");
 
-  // The loop that is not real-time: system, sensors, localizer, maps, goals, planner,
-  // recovery, and the text of each topic for people (views, 5 Hz by default).
-  ASSERT_EQ(result.nort.stages.size(), 8u);
+  // The fast loop: system, sensors and goals.
+  ASSERT_EQ(result.nort.stages.size(), 3u);
   EXPECT_EQ(result.nort.whole.steps, 100u);
   const auto & nort = result.nort.stages;
   // The first cycle is the one that configures and activates: the system runs in all of
   // them, and those that follow it from the next one.
   EXPECT_EQ(nort[0].steps, 100u);
   EXPECT_NEAR(static_cast<double>(nort[1].steps), 100.0, 2.0);
-  EXPECT_NEAR(static_cast<double>(nort[2].steps), 50.0, 3.0);
-  EXPECT_NEAR(static_cast<double>(nort[3].steps), 20.0, 3.0);
-  EXPECT_NEAR(static_cast<double>(nort[4].steps), 100.0, 2.0);
-  EXPECT_NEAR(static_cast<double>(nort[5].steps), 10.0, 3.0);
-  EXPECT_NEAR(static_cast<double>(nort[6].steps), 10.0, 3.0);
-  EXPECT_NEAR(static_cast<double>(nort[7].steps), 5.0, 2.0);
+  EXPECT_NEAR(static_cast<double>(nort[2].steps), 100.0, 2.0);
+
+  // The slow loop ran next to it for the same second: localizer, maps, planner, recovery,
+  // and the text of each topic for people (views, 5 Hz by default).
+  ASSERT_EQ(result.slow.stages.size(), 5u);
+  const auto & slow = result.slow.stages;
+  const double slow_seconds = static_cast<double>(result.slow.whole.steps) / 100.0;
+  EXPECT_GT(slow_seconds, 0.6);
+  EXPECT_LT(slow_seconds, 1.4);
+  EXPECT_NEAR(static_cast<double>(slow[0].steps), 50.0 * slow_seconds, 4.0);
+  EXPECT_NEAR(static_cast<double>(slow[1].steps), 20.0 * slow_seconds, 3.0);
+  EXPECT_NEAR(static_cast<double>(slow[2].steps), 10.0 * slow_seconds, 3.0);
+  EXPECT_NEAR(static_cast<double>(slow[3].steps), 10.0 * slow_seconds, 3.0);
+  EXPECT_NEAR(static_cast<double>(slow[4].steps), 5.0 * slow_seconds, 2.0);
 
   // The real-time loop ran next to it for the same second: sensors, localizer, controller,
   // recovery, command.
