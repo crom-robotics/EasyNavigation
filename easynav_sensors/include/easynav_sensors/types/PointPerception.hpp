@@ -28,6 +28,7 @@
 #define EASYNAV_SENSORS__TYPES__POINTPERCEPTION_HPP_
 
 #include <algorithm>
+#include <chrono>
 #include <string>
 #include <vector>
 #include <optional>
@@ -76,7 +77,7 @@ struct PointPerceptionBufferType
 {
   pcl::PointCloud<pcl::PointXYZ> data;
   std::string frame;
-  std::int64_t stamp {0};
+  crom::Time stamp;
 };
 
 /// \class PointPerception
@@ -112,13 +113,13 @@ public:
   bool pending_available_{false};
   pcl::PointCloud<pcl::PointXYZ> pending_cloud_;
   std::string pending_frame_;
-  std::int64_t pending_stamp_ {0};
+  crom::Time pending_stamp_;
 
   /// \brief Stores a pending cloud for later integration.
   void set_pending_cloud(
     pcl::PointCloud<pcl::PointXYZ> && cloud,
     std::string && frame,
-    std::int64_t stamp)
+    crom::Time stamp)
   {
     pending_cloud_ = std::move(cloud);
     pending_frame_ = std::move(frame);
@@ -190,9 +191,9 @@ public:
     // Time went back: what was buffered stamped more than a second after the message that
     // just came (a simulator that started again, or stamps of another clock) is of another
     // time, and would stay the newest for ever: the new message is the present.
-    constexpr std::int64_t kTimeWentBack = 1000000000LL;
+    constexpr crom::Duration kTimeWentBack {std::chrono::seconds(1)};
     if (pushed && items.size() > 1) {
-      const std::int64_t arrived = items.back().stamp;
+      const crom::Time arrived = items.back().stamp;
       const auto before = items.size();
       items.erase(
         std::remove_if(
@@ -202,7 +203,7 @@ public:
           }),
         items.end() - 1);
       if (items.size() != before && stamp - arrived > kTimeWentBack) {
-        stamp = 0;  // What is visible is of that other time too.
+        stamp = crom::Time();  // What is visible is of that other time too.
       }
     }
 
@@ -263,7 +264,7 @@ public:
 
     if (newest_valid_idx) {
       // Keep the newest TF-valid item and any newer items (even if TF is not yet available).
-      const std::int64_t cutoff_stamp = items[*newest_valid_idx].stamp;
+      const crom::Time cutoff_stamp = items[*newest_valid_idx].stamp;
 
       for (auto & item : items) {
         if (item.stamp >= cutoff_stamp) {
@@ -333,7 +334,7 @@ using PointPerceptions =
 /// \param perceptions Container of point-based perceptions.
 /// \return The most recent timestamp found in \p perceptions, or a default-constructed
 /// zero if \p perceptions is empty.
-std::int64_t get_latest_point_perceptions_stamp(const PointPerceptions & perceptions);
+crom::Time get_latest_point_perceptions_stamp(const PointPerceptions & perceptions);
 
 /// \class PointPerceptionsOpsView
 /// \brief Provides efficient, non-destructive, chainable operations over a set of point-based
@@ -487,7 +488,7 @@ public:
   /// If \p exact_time is \c true, \p stamp is set to the timestamp of the most recent perception
   /// among those being fused; otherwise, it is set to the time at which the TF lookup is performed.
   /// \param target_frame Frame ID to which all clouds are conceptually transformed.
-  /// \param stamp Reference to a variable (nanoseconds) where the effective timestamp will be
+  /// \param stamp Reference to a variable where the effective timestamp will be
   /// stored.
   /// \param exact_time If \c true, TF lookups use the exact timestamp of each perception;
   ///        if \c false (default), the most recent available transform is used.
@@ -495,7 +496,7 @@ public:
   PointPerceptionsOpsView & fuse(
     crom::Tf & tf,
     const std::string & target_frame,
-    std::int64_t & stamp,
+    crom::Time & stamp,
     bool exact_time = false);
 
   /// \brief Adds a new perception to the current view.
@@ -516,7 +517,7 @@ public:
   add(
     const pcl::PointCloud<pcl::PointXYZ> points,
     const std::string & frame,
-    std::int64_t stamp);
+    crom::Time stamp);
 
   /// \brief Provides a constant reference to the underlying perceptions container.
   /// \return Constant reference to the container.
@@ -524,7 +525,7 @@ public:
 
   /// \brief Retrieves the latest timestamp across all perceptions.
   /// \return The most recent timestamp.
-  std::int64_t get_latest_stamp() const;
+  crom::Time get_latest_stamp() const;
 
 private:
   std::optional<PointPerceptions> owned_;      ///< Owned container if moved in.

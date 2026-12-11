@@ -50,12 +50,12 @@ using namespace std::chrono_literals;
 namespace
 {
 
-// A scan of `rays` rays of one metre, taken at `stamp_ns`.
-sensor_msgs::msg::LaserScan scan_at(std::int64_t stamp_ns, std::size_t rays = 8)
+// A scan of `rays` rays of one metre, taken at `stamp`.
+sensor_msgs::msg::LaserScan scan_at(crom::Time stamp, std::size_t rays = 8)
 {
   sensor_msgs::msg::LaserScan scan;
   scan.header.frame_id = "laser";
-  scan.header.stamp = easynav::to_stamp(stamp_ns);
+  scan.header.stamp = easynav::to_stamp(stamp);
   scan.angle_increment = 0.1f;
   scan.range_min = 0.1f;
   scan.range_max = 10.0f;
@@ -78,13 +78,13 @@ protected:
   }
 
   // One real-time cycle of the node; the time of that cycle.
-  std::int64_t cycle_rt(SensorsNode & node)
+  crom::Time cycle_rt(SensorsNode & node)
   {
     node_ = &node;
-    std::int64_t now = 0;
+    crom::Time now;
     in_rt_cycles(
       node, [&](crom::Cycle & cycle) {
-        now = cycle.now_ns();
+        now = cycle.now();
         node.cycle_rt(cycle);
       });
     return now;
@@ -199,7 +199,7 @@ TEST_F(SensorsNodeTest, AScanIsReadInTheCycleAfterItArrives)
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::WARN);
   EXPECT_NE(diagnostic()->message.find("No data yet from: laser1"), std::string::npos);
 
-  const std::int64_t taken = driver_.now_ns();
+  const crom::Time taken = driver_.now();
   scans.set(scan_at(taken, 8));
   cycle_rt(node);
   EXPECT_TRUE(laser()->valid);
@@ -209,11 +209,11 @@ TEST_F(SensorsNodeTest, AScanIsReadInTheCycleAfterItArrives)
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
 
   // Several between two cycles: the latest one is what there is.
-  scans.set(scan_at(taken + 1'000'000, 3));
-  scans.set(scan_at(taken + 2'000'000, 5));
+  scans.set(scan_at(taken + 1ms, 3));
+  scans.set(scan_at(taken + 2ms, 5));
   cycle_rt(node);
   EXPECT_EQ(laser()->data.size(), 5u);
-  EXPECT_EQ(laser()->stamp, taken + 2'000'000);
+  EXPECT_EQ(laser()->stamp, taken + 2ms);
   // Nothing new: what it had stays, the same object for whoever kept it.
   const auto before = laser();
   cycle_rt(node);
@@ -229,7 +229,7 @@ TEST_F(SensorsNodeTest, DataOlderThanTheForgetTimeIsNotValidUntilNewDataArrives)
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
 
-  scans.set(scan_at(driver_.now_ns()));
+  scans.set(scan_at(driver_.now()));
   cycle_rt(node);
   ASSERT_TRUE(laser()->valid);
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
@@ -250,14 +250,14 @@ TEST_F(SensorsNodeTest, DataOlderThanTheForgetTimeIsNotValidUntilNewDataArrives)
   EXPECT_EQ(log.count({"No data for more than", "laser1"}), 1u);
 
   // New data: valid again, and that is told too.
-  scans.set(scan_at(driver_.now_ns()));
+  scans.set(scan_at(driver_.now()));
   cycle_rt(node);
   EXPECT_TRUE(laser()->valid);
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
 
   // A message that is already old when it arrives is not fresh data, however new it is.
   std::this_thread::sleep_for(80ms);
-  scans.set(scan_at(driver_.now_ns() - 60'000'000, 3));
+  scans.set(scan_at(driver_.now() - 60ms, 3));
   cycle_rt(node);
   EXPECT_EQ(laser()->data.size(), 3u) << "it is the latest there is";
   EXPECT_FALSE(laser()->valid);
@@ -272,7 +272,7 @@ TEST_F(SensorsNodeTest, DataOfAnotherClockIsNotValidAndItIsSaidWhatToLookAt)
   auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
 
   // Stamped by a simulator that started five seconds ago, read on the system clock.
-  scans.set(scan_at(5'000'000'000));
+  scans.set(scan_at(crom::Time() + 5s));
   cycle_rt(node);
   EXPECT_FALSE(laser()->valid);
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::WARN);
@@ -280,14 +280,13 @@ TEST_F(SensorsNodeTest, DataOfAnotherClockIsNotValidAndItIsSaidWhatToLookAt)
   EXPECT_EQ(log.count({"No data for more than", "laser1", "crom clock"}), 1u);
 
   // Stamped far ahead: not fresh data either.
-  const std::int64_t hour = 3600LL * 1000000000LL;
-  scans.set(scan_at(driver_.now_ns() + hour, 4));
+  scans.set(scan_at(driver_.now() + 1h, 4));
   cycle_rt(node);
   EXPECT_EQ(laser()->data.size(), 4u);
   EXPECT_FALSE(laser()->valid);
   // Slightly ahead (a sensor clock a bit fast) is still fresh, and the one far ahead does
   // not stay as if it were the newest: time went back to the present.
-  scans.set(scan_at(driver_.now_ns() + 10'000'000, 2));
+  scans.set(scan_at(driver_.now() + 10ms, 2));
   cycle_rt(node);
   EXPECT_EQ(laser()->data.size(), 2u);
   EXPECT_TRUE(laser()->valid);
@@ -313,7 +312,7 @@ TEST_F(SensorsNodeTest, OdometryIsKeptAsItIs)
 
   nav_msgs::msg::Odometry odom;
   odom.header.frame_id = "odom";
-  odom.header.stamp = easynav::to_stamp(driver_.now_ns());
+  odom.header.stamp = easynav::to_stamp(driver_.now());
   odom.pose.pose.position.x = 1.25;
   odom.twist.twist.linear.x = 0.3;
   odometry.set(odom);
@@ -341,7 +340,7 @@ TEST_F(SensorsNodeTest, SensorsOfAGroupPublishOnTheTopicOfTheGroup)
   auto scan1 = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
   auto scan2 = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan2");
   auto scan3 = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan3");
-  const std::int64_t taken = driver_.now_ns();
+  const crom::Time taken = driver_.now();
   scan1.set(scan_at(taken, 2));
   scan2.set(scan_at(taken, 3));
   scan3.set(scan_at(taken, 4));
@@ -358,7 +357,7 @@ TEST_F(SensorsNodeTest, ThePointsOfEverySensorArePublishedWhileSomebodyLooks)
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
   auto told = driver_.tf_broadcaster();
-  const std::int64_t taken = driver_.now_ns();
+  const crom::Time taken = driver_.now();
   // The laser is ahead of the robot.
   told.send_static("base_footprint", "laser", crom::Transform::from_translation(0.5, 0.0, 0.2));
   scans.set(scan_at(taken, 4));
@@ -375,7 +374,7 @@ TEST_F(SensorsNodeTest, ThePointsOfEverySensorArePublishedWhileSomebodyLooks)
   const auto * cloud = perceptions.get();
   ASSERT_NE(cloud, nullptr);
   EXPECT_EQ(cloud->header.frame_id, "base_footprint");
-  EXPECT_EQ(easynav::to_ns(cloud->header.stamp), taken);
+  EXPECT_EQ(easynav::to_time(cloud->header.stamp), taken);
   pcl::PointCloud<pcl::PointXYZ> points;
   easynav::convert(*cloud, points);
   ASSERT_EQ(points.size(), 4u);
@@ -391,7 +390,7 @@ TEST_F(SensorsNodeTest, EveryPathOfItsLifeCanBeRepeated)
   for (int i = 0; i < 3; ++i) {
     ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure)) << "round " << i;
     ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate)) << "round " << i;
-    scans.set(scan_at(driver_.now_ns(), 2 + i));
+    scans.set(scan_at(driver_.now(), 2 + i));
     cycle_rt(node);
     EXPECT_EQ(laser()->data.size(), 2u + i) << "round " << i;
     ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Deactivate)) << "round " << i;
@@ -423,7 +422,7 @@ TEST_F(SensorsNodeTest, EachSensorPublishesItsPerceptionAndReadersKeepTheLatestO
   cycle_rt(node);
   EXPECT_TRUE(reader.read().empty());
 
-  const std::int64_t taken = driver_.now_ns();
+  const crom::Time taken = driver_.now();
   scans.set(scan_at(taken, 8));
   cycle_rt(node);
   ASSERT_EQ(reader.read().size(), 1u);
@@ -433,7 +432,7 @@ TEST_F(SensorsNodeTest, EachSensorPublishesItsPerceptionAndReadersKeepTheLatestO
   EXPECT_TRUE(reader.read()[0]->valid);
 
   // The other one, each in its own: two perceptions, not one fused.
-  auto scan2 = scan_at(taken + 1'000'000, 3);
+  auto scan2 = scan_at(taken + 1ms, 3);
   scan2.header.frame_id = "laser2";
   scans2.set(scan2);
   cycle_rt(node);
@@ -450,7 +449,7 @@ TEST_F(SensorsNodeTest, EachSensorPublishesItsPerceptionAndReadersKeepTheLatestO
   EXPECT_EQ(reader.read().size(), 2u);
 
   // A new scan of the first one replaces its perception, not the other's.
-  scans.set(scan_at(taken + 2'000'000, 5));
+  scans.set(scan_at(taken + 2ms, 5));
   cycle_rt(node);
   ASSERT_EQ(reader.read().size(), 2u);
   std::size_t points = 0;
@@ -471,30 +470,30 @@ TEST_F(SensorsNodeTest, AReaderLeavesOutThePerceptionsOfAWriterThatFellSilent)
     easynav::kPointPerceptionsTopic, crom::Options::with_capacity(1024 * 1024));
   auto alive = driver_.connect_out<sensor_msgs::msg::PointCloud2>(
     easynav::kPointPerceptionsTopic, crom::Options::with_capacity(1024 * 1024));
-  const std::int64_t start = driver_.now_ns();
+  const crom::Time start = driver_.now();
   auto cloud = easynav::points_to_rosmsg(pcl::PointCloud<pcl::PointXYZ>(3, 1));
   cloud.header.frame_id = "silent";
   cloud.header.stamp = easynav::to_stamp(start);
   silent_out.set(cloud);
   cloud = easynav::points_to_rosmsg(pcl::PointCloud<pcl::PointXYZ>(5, 1));
   cloud.header.frame_id = "alive";
-  cloud.header.stamp = easynav::to_stamp(start + 150'000'000);
+  cloud.header.stamp = easynav::to_stamp(start + 150ms);
   alive.set(cloud);
 
   // Without an instant: everything there is.
   EXPECT_EQ(reader.read().size(), 2u);
   // At an instant: only what is at most 100 ms old then.
-  ASSERT_EQ(reader.read(start + 160'000'000).size(), 1u);
-  EXPECT_EQ(reader.read(start + 160'000'000)[0]->frame_id, "alive");
-  EXPECT_EQ(reader.read(start + 50'000'000).size(), 2u) << "both recent at that instant";
-  EXPECT_EQ(reader.read(start + 100'000'000).size(), 2u) << "exactly 100 ms is still in";
-  EXPECT_TRUE(reader.read(start + 300'000'000).empty()) << "both old";
+  ASSERT_EQ(reader.read(start + 160ms).size(), 1u);
+  EXPECT_EQ(reader.read(start + 160ms)[0]->frame_id, "alive");
+  EXPECT_EQ(reader.read(start + 50ms).size(), 2u) << "both recent at that instant";
+  EXPECT_EQ(reader.read(start + 100ms).size(), 2u) << "exactly 100 ms is still in";
+  EXPECT_TRUE(reader.read(start + 300ms).empty()) << "both old";
   // The latest of each is still kept: a new one of the silent writer counts again.
   cloud.header.frame_id = "silent";
-  cloud.header.stamp = easynav::to_stamp(start + 290'000'000);
+  cloud.header.stamp = easynav::to_stamp(start + 290ms);
   silent_out.set(cloud);
-  ASSERT_EQ(reader.read(start + 300'000'000).size(), 1u);
-  EXPECT_EQ(reader.read(start + 300'000'000)[0]->frame_id, "silent");
+  ASSERT_EQ(reader.read(start + 300ms).size(), 1u);
+  EXPECT_EQ(reader.read(start + 300ms)[0]->frame_id, "silent");
 
   // An age that is no age is refused.
   EXPECT_THROW(
@@ -513,11 +512,10 @@ TEST_F(SensorsNodeTest, AReaderLeavesOutPerceptionsOfAnotherClockAndSaysWhy)
     easynav::kPointPerceptionsTopic, crom::Options::with_capacity(1024 * 1024));
   auto cloud = easynav::points_to_rosmsg(pcl::PointCloud<pcl::PointXYZ>(3, 1));
   cloud.header.frame_id = "laser";
-  const std::int64_t hour = 3600LL * 1000000000LL;
-  const std::int64_t now = 2 * hour;
+  const crom::Time now = crom::Time() + 2h;
 
   // Stamped by a simulator (seconds since it started) and read on the system clock.
-  cloud.header.stamp = easynav::to_stamp(5'000'000'000);
+  cloud.header.stamp = easynav::to_stamp(crom::Time() + 5s);
   out.set(cloud);
   {
     easynav::testing::LogCapture log;
@@ -527,19 +525,19 @@ TEST_F(SensorsNodeTest, AReaderLeavesOutPerceptionsOfAnotherClockAndSaysWhy)
       << "said once a second, with what to look at";
   }
   // The other way round: stamped ahead of now, by more than it may be old.
-  cloud.header.stamp = easynav::to_stamp(now + 2 * hour);
+  cloud.header.stamp = easynav::to_stamp(now + 2h);
   out.set(cloud);
   EXPECT_TRUE(reader.read(now).empty()) << "no clock of ours is there yet";
-  cloud.header.stamp = easynav::to_stamp(now + 150'000'000);
+  cloud.header.stamp = easynav::to_stamp(now + 150ms);
   out.set(cloud);
   EXPECT_TRUE(reader.read(now).empty()) << "150 ms ahead: more than 100 ms";
-  cloud.header.stamp = easynav::to_stamp(now + 100'000'000);
+  cloud.header.stamp = easynav::to_stamp(now + 100ms);
   out.set(cloud);
   EXPECT_EQ(reader.read(now).size(), 1u) << "a sensor slightly ahead is still in";
 
   // Just old, not of another clock, a second later: said without the hint.
-  const std::int64_t later = now + 1'100'000'000;
-  cloud.header.stamp = easynav::to_stamp(later - 300'000'000);
+  const crom::Time later = now + 1100ms;
+  cloud.header.stamp = easynav::to_stamp(later - 300ms);
   out.set(cloud);
   easynav::testing::LogCapture log;
   EXPECT_TRUE(reader.read(later).empty());
@@ -557,7 +555,7 @@ TEST_F(SensorsNodeTest, APerceptionThatGrowsOldGoesOutEmptyOnceAndBackWithNewDat
   easynav::PointPerceptionsReader reader(consumer);
   auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
 
-  scans.set(scan_at(driver_.now_ns()));
+  scans.set(scan_at(driver_.now()));
   cycle_rt(node);
   ASSERT_TRUE(raw.updated());
   EXPECT_EQ(raw.get()->width, 8u);
@@ -576,7 +574,7 @@ TEST_F(SensorsNodeTest, APerceptionThatGrowsOldGoesOutEmptyOnceAndBackWithNewDat
   EXPECT_FALSE(raw.updated()) << "empty once, not in every cycle";
 
   // New data: the points again.
-  scans.set(scan_at(driver_.now_ns(), 4));
+  scans.set(scan_at(driver_.now(), 4));
   cycle_rt(node);
   ASSERT_TRUE(raw.updated());
   EXPECT_EQ(raw.get()->width, 4u);
@@ -607,37 +605,37 @@ TEST_F(SensorsNodeTest, WhileARequiredSensorHasNoRecentDataNoPerceptionIsPublish
 
   // Only the other one has data: the required one has none yet, and nothing goes out.
   easynav::testing::LogCapture log;
-  other.set(scan_at(driver_.now_ns()));
+  other.set(scan_at(driver_.now()));
   cycle_rt(node);
   EXPECT_EQ(drain(), 0u) << "nothing without the required sensor";
   EXPECT_EQ(log.count({"Required sensor [laser1] has no recent data"}, "ERROR"), 1u);
 
   // Both: both go out.
-  required.set(scan_at(driver_.now_ns()));
-  other.set(scan_at(driver_.now_ns(), 4));
+  required.set(scan_at(driver_.now()));
+  other.set(scan_at(driver_.now(), 4));
   cycle_rt(node);
   EXPECT_EQ(drain(), 2u);
 
   // The required one stops: once it is old, nothing goes out, whatever the other says.
   std::this_thread::sleep_for(80ms);
-  other.set(scan_at(driver_.now_ns(), 6));
+  other.set(scan_at(driver_.now(), 6));
   cycle_rt(node);
   cycle_rt(node);
   EXPECT_EQ(drain(), 0u) << "the other one is not enough";
 
   // It comes back: everything goes out again.
-  required.set(scan_at(driver_.now_ns()));
-  other.set(scan_at(driver_.now_ns(), 5));
+  required.set(scan_at(driver_.now()));
+  other.set(scan_at(driver_.now(), 5));
   cycle_rt(node);
   EXPECT_EQ(drain(), 2u);
 
   // The other one, not required, stops: the required one goes on (and the other one says
   // once that its points are not used any more).
   std::this_thread::sleep_for(80ms);
-  required.set(scan_at(driver_.now_ns()));
+  required.set(scan_at(driver_.now()));
   cycle_rt(node);
   EXPECT_EQ(drain(), 2u) << "the required one, and the other one empty";
-  required.set(scan_at(driver_.now_ns(), 3));
+  required.set(scan_at(driver_.now(), 3));
   cycle_rt(node);
   EXPECT_EQ(drain(), 1u);
 }
@@ -651,7 +649,7 @@ TEST_F(SensorsNodeTest, ASensorOfAGroupPublishesOnTheTopicOfItsGroup)
   easynav::PointPerceptionsReader ungrouped(consumer);
   easynav::PointPerceptionsReader low(consumer, "/perceptions/low");
   auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
-  scans.set(scan_at(driver_.now_ns()));
+  scans.set(scan_at(driver_.now()));
   cycle_rt(node);
   EXPECT_TRUE(ungrouped.read().empty());
   ASSERT_EQ(low.read().size(), 1u);
@@ -664,7 +662,7 @@ TEST_F(SensorsNodeTest, AReaderMadeLaterGetsWhatTheSensorsLastSaid)
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
-  scans.set(scan_at(driver_.now_ns()));
+  scans.set(scan_at(driver_.now()));
   cycle_rt(node);
 
   crom::Component consumer("consumer", "/", Parameters().arguments());

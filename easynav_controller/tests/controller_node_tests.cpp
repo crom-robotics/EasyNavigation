@@ -228,7 +228,7 @@ TEST_F(ControllerNodeTest, WithNothingNewAndTheRobotAtItsTargetNothingIsPublishe
   published = run(
     *node, 10, [&](crom::Cycle & cycle) {
       auto stop = command(0.0);
-      stop.header.stamp = easynav::to_stamp(cycle.now_ns());
+      stop.header.stamp = easynav::to_stamp(cycle.now());
       node->propose(VelocitySource::CONTROLLER, stop);
     });
   std::size_t said = 0;
@@ -463,10 +463,10 @@ TEST_F(ControllerNodeTest, WithStampedCommandsTheTimeOfTheCycleGoesWithThem)
   auto stamped = robot_.connect<TwistStamped>("cmd_vel_stamped");
   auto node = active(
     with_controller().set("use_cmd_vel_stamped", true).set("robot_limits.max_linear_acc", 1000.0));
-  std::int64_t now = 0;
+  crom::Time now;
   in_rt_cycles(
     *node, [&](crom::Cycle & cycle) {
-      now = cycle.now_ns();
+      now = cycle.now();
       auto cmd = command(0.4);
       cmd.header.frame_id = "base_link";
       node->propose(VelocitySource::CONTROLLER, cmd);
@@ -476,7 +476,7 @@ TEST_F(ControllerNodeTest, WithStampedCommandsTheTimeOfTheCycleGoesWithThem)
   ASSERT_NE(cmd, nullptr);
   EXPECT_NEAR(cmd->twist.linear.x, 0.4, 1e-9);
   EXPECT_EQ(cmd->header.frame_id, "base_link");
-  EXPECT_EQ(easynav::to_ns(cmd->header.stamp), now);
+  EXPECT_EQ(easynav::to_time(cmd->header.stamp), now);
   EXPECT_EQ(cmd_vel_.get(), nullptr) << "one topic or the other";
 }
 
@@ -498,7 +498,7 @@ TEST_F(ControllerNodeTest, WithoutARecentRobotPoseTheControllerStageIsHeld)
         robot_, crom::Inputs(), [&](crom::Cycle & cycle) {
           if (gives(cycle.number())) {
             nav_msgs::msg::Odometry odom;
-            odom.header.stamp = easynav::to_stamp(cycle.now_ns());
+            odom.header.stamp = easynav::to_stamp(cycle.now());
             pose.set(odom);
           }
         });
@@ -565,7 +565,7 @@ TEST_F(ControllerNodeTest, WhenItsStageIsHeldTheRobotIsBrakedAtOnce)
     robot_, crom::Inputs(), [&](crom::Cycle & cycle) {
       if (cycle.number() <= 20) {
         nav_msgs::msg::Odometry odom;
-        odom.header.stamp = easynav::to_stamp(cycle.now_ns());
+        odom.header.stamp = easynav::to_stamp(cycle.now());
         pose.set(odom);
       }
     });

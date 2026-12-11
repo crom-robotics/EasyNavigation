@@ -69,7 +69,7 @@ public:
 private:
   // Tells where the odometry frame is in the map: the identity. One for each of the two
   // threads that tell it.
-  void tell(crom::TfBroadcaster & tf, std::int64_t now_ns);
+  void tell(crom::TfBroadcaster & tf, crom::Time now);
 
   std::optional<crom::TfBroadcaster> tf_rt_;
   std::optional<crom::TfBroadcaster> tf_;

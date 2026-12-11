@@ -113,7 +113,7 @@ LocalizerNode::give(const nav_msgs::msg::Odometry & pose, bool realtime)
   // Only what is new: a pose with the stamp already published says nothing more, and
   // publishing it again would make stale data look fresh.
   auto & last = realtime ? last_rt_stamp_ : last_stamp_;
-  const std::int64_t stamp = to_ns(pose.header.stamp);
+  const crom::Time stamp = to_time(pose.header.stamp);
   if (last && stamp <= *last) {
     return;
   }

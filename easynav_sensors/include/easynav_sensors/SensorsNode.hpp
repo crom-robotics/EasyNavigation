@@ -95,7 +95,7 @@ private:
 
   // Invalidates the perceptions older than "forget_time" and reports the changes.
   void check_data_age(
-    const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, std::int64_t now_ns);
+    const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, crom::Time now);
   void report_data_age(
     const std::vector<std::shared_ptr<PerceptionHandler>> & handlers);
 
@@ -119,7 +119,8 @@ private:
   // the robot).
   void publish_perceptions(const std::vector<std::shared_ptr<PerceptionHandler>> & handlers);
   std::vector<std::optional<crom::Out<sensor_msgs::msg::PointCloud2>>> perception_outs_;
-  std::vector<std::int64_t> published_stamps_;
+  // The stamp of the last perception published of each sensor; none yet.
+  std::vector<std::optional<crom::Time>> published_stamps_;
   std::vector<bool> published_empty_;
   // By the index of its handler: whether the sensor is required.
   std::vector<bool> required_;

@@ -48,7 +48,7 @@ void OdometryPerceptionHandler::cycle_rt(
   // What arrived since the last cycle, if anything: the latest one.
   if (odom_in_->updated()) {
     if (const auto * msg = odom_in_->get()) {
-      perception_data_->stamp = to_ns(msg->header.stamp);
+      perception_data_->stamp = to_time(msg->header.stamp);
       perception_data_->frame_id = msg->header.frame_id;
       perception_data_->data = *msg;
       perception_data_->valid = true;
@@ -57,9 +57,9 @@ void OdometryPerceptionHandler::cycle_rt(
   perception_data_->new_data = false;
 }
 
-std::int64_t get_latest_odometry_perceptions_stamp(const OdometryPerceptions & perceptions)
+crom::Time get_latest_odometry_perceptions_stamp(const OdometryPerceptions & perceptions)
 {
-  std::int64_t latest_stamp = 0;
+  crom::Time latest_stamp;
   bool inited = false;
   for (const auto & perception : perceptions) {
     if (!perception) {

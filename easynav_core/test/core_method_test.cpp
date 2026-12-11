@@ -88,7 +88,7 @@ public:
   std::vector<geometry_msgs::msg::PoseWithCovarianceStamped> last_known;
   // What had already run when the last known pose was handed.
   int updates_before_last_known {-1};
-  std::int64_t now_ns {0};
+  crom::Time now;
   // The poses its updates give, before they do what `does` says.
   std::optional<nav_msgs::msg::Odometry> gives_rt, gives;
 
@@ -98,7 +98,7 @@ protected:
   void update_rt(crom::Cycle & cycle) override
   {
     ++updates_rt;
-    now_ns = cycle.now_ns();
+    now = cycle.now();
     if (gives_rt) {set_pose(*gives_rt);}
     act(does, "update_rt");
   }
@@ -165,7 +165,7 @@ protected:
     ++updates;
     if (gives_nothing) {return;}
     geometry_msgs::msg::TwistStamped cmd;
-    cmd.header.stamp = easynav::to_stamp(cycle.now_ns());
+    cmd.header.stamp = easynav::to_stamp(cycle.now());
     cmd.twist.linear.x = 0.4;
     set_command(cmd);
     if (fail_every > 0 && updates % fail_every == 0) {throw std::runtime_error("no solution");}
@@ -305,10 +305,10 @@ TEST_F(CoreMethodTest, TransformsOfEachKindOfCycleAreKeptApart)
   EXPECT_EQ(&method.get_rt_tf(), &method.get_rt_tf());
   EXPECT_NE(&method.get_tf(), &method.get_rt_tf());
 
-  std::int64_t stamp = 0;
+  crom::Time stamp;
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      stamp = cycle.now_ns();
+      stamp = cycle.now();
       told.send("map", "odom", stamp, crom::Transform::from_xy_yaw(1.0, 2.0, 0.0));
     });
   bool seen = false, seen_rt = false;
@@ -427,13 +427,13 @@ TEST_F(CoreMethodTest, UpdatesRunInTheirCycleAndSeeItsTime)
   in_cycles(
     component, [&](crom::Cycle & cycle) {
       localizer.internal_update_rt(cycle);
-      EXPECT_EQ(localizer.now_ns, cycle.now_ns());
+      EXPECT_EQ(localizer.now, cycle.now());
       localizer.internal_update(cycle);
       maps.internal_update(cycle);
       planner.internal_update(cycle);
       const auto cmd = controller.internal_update_rt(cycle);
       ASSERT_TRUE(cmd.has_value());
-      EXPECT_EQ(easynav::to_ns(cmd->header.stamp), cycle.now_ns());
+      EXPECT_EQ(easynav::to_time(cmd->header.stamp), cycle.now());
       EXPECT_DOUBLE_EQ(cmd->twist.linear.x, 0.4);
     }, 4);
   // Every cycle, each of them once: when they run is decided outside.
@@ -545,7 +545,7 @@ TEST_F(CoreMethodTest, AControllerThatFailsStopsTheRobot)
         ASSERT_TRUE(cmd.has_value());
         EXPECT_EQ(cmd->twist, geometry_msgs::msg::Twist());
         EXPECT_EQ(cmd->header.frame_id, "base");
-        EXPECT_EQ(easynav::to_ns(cmd->header.stamp), cycle.now_ns());
+        EXPECT_EQ(easynav::to_time(cmd->header.stamp), cycle.now());
       }, 2);
   }
 }

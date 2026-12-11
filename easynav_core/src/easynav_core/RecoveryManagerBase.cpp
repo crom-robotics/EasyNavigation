@@ -70,7 +70,7 @@ RecoveryManagerBase::internal_update_rt(crom::Cycle & cycle)
         get_plugin_name().c_str(), e.what());
     }
     geometry_msgs::msg::TwistStamped stop;
-    stop.header.stamp = to_stamp(cycle.now_ns());
+    stop.header.stamp = to_stamp(cycle.now());
     stop.header.frame_id = get_tf_info().robot_frame;
     override_velocity(stop);
     return true;

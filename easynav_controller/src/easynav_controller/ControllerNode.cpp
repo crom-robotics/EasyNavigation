@@ -126,14 +126,14 @@ ControllerNode::on_configure()
     error("Invalid parameter: pose_max_age = %f (> 0)", pose_max_age_);
     return false;
   }
-  pose_contract_.set_max_age(std::chrono::nanoseconds(from_seconds(pose_max_age_)));
+  pose_contract_.set_max_age(crom::Duration::from_seconds(pose_max_age_).to_chrono());
   if (!std::isfinite(perceptions_max_age_) || perceptions_max_age_ < 0.0) {
     error("Invalid parameter: perceptions_max_age = %f (>= 0, 0: none)", perceptions_max_age_);
     return false;
   }
   perceptions_contract_.set_max_age(
     perceptions_max_age_ > 0.0 ?
-    std::optional<std::chrono::nanoseconds>(from_seconds(perceptions_max_age_)) : std::nullopt);
+    std::optional(crom::Duration::from_seconds(perceptions_max_age_).to_chrono()) : std::nullopt);
 
   vel_pub_.reset();
   vel_pub_stamped_.reset();
@@ -209,12 +209,12 @@ ControllerNode::cycle_rt(crom::Cycle & cycle)
   // it is released meanwhile.
   auto controller_method = controller_.get();
   if (controller_method == nullptr) {return std::nullopt;}
-  last_controller_step_ = cycle.now_ns();
+  last_controller_step_ = cycle.now();
 
   // The command the plugin gave: proposed if it is a new one.
   auto cmd = controller_method->internal_update_rt(cycle);
   if (!cmd) {return std::nullopt;}
-  const std::int64_t stamp = to_ns(cmd->header.stamp);
+  const crom::Time stamp = to_time(cmd->header.stamp);
   if (last_controller_stamp_ && stamp == *last_controller_stamp_) {return std::nullopt;}
   last_controller_stamp_ = stamp;
   mux_.propose(VelocitySource::CONTROLLER, *cmd);
@@ -231,7 +231,7 @@ ControllerNode::get_loaded_controller() const
 void
 ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
 {
-  const std::int64_t now = cycle.now_ns();
+  const crom::Time now = cycle.now();
 
   // What the recovery proposed since the last cycle, each once; and whether it is paused.
   bool paused = false;
@@ -271,7 +271,7 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
   const double controller_rate = get_rt_frequency();
   const bool held = following_controller_ && !selection.fresh &&
     last_controller_step_ && std::isfinite(controller_rate) && controller_rate > 0.0 &&
-    now - *last_controller_step_ > from_seconds(2.0 / controller_rate) &&
+    now - *last_controller_step_ > crom::Duration::from_seconds(2.0 / controller_rate) &&
     !is_zero(selection.cmd.twist);
   if (held) {
     static crom::Throttle rarely(1s);
@@ -287,7 +287,8 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
 
   // Nobody stands behind a command that nobody renews: the robot is braked.
   const bool expired = !selection.fresh && last_fresh_ &&
-    now - *last_fresh_ > from_seconds(cmd_timeout_) && !is_zero(selection.cmd.twist);
+    now - *last_fresh_ > crom::Duration::from_seconds(cmd_timeout_) &&
+    !is_zero(selection.cmd.twist);
   if (selection.fresh) {
     last_fresh_ = now;
   }
@@ -303,7 +304,7 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
   }
 
   const double dt = last_smoother_step_ ?
-    std::clamp(to_seconds(now - *last_smoother_step_), 0.0, kMaxSmootherStep) : 0.0;
+    std::clamp((now - *last_smoother_step_).seconds(), 0.0, kMaxSmootherStep) : 0.0;
   last_smoother_step_ = now;
 
   auto cmd = selection.cmd;
@@ -401,7 +402,7 @@ ControllerNode::stop_robot()
     while (!smoother_.reached(geometry_msgs::msg::Twist()) &&
       std::chrono::steady_clock::now() < deadline)
     {
-      cmd.header.stamp = to_stamp(now_ns());
+      cmd.header.stamp = to_stamp(now());
       cmd.twist = smoother_.step(geometry_msgs::msg::Twist(), kStopPeriod);
       publish(cmd);
       std::this_thread::sleep_for(std::chrono::duration<double>(kStopPeriod));
@@ -409,7 +410,7 @@ ControllerNode::stop_robot()
   }
 
   // ...and whatever happened, the last command sent is an exact zero.
-  cmd.header.stamp = to_stamp(now_ns());
+  cmd.header.stamp = to_stamp(now());
   cmd.twist = geometry_msgs::msg::Twist();
   publish(cmd);
 

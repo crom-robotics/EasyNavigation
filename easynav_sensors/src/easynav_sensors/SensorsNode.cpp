@@ -165,7 +165,7 @@ SensorsNode::on_configure()
     // A writer of its own for each sensor of points, on the topic of its group.
     perception_outs_.clear();
     perception_outs_.resize(handler_list_.size());
-    published_stamps_.assign(handler_list_.size(), -1);
+    published_stamps_.assign(handler_list_.size(), std::nullopt);
     published_empty_.assign(handler_list_.size(), false);
     required_ = std::move(required);
     for (std::size_t i = 0; i < handler_list_.size(); ++i) {
@@ -221,7 +221,7 @@ SensorsNode::cycle_rt(crom::Cycle & cycle)
     handler->cycle_rt(cycle);
   }
 
-  check_data_age(handler_list_, cycle.now_ns());
+  check_data_age(handler_list_, cycle.now());
   publish_perceptions(handler_list_);
 }
 
@@ -255,7 +255,7 @@ SensorsNode::publish_perceptions(const std::vector<std::shared_ptr<PerceptionHan
         perception_outs_[i]->set(perception_to_rosmsg(*perception));
         published_stamps_[i] = perception->stamp;
         published_empty_[i] = false;
-      } else if (!perception->valid && !published_empty_[i] && published_stamps_[i] >= 0) {
+      } else if (!perception->valid && !published_empty_[i] && published_stamps_[i]) {
         // Grown old: its points are not used any more.
         sensor_msgs::msg::PointCloud2 empty = points_to_rosmsg({});
         empty.header.frame_id = perception->frame_id;
@@ -277,15 +277,15 @@ SensorsNode::publish_perceptions(const std::vector<std::shared_ptr<PerceptionHan
 
 void
 SensorsNode::check_data_age(
-  const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, std::int64_t now_ns)
+  const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, crom::Time now)
 {
   if (data_states_.size() != handlers.size()) {
     return;  // Reconfiguring.
   }
 
-  const std::int64_t forget_ns = from_seconds(forget_time_);
+  const crom::Duration forget = crom::Duration::from_seconds(forget_time_);
   // Hours away is no sensor late: the stamps and this time are of different clocks.
-  constexpr std::int64_t kHour = 3600LL * 1000000000LL;
+  constexpr crom::Duration kHour {std::chrono::hours(1)};
   bool changed = !data_age_reported_;
   bool other_clock = false;
 
@@ -296,10 +296,10 @@ SensorsNode::check_data_age(
     }
 
     DataState state = DataState::FRESH;
-    const std::int64_t age = now_ns - perception->stamp;
-    if (perception->stamp == 0 && !perception->valid) {
+    const crom::Duration age = now - perception->stamp;
+    if (perception->stamp == crom::Time() && !perception->valid) {
       state = DataState::NO_DATA;
-    } else if (age > forget_ns || age < -forget_ns) {
+    } else if (age > forget || age < -forget) {
       // Old, or stamped ahead of now: nothing uses it until new data arrives.
       perception->valid = false;
       state = DataState::STALE;
@@ -370,7 +370,7 @@ SensorsNode::report_data_age(
 
   if (diagnostics_) {
     diagnostic_msgs::msg::DiagnosticArray array;
-    array.header.stamp = to_stamp(now_ns());
+    array.header.stamp = to_stamp(now());
     array.status.push_back(status);
     diagnostics_->set(array);
   }
@@ -387,7 +387,7 @@ SensorsNode::cycle(crom::Cycle & cycle)
   PointPerceptions points_perceptions;
   {
     for (auto & reader : fused_readers_) {
-      for (const auto & perception : reader.read(cycle.now_ns())) {
+      for (const auto & perception : reader.read(cycle.now())) {
         if (perception && !perception->data.empty()) {points_perceptions.push_back(perception);}
       }
     }
@@ -409,7 +409,7 @@ SensorsNode::cycle(crom::Cycle & cycle)
   auto msg = points_to_rosmsg(fused_points);
   msg.header.frame_id = robot_footprint_frame;
   const auto & percs = fused_view.get_perceptions();
-  msg.header.stamp = to_stamp(!percs.empty() && percs[0] ? percs[0]->stamp : cycle.now_ns());
+  msg.header.stamp = to_stamp(!percs.empty() && percs[0] ? percs[0]->stamp : cycle.now());
 
   try {
     percept_pub_.set(msg);

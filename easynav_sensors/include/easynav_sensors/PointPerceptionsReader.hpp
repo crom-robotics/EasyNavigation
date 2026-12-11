@@ -51,35 +51,35 @@ class PointPerceptionsReader
 {
 public:
   /// The age by default above which a perception is not used: that of "forget_time".
-  static constexpr std::chrono::nanoseconds kDefaultMaxAge {std::chrono::seconds(1)};
+  static constexpr crom::Duration kDefaultMaxAge {std::chrono::seconds(1)};
 
   explicit PointPerceptionsReader(
     crom::Component & component, const std::string & topic = kPointPerceptionsTopic,
-    std::chrono::nanoseconds max_age = kDefaultMaxAge);
+    crom::Duration max_age = kDefaultMaxAge);
 
   /// @brief Takes what arrived since the last call; the perceptions, one per sensor, as they
   /// are now. A cloud that cannot be read leaves the last one of its sensor.
   const PointPerceptions & read();
 
-  /// @brief As read(), but only the perceptions at most "max_age" away from \p now_ns (time
+  /// @brief As read(), but only the perceptions at most "max_age" away from \p now (time
   /// of the domain): those of a writer that is gone, or stamped by another clock, are left
   /// out, and that is said.
-  const PointPerceptions & read(std::int64_t now_ns);
+  const PointPerceptions & read(crom::Time now);
 
 private:
   // Says, at most once a second of the domain, why perceptions were left out.
-  void tell_left_out(std::int64_t now_ns, std::int64_t age_ns);
+  void tell_left_out(crom::Time now, crom::Duration age);
 
   crom::Component & component_;
   crom::In<sensor_msgs::msg::PointCloud2> in_;
   // By writer: the latest perception of each sensor.
   std::map<std::uint64_t, std::shared_ptr<PointPerception>> latest_;
   PointPerceptions perceptions_;
-  std::int64_t max_age_ns_;
+  crom::Duration max_age_;
   // What read(now) gives; its capacity is kept from one call to the next.
   PointPerceptions recent_;
   // When that was last said (time of the domain); none yet.
-  std::optional<std::int64_t> told_at_;
+  std::optional<crom::Time> told_at_;
 };
 
 }  // namespace easynav

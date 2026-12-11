@@ -27,6 +27,8 @@
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_sensors/types/PointPerception.hpp"
 
+using namespace std::chrono_literals;
+
 namespace
 {
 
@@ -152,7 +154,7 @@ TEST_F(PerceptionsOpsTest, FuseOperation)
   TfTestContext tf_ctx;
   auto & tf = tf_ctx.tf;
 
-  const std::int64_t stamp = tf_ctx.component.now_ns();
+  const crom::Time stamp = tf_ctx.component.now();
 
   ASSERT_TRUE(
     tf.set(
@@ -209,7 +211,7 @@ TEST(PerceptionsOpsViewCtor, FromSinglePerception_Basic)
   easynav::PointPerception p;
   p.valid = true;
   p.frame_id = "sensor";
-  p.stamp = 123 * 1'000'000'000LL + 456;
+  p.stamp = crom::Time::from_nanoseconds(123'000'000'456);
 
   // Populate a simple cloud of test points
   for (int i = -5; i <= 5; ++i) {
@@ -294,7 +296,7 @@ TEST(PerceptionsOpsViewCtor, FromOneOfManyPerceptions_UseOneAndOperate)
   auto selected = std::make_shared<easynav::PointPerception>();
   selected->valid = true;
   selected->frame_id = "sensor1";
-  selected->stamp = 2 * 1'000'000'000LL;
+  selected->stamp = crom::Time::from_nanoseconds(2'000'000'000);
   selected->data.clear();
   selected->data.emplace_back(0.f, 0.f, 0.f);
   selected->data.emplace_back(0.5f, 0.5f, 0.5f);
@@ -330,7 +332,7 @@ TEST_F(PerceptionsOpsTest, FromSinglePerception_AddAndFuseWithTF)
   TfTestContext tf_ctx;
   auto & tf = tf_ctx.tf;
 
-  const std::int64_t stamp = tf_ctx.component.now_ns();
+  const crom::Time stamp = tf_ctx.component.now();
 
   easynav::PointPerception base;
   base.valid = true;
@@ -374,7 +376,7 @@ TEST_F(PerceptionsOpsTest, FromSinglePerception_AddAndFuseWithTFDense)
   TfTestContext tf_ctx;
   auto & tf = tf_ctx.tf;
 
-  const std::int64_t stamp = tf_ctx.component.now_ns();
+  const crom::Time stamp = tf_ctx.component.now();
 
   easynav::PointPerception base;
   base.valid = true;
@@ -482,7 +484,7 @@ TEST_F(PerceptionsOpsTest, CollapseDenseLidarPerformance)
 
   perception->valid = true;
   perception->frame_id = "sensor_lidar";
-  perception->stamp = tf_ctx.component.now_ns();
+  perception->stamp = tf_ctx.component.now();
 
   pcl::PointCloud<pcl::PointXYZ> dense_cloud;
   dense_cloud.reserve(250000);
@@ -561,7 +563,7 @@ TEST_F(PerceptionsOpsTest, All_pipeline)
   TfTestContext tf_ctx;
   auto & tf = tf_ctx.tf;
 
-  const std::int64_t stamp = tf_ctx.component.now_ns();
+  const crom::Time stamp = tf_ctx.component.now();
 
   easynav::PointPerception base;
   base.valid = true;
@@ -666,7 +668,7 @@ TEST(PerceptionsOpsViewTests, CollapseEager_OwningView_ModifiesOwnedData)
   easynav::PointPerception p;
   p.valid = true;
   p.frame_id = "sensor";
-  p.stamp = 0;
+  p.stamp = crom::Time();
   p.data.emplace_back(1.0f, 2.0f, 0.9f);
   p.data.emplace_back(1.0f, 4.0f, 1.3f);
 
@@ -698,7 +700,7 @@ TEST(PerceptionsOpsViewTests, CollapseEager_NonOwningView_Ignored)
 
   perception->valid = true;
   perception->frame_id = "sensor";
-  perception->stamp = 0;
+  perception->stamp = crom::Time();
   perception->data.emplace_back(1.0f, 2.0f, 0.9f);
   perception->data.emplace_back(1.0f, 4.0f, 1.3f);
   perceptions.push_back(perception);
@@ -732,9 +734,9 @@ protected:
     }
   }
 
-  std::int64_t at(double offset) const
+  crom::Time at(double offset) const
   {
-    return static_cast<std::int64_t>(std::llround((t0_ + offset) * 1e9));
+    return crom::Time() + crom::Duration::from_seconds(t0_ + offset);
   }
 
   easynav::PointPerception perception_at(double offset) const
@@ -755,18 +757,18 @@ protected:
 TEST_F(FuseExactTimeTest, DefaultMaxIs50ms)
 {
   // crom::Tf has no getter for it: what a lookup does tells.
-  const auto inside = tf_.at("ext_odom", "ext_sensor", at(1.0) + 50'000'000);
+  const auto inside = tf_.at("ext_odom", "ext_sensor", at(1.0) + 50ms);
   ASSERT_TRUE(inside.has_value());
   EXPECT_TRUE(inside->extrapolated);
   EXPECT_NEAR(inside->transform.translation[0], 1.05, 1e-6);
-  EXPECT_FALSE(tf_.at("ext_odom", "ext_sensor", at(1.0) + 50'000'001).has_value());
+  EXPECT_FALSE(tf_.at("ext_odom", "ext_sensor", at(1.0) + 50'000'001ns).has_value());
 }
 
 TEST_F(FuseExactTimeTest, InsideHistoryUsesExactTime)
 {
   auto p = perception_at(0.51);
   easynav::PointPerceptionsOpsView view(p);
-  std::int64_t stamp = 0;
+  crom::Time stamp;
   view.fuse(tf_, "ext_odom", stamp, true);
   const auto cloud = view.as_points();
   ASSERT_EQ(cloud.size(), 1u);
@@ -780,7 +782,7 @@ TEST_F(FuseExactTimeTest, SlightlyAheadIsExtrapolated)
     SCOPED_TRACE(ahead);
     auto p = perception_at(1.0 + ahead);
     easynav::PointPerceptionsOpsView view(p);
-    std::int64_t stamp = 0;
+    crom::Time stamp;
     view.fuse(tf_, "ext_odom", stamp, true);
     const auto cloud = view.as_points();
     ASSERT_EQ(cloud.size(), 1u);
@@ -793,7 +795,7 @@ TEST_F(FuseExactTimeTest, NotExactTimeUsesLatestTF)
 {
   auto p = perception_at(1.5);
   easynav::PointPerceptionsOpsView view(p);
-  std::int64_t stamp = 0;
+  crom::Time stamp;
   view.fuse(tf_, "ext_odom", stamp, false);
   const auto cloud = view.as_points();
   ASSERT_EQ(cloud.size(), 1u);
@@ -909,7 +911,7 @@ TEST_F(FuseWithoutTfTest, MixedAheadKeepsOnlyUsable)
   auto late = std::make_shared<easynav::PointPerception>(perception_at(1.5));
   easynav::PointPerceptions perceptions {ok, late};
   easynav::PointPerceptionsOpsView view(perceptions);
-  std::int64_t stamp = 0;
+  crom::Time stamp;
   const auto cloud = view.fuse(tf_, "ext_odom", stamp, true).as_points();
   ASSERT_EQ(cloud.size(), 1u);
   EXPECT_NEAR(cloud[0].x, 1.02, 1e-5);
@@ -935,7 +937,7 @@ TEST_F(PerceptionsOpsTest, FilterPostFuse_Lazy_AppliesInTargetFrame)
   TfTestContext tf_ctx;
   auto & tf = tf_ctx.tf;
 
-  const std::int64_t stamp = tf_ctx.component.now_ns();
+  const crom::Time stamp = tf_ctx.component.now();
 
   // TF: odom -> sensor (x + 1.0)
   ASSERT_TRUE(
@@ -968,7 +970,7 @@ TEST_F(PerceptionsOpsTest, FilterPostFuse_Eager_AppliesInTargetFrame)
   TfTestContext tf_ctx;
   auto & tf = tf_ctx.tf;
 
-  const std::int64_t stamp = tf_ctx.component.now_ns();
+  const crom::Time stamp = tf_ctx.component.now();
 
   // TF: odom -> sensor (x + 1.0)
   ASSERT_TRUE(
@@ -999,7 +1001,7 @@ TEST_F(PerceptionsOpsTest, Filter_PreAndPostFuse_EagerCombination)
   TfTestContext tf_ctx;
   auto & tf = tf_ctx.tf;
 
-  const std::int64_t stamp = tf_ctx.component.now_ns();
+  const crom::Time stamp = tf_ctx.component.now();
 
   // TF: odom -> sensor (x + 1.0)
   ASSERT_TRUE(
@@ -1035,7 +1037,7 @@ TEST(PerceptionsOpsViewTests, CollapseLazy_DoesNotAffectIntermediateFilter)
   easynav::PointPerception p;
   p.valid = true;
   p.frame_id = "sensor";
-  p.stamp = 0;
+  p.stamp = crom::Time();
   p.data.emplace_back(1.0f, 2.0f, 0.9f);
   p.data.emplace_back(1.0f, 4.0f, 1.3f);
 

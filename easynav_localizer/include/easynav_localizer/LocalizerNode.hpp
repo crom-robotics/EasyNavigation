@@ -84,8 +84,8 @@ private:
   crom::Out<nav_msgs::msg::Odometry> pose_out_;
 
   // The stamp each of them published last: a pose is published once per new stamp.
-  std::optional<std::int64_t> last_rt_stamp_;
-  std::optional<std::int64_t> last_stamp_;
+  std::optional<crom::Time> last_rt_stamp_;
+  std::optional<crom::Time> last_stamp_;
 };
 
 }  // namespace easynav

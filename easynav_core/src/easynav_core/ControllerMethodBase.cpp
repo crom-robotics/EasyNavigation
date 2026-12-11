@@ -121,7 +121,7 @@ ControllerMethodBase::internal_update_rt(crom::Cycle & cycle)
   if (failed) {
     // No valid command: stop the robot rather than resend the last one.
     geometry_msgs::msg::TwistStamped zero_speed;
-    zero_speed.header.stamp = to_stamp(cycle.now_ns());
+    zero_speed.header.stamp = to_stamp(cycle.now());
     zero_speed.header.frame_id = get_tf_info().robot_frame;
     return zero_speed;
   }

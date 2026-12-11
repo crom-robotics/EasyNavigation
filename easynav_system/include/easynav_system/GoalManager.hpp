@@ -196,17 +196,17 @@ private:
   /// @brief Whether goal preemption is allowed.
   bool allow_preempt_goal_ {true};
 
-  /// @brief When the current navigation started (ns).
-  std::int64_t nav_start_time_ {0};
+  /// @brief When the current navigation started.
+  crom::Time nav_start_time_;
 
   /// @brief Maximum frequency (Hz) at which FEEDBACK / GoalManagerInfo is published.
   double update_frequency_ {20.0};
 
-  /// @brief Minimum period between consecutive FEEDBACK / GoalManagerInfo publications (ns).
-  std::int64_t update_period_ {0};
+  /// @brief Minimum period between consecutive FEEDBACK / GoalManagerInfo publications.
+  crom::Duration update_period_;
 
-  /// @brief When FEEDBACK / GoalManagerInfo were last published (ns).
-  std::int64_t last_update_time_ {0};
+  /// @brief When FEEDBACK / GoalManagerInfo were last published.
+  crom::Time last_update_time_;
 
   /// @brief Whether feedback/info has been published at least once.
   bool first_update_ {true};
@@ -214,19 +214,19 @@ private:
   /// @brief Handle new goal request and populate the response.
   void accept_request(
     const easynav_interfaces::msg::NavigationControl & msg,
-    easynav_interfaces::msg::NavigationControl & response, std::int64_t now_ns);
+    easynav_interfaces::msg::NavigationControl & response, crom::Time now);
 
   /// @brief Attends a control message that arrived.
-  void handle_control(const easynav_interfaces::msg::NavigationControl & msg, std::int64_t now_ns);
+  void handle_control(const easynav_interfaces::msg::NavigationControl & msg, crom::Time now);
 
   /// @brief Attends a goal pose that arrived: a request of its own.
-  void handle_goal_pose(const geometry_msgs::msg::PoseStamped & msg, std::int64_t now_ns);
+  void handle_goal_pose(const geometry_msgs::msg::PoseStamped & msg, crom::Time now);
 
   /// @brief Mark current goal as preempted.
-  void set_preempted(std::int64_t now_ns);
+  void set_preempted(crom::Time now);
 
   /// @brief Ends the mission (IDLE, no goals) and tells its client how it ended.
-  void end_mission(uint8_t type, const std::string & status_message, std::int64_t now_ns);
+  void end_mission(uint8_t type, const std::string & status_message, crom::Time now);
 
   /// @brief Internal goal state.
   State state_ {State::IDLE};
@@ -245,7 +245,7 @@ private:
   std::optional<easynav_interfaces::msg::NavigationState> published_navigation_state_;
 
   /// @brief Publishes state, pause and tolerances on "navigation_state" if they changed.
-  void publish_navigation_state(std::int64_t now_ns);
+  void publish_navigation_state(crom::Time now);
 
 
   /// @brief The goals, for the planner: "goals", published whenever they change.

@@ -369,7 +369,7 @@ TEST_F(SystemNodeTest, TheControllerComputesOnlyWhileTheRobotPoseIsRecent)
       const auto until = std::chrono::steady_clock::now() + 400ms;
       while (std::chrono::steady_clock::now() < until) {
         nav_msgs::msg::Odometry odom;
-        odom.header.stamp = easynav::to_stamp(localizer.now_ns());
+        odom.header.stamp = easynav::to_stamp(localizer.now());
         pose.set(odom);
         std::this_thread::sleep_for(2ms);
       }

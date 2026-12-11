@@ -18,15 +18,20 @@
 
 #include "easynav_common/Time.hpp"
 
+namespace
+{
+crom::Time at(std::int64_t ns) {return crom::Time::from_nanoseconds(ns);}
+}  // namespace
+
 TEST(TimeTest, StampsAndInstants)
 {
   builtin_interfaces::msg::Time stamp;
   stamp.sec = 12;
   stamp.nanosec = 345'000'000;
-  EXPECT_EQ(easynav::to_ns(stamp), 12'345'000'000);
-  EXPECT_EQ(easynav::to_stamp(12'345'000'000), stamp);
-  EXPECT_EQ(easynav::to_ns(builtin_interfaces::msg::Time()), 0);
-  EXPECT_EQ(easynav::to_stamp(0), builtin_interfaces::msg::Time());
+  EXPECT_EQ(easynav::to_time(stamp), at(12'345'000'000));
+  EXPECT_EQ(easynav::to_stamp(at(12'345'000'000)), stamp);
+  EXPECT_EQ(easynav::to_time(builtin_interfaces::msg::Time()), crom::Time());
+  EXPECT_EQ(easynav::to_stamp(crom::Time()), builtin_interfaces::msg::Time());
 }
 
 TEST(TimeTest, RoundTripAtTheEdges)
@@ -35,28 +40,22 @@ TEST(TimeTest, RoundTripAtTheEdges)
       std::int64_t{1'000'000'000}, std::int64_t{1'765'180'800'123'456'789},
       std::int64_t{2'147'483'647} *1'000'000'000 + 999'999'999})
   {
-    EXPECT_EQ(easynav::to_ns(easynav::to_stamp(ns)), ns) << ns;
-    EXPECT_LT(easynav::to_stamp(ns).nanosec, 1'000'000'000u) << ns;
+    EXPECT_EQ(easynav::to_time(easynav::to_stamp(at(ns))), at(ns)) << ns;
+    EXPECT_LT(easynav::to_stamp(at(ns)).nanosec, 1'000'000'000u) << ns;
   }
+  // Beyond 32 bits of seconds: the nearest stamp that fits, never a wrapped one.
+  const auto latest = easynav::to_stamp(at(INT64_MAX));
+  EXPECT_EQ(latest.sec, INT32_MAX);
+  EXPECT_EQ(latest.nanosec, 999'999'999u);
 }
 
 TEST(TimeTest, BeforeTheEpochTheNanosecondsStayPositive)
 {
-  const auto stamp = easynav::to_stamp(-1);
+  const auto stamp = easynav::to_stamp(at(-1));
   EXPECT_EQ(stamp.sec, -1);
   EXPECT_EQ(stamp.nanosec, 999'999'999u);
-  EXPECT_EQ(easynav::to_ns(stamp), -1);
-  const auto whole = easynav::to_stamp(-2'000'000'000);
+  EXPECT_EQ(easynav::to_time(stamp), at(-1));
+  const auto whole = easynav::to_stamp(at(-2'000'000'000));
   EXPECT_EQ(whole.sec, -2);
   EXPECT_EQ(whole.nanosec, 0u);
-}
-
-TEST(TimeTest, Seconds)
-{
-  EXPECT_DOUBLE_EQ(easynav::to_seconds(1'500'000'000), 1.5);
-  EXPECT_DOUBLE_EQ(easynav::to_seconds(-250'000'000), -0.25);
-  EXPECT_EQ(easynav::from_seconds(1.5), 1'500'000'000);
-  EXPECT_EQ(easynav::from_seconds(0.1), 100'000'000) << "rounded, not truncated";
-  EXPECT_EQ(easynav::from_seconds(-0.25), -250'000'000);
-  EXPECT_EQ(easynav::from_seconds(0.0), 0);
 }

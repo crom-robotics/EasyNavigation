@@ -40,8 +40,6 @@ using namespace std::chrono_literals;
 namespace
 {
 
-const std::int64_t kMs = 1'000'000;
-
 pcl::PointCloud<pcl::PointXYZ> line(std::size_t points)
 {
   pcl::PointCloud<pcl::PointXYZ> cloud;
@@ -93,7 +91,7 @@ TEST_F(PerceptionHandlersTest, ACloudIsReadInTheCycleAfterItArrives)
     handler.get_perception());
   ASSERT_NE(perception, nullptr);
 
-  const std::int64_t taken = driver_.now_ns();
+  const crom::Time taken = driver_.now();
   auto msg = easynav::points_to_rosmsg(line(1000));
   msg.header.frame_id = "camera_link";
   msg.header.stamp = easynav::to_stamp(taken);
@@ -108,12 +106,12 @@ TEST_F(PerceptionHandlersTest, ACloudIsReadInTheCycleAfterItArrives)
   // A camera that sees nothing: a perception of nothing, not an error.
   auto nothing = easynav::points_to_rosmsg(line(0));
   nothing.header.frame_id = "camera_link";
-  nothing.header.stamp = easynav::to_stamp(taken + kMs);
+  nothing.header.stamp = easynav::to_stamp(taken + 1ms);
   clouds.set(nothing);
   in_rt_cycles(node, [&](crom::Cycle & cycle) {handler.cycle_rt(cycle);});
   EXPECT_TRUE(perception->valid);
   EXPECT_TRUE(perception->data.empty());
-  EXPECT_EQ(perception->stamp, taken + kMs);
+  EXPECT_EQ(perception->stamp, taken + 1ms);
 }
 
 TEST_F(PerceptionHandlersTest, AMessageThatCannotBeReadLeavesTheLastGoodOne)
@@ -129,20 +127,20 @@ TEST_F(PerceptionHandlersTest, AMessageThatCannotBeReadLeavesTheLastGoodOne)
     handler.get_perception());
 
   auto good = easynav::points_to_rosmsg(line(5));
-  good.header.stamp = easynav::to_stamp(driver_.now_ns());
+  good.header.stamp = easynav::to_stamp(driver_.now());
   clouds.set(good);
   in_rt_cycles(node, [&](crom::Cycle & cycle) {handler.cycle_rt(cycle);});
   ASSERT_EQ(perception->data.size(), 5u);
 
   easynav::testing::LogCapture log;
   auto broken = good;
-  broken.header.stamp = easynav::to_stamp(driver_.now_ns());
+  broken.header.stamp = easynav::to_stamp(driver_.now());
   broken.fields.pop_back();  // No z
   clouds.set(broken);
   EXPECT_NO_THROW(
     in_rt_cycles(node, [&](crom::Cycle & cycle) {handler.cycle_rt(cycle);}));
   EXPECT_EQ(perception->data.size(), 5u);
-  EXPECT_EQ(perception->stamp, easynav::to_ns(good.header.stamp));
+  EXPECT_EQ(perception->stamp, easynav::to_time(good.header.stamp));
   EXPECT_EQ(log.count({"Sensor [camera]: a message could not be read", "no x, y and z"}), 1u);
 }
 
@@ -196,7 +194,7 @@ TEST_F(PerceptionHandlersTest, APerceptionWaitsForItsTransformAndTheNewestWithOn
   auto told = driver_.tf_broadcaster();
   const auto perception = std::dynamic_pointer_cast<easynav::PointPerception>(
     handler.get_perception());
-  const auto scan = [](std::int64_t stamp, std::size_t rays) {
+  const auto scan = [](crom::Time stamp, std::size_t rays) {
       sensor_msgs::msg::LaserScan msg;
       msg.header.frame_id = "laser";
       msg.header.stamp = easynav::to_stamp(stamp);
@@ -207,27 +205,27 @@ TEST_F(PerceptionHandlersTest, APerceptionWaitsForItsTransformAndTheNewestWithOn
   const auto cycle = [&] {
       in_rt_cycles(node, [&](crom::Cycle & c) {handler.cycle_rt(c);});
     };
-  const std::int64_t t0 = driver_.now_ns();
+  const crom::Time t0 = driver_.now();
 
   // Where the laser was is known up to t0 + 10 ms (and a little ahead: 50 ms more).
   told.send("base_link", "laser", t0, crom::Transform::from_translation(0.1, 0.0, 0.0));
-  told.send("base_link", "laser", t0 + 10 * kMs, crom::Transform::from_translation(0.1, 0.0, 0.0));
-  scans.set(scan(t0 + 5 * kMs, 3));
+  told.send("base_link", "laser", t0 + 10ms, crom::Transform::from_translation(0.1, 0.0, 0.0));
+  scans.set(scan(t0 + 5ms, 3));
   cycle();
   EXPECT_EQ(perception->data.size(), 3u);
 
   // One from the future of the transforms: there is no transform for it yet, so what is
   // shown is still the newest that has one.
-  scans.set(scan(t0 + 500 * kMs, 7));
+  scans.set(scan(t0 + 500ms, 7));
   cycle();
   EXPECT_EQ(perception->data.size(), 3u);
-  EXPECT_EQ(perception->stamp, t0 + 5 * kMs);
+  EXPECT_EQ(perception->stamp, t0 + 5ms);
 
   // Its transform arrives: without any new scan, it is the one shown.
-  told.send("base_link", "laser", t0 + 500 * kMs, crom::Transform::from_translation(0.1, 0.0, 0.0));
+  told.send("base_link", "laser", t0 + 500ms, crom::Transform::from_translation(0.1, 0.0, 0.0));
   cycle();
   EXPECT_EQ(perception->data.size(), 7u);
-  EXPECT_EQ(perception->stamp, t0 + 500 * kMs);
+  EXPECT_EQ(perception->stamp, t0 + 500ms);
 }
 
 TEST_F(PerceptionHandlersTest, WithoutAnyTransformTheNewestPerceptionIsShown)
@@ -241,11 +239,11 @@ TEST_F(PerceptionHandlersTest, WithoutAnyTransformTheNewestPerceptionIsShown)
   auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
   const auto perception = std::dynamic_pointer_cast<easynav::PointPerception>(
     handler.get_perception());
-  const std::int64_t t0 = driver_.now_ns();
+  const crom::Time t0 = driver_.now();
   for (std::size_t i = 1; i <= 15; ++i) {
     sensor_msgs::msg::LaserScan msg;
     msg.header.frame_id = "laser";
-    msg.header.stamp = easynav::to_stamp(t0 + static_cast<std::int64_t>(i) * kMs);
+    msg.header.stamp = easynav::to_stamp(t0 + std::chrono::milliseconds(i));
     msg.range_max = 10.0f;
     msg.ranges.assign(i, 1.0f);
     scans.set(msg);

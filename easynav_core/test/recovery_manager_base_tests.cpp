@@ -57,7 +57,7 @@ public:
   bool throw_in_update {false};
   int updates {0};
   int updates_rt {0};
-  std::int64_t last_now_ns {0};
+  crom::Time last_now;
 
   geometry_msgs::msg::TwistStamped twist(double vx, double wz)
   {
@@ -75,7 +75,7 @@ protected:
   void update(crom::Cycle & cycle) override
   {
     ++updates;
-    last_now_ns = cycle.now_ns();
+    last_now = cycle.now();
     if (throw_in_update) {throw std::runtime_error("update failed");}
   }
 
@@ -110,7 +110,7 @@ protected:
     bool commanded = false;
     in_cycles(
       node_, [&](crom::Cycle & cycle) {
-        cycle_now_ns_ = cycle.now_ns();
+        cycle_now_ = cycle.now();
         commanded = manager_->internal_update_rt(cycle);
       });
     return commanded;
@@ -124,7 +124,7 @@ protected:
   easynav::testing::Domain domain_;
   crom::Component node_ {"recovery_base_test_node"};
   std::shared_ptr<TestRecoveryManager> manager_;
-  std::int64_t cycle_now_ns_ {0};
+  crom::Time cycle_now_;
 
   // What the controller node takes: each proposal once.
   using Twist = geometry_msgs::msg::TwistStamped;
@@ -196,7 +196,7 @@ TEST_F(RecoveryManagerBaseTest, AnExceptionInUpdateRtStopsTheRobot)
   EXPECT_EQ(stop->twist, geometry_msgs::msg::Twist());
   EXPECT_EQ(stop->header.frame_id, "base");
   // Stamped with the time of the cycle it happened in.
-  EXPECT_EQ(easynav::to_ns(stop->header.stamp), cycle_now_ns_);
+  EXPECT_EQ(easynav::to_time(stop->header.stamp), cycle_now_);
   EXPECT_EQ(log.count({"update_rt failed", "failing safe"}, "ERROR"), 1u);
   easynav::set_tf_info(easynav::TFInfo());
 }
@@ -226,7 +226,7 @@ TEST_F(RecoveryManagerBaseTest, TheUpdateSeesTheTimeOfItsCycle)
   in_cycles(
     node_, [&](crom::Cycle & cycle) {
       manager_->internal_update(cycle);
-      EXPECT_EQ(manager_->last_now_ns, cycle.now_ns());
+      EXPECT_EQ(manager_->last_now, cycle.now());
     }, 3);
   EXPECT_EQ(manager_->updates, 3);
 }

@@ -107,7 +107,7 @@ using OdometryPerceptions =
 /// @param perceptions Container of odometry perceptions.
 /// @return The most recent timestamp found in \p perceptions, or a default-constructed
 /// zero if \p perceptions is empty.
-std::int64_t get_latest_odometry_perceptions_stamp(const OdometryPerceptions & perceptions);
+crom::Time get_latest_odometry_perceptions_stamp(const OdometryPerceptions & perceptions);
 
 }  // namespace easynav
 

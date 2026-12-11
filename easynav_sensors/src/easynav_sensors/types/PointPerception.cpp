@@ -78,19 +78,19 @@ void PointPerceptionHandler::cycle_rt(
   // What arrived since the last cycle, if anything: the latest one.
   std::optional<pcl::PointCloud<pcl::PointXYZ>> cloud;
   std::string frame;
-  std::int64_t stamp = 0;
+  crom::Time stamp;
   try {
     if (scan_in_ && scan_in_->updated()) {
       if (const auto * msg = scan_in_->get()) {
         convert(*msg, cloud.emplace());
         frame = msg->header.frame_id;
-        stamp = to_ns(msg->header.stamp);
+        stamp = to_time(msg->header.stamp);
       }
     } else if (cloud_in_ && cloud_in_->updated()) {
       if (const auto * msg = cloud_in_->get()) {
         convert(*msg, cloud.emplace());
         frame = msg->header.frame_id;
-        stamp = to_ns(msg->header.stamp);
+        stamp = to_time(msg->header.stamp);
       }
     }
   } catch (const std::exception & e) {
@@ -609,13 +609,13 @@ PointPerceptionsOpsView::as_points() const
 PointPerceptionsOpsView &
 PointPerceptionsOpsView::fuse(crom::Tf & tf, const std::string & target_frame, bool exact_time)
 {
-  std::int64_t unused_stamp = 0;
+  crom::Time unused_stamp;
   return fuse(tf, target_frame, unused_stamp, exact_time);
 }
 
 PointPerceptionsOpsView &
 PointPerceptionsOpsView::fuse(
-  crom::Tf & tf, const std::string & target_frame, std::int64_t & stamp, bool exact_time)
+  crom::Tf & tf, const std::string & target_frame, crom::Time & stamp, bool exact_time)
 {
   has_target_frame_ = true;
   target_frame_ = target_frame;
@@ -667,8 +667,8 @@ PointPerceptionsOpsView::fuse(
       continue;
     }
     // The stamp of what is fused: the latest of the perceptions, or of the transforms.
-    const std::int64_t candidate = exact_time ? pptr->stamp : found->stamp_ns;
-    if (candidate != 0 && candidate > stamp) {
+    const crom::Time candidate = exact_time ? pptr->stamp : found->stamp;
+    if (candidate != crom::Time() && candidate > stamp) {
       stamp = candidate;
     }
     tf_transforms_[i] = to_eigen(found->transform);
@@ -682,7 +682,7 @@ PointPerceptionsOpsView &
 PointPerceptionsOpsView::add(
   const pcl::PointCloud<pcl::PointXYZ> points,
   const std::string & frame,
-  std::int64_t stamp)
+  crom::Time stamp)
 {
   if (!owned_.has_value()) {
     std::fprintf(
@@ -713,9 +713,9 @@ PointPerceptionsOpsView::add(
   return *this;
 }
 
-std::int64_t get_latest_point_perceptions_stamp(const PointPerceptions & perceptions)
+crom::Time get_latest_point_perceptions_stamp(const PointPerceptions & perceptions)
 {
-  std::int64_t latest_stamp = 0;
+  crom::Time latest_stamp;
   bool inited = false;
   for (const auto & perception : perceptions) {
     if (!perception) {
@@ -729,7 +729,7 @@ std::int64_t get_latest_point_perceptions_stamp(const PointPerceptions & percept
   return latest_stamp;
 }
 
-std::int64_t
+crom::Time
 PointPerceptionsOpsView::get_latest_stamp() const
 {
   return get_latest_point_perceptions_stamp(perceptions_);

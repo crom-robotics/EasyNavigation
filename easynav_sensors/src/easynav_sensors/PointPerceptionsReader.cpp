@@ -27,52 +27,51 @@ namespace easynav
 {
 
 PointPerceptionsReader::PointPerceptionsReader(
-  crom::Component & component, const std::string & topic, std::chrono::nanoseconds max_age)
+  crom::Component & component, const std::string & topic, crom::Duration max_age)
 : component_(component),
   in_(component.connect<sensor_msgs::msg::PointCloud2>(topic, internal_input())),
-  max_age_ns_(max_age.count())
+  max_age_(max_age)
 {
-  if (max_age_ns_ <= 0) {
+  if (max_age_ <= crom::Duration()) {
     throw std::invalid_argument("the largest age of a perception must be positive");
   }
 }
 
 const PointPerceptions &
-PointPerceptionsReader::read(std::int64_t now_ns)
+PointPerceptionsReader::read(crom::Time now)
 {
   read();
   recent_.clear();
   for (const auto & perception : perceptions_) {
-    const std::int64_t age = now_ns - perception->stamp;
-    if (age <= max_age_ns_ && age >= -max_age_ns_) {
+    const crom::Duration age = now - perception->stamp;
+    if (age <= max_age_ && age >= -max_age_) {
       recent_.push_back(perception);
     } else {
-      tell_left_out(now_ns, age);
+      tell_left_out(now, age);
     }
   }
   return recent_;
 }
 
 void
-PointPerceptionsReader::tell_left_out(std::int64_t now_ns, std::int64_t age_ns)
+PointPerceptionsReader::tell_left_out(crom::Time now, crom::Duration age)
 {
-  constexpr std::int64_t kSecond = 1000000000LL;
   // Once a second; and at once if time went back (a simulator that started again).
-  if (told_at_ && now_ns >= *told_at_ && now_ns - *told_at_ < kSecond) {return;}
-  told_at_ = now_ns;
+  if (told_at_ && now >= *told_at_ && now - *told_at_ < std::chrono::seconds(1)) {return;}
+  told_at_ = now;
   // Hours away is no sensor late: the stamps and this time are of different clocks.
-  constexpr std::int64_t kHour = 3600LL * 1000000000LL;
-  const double age = static_cast<double>(age_ns) * 1e-9;
-  const double max_age = static_cast<double>(max_age_ns_) * 1e-9;
-  if (age_ns > kHour || age_ns < -kHour) {
+  constexpr crom::Duration kHour {std::chrono::hours(1)};
+  const double age_s = age.seconds();
+  const double max_age = max_age_.seconds();
+  if (age > kHour || age < -kHour) {
     component_.warn(
       "Points on %s stamped %.1f s away from now (more than %.1f s): left out. The stamps and "
       "the time of the domain are of different clocks: is it the simulator's (crom clock, "
-      "is /clock published?)", in_.topic().c_str(), age, max_age);
+      "is /clock published?)", in_.topic().c_str(), age_s, max_age);
   } else {
     component_.warn(
       "Points on %s %.2f s %s (more than %.2f s): left out", in_.topic().c_str(),
-      age > 0 ? age : -age, age > 0 ? "old" : "ahead of now", max_age);
+      age_s > 0 ? age_s : -age_s, age_s > 0 ? "old" : "ahead of now", max_age);
   }
 }
 
@@ -91,7 +90,7 @@ PointPerceptionsReader::read()
           return;
         }
         perception->frame_id = msg.header.frame_id;
-        perception->stamp = to_ns(msg.header.stamp);
+        perception->stamp = to_time(msg.header.stamp);
         perception->valid = true;
         perception->new_data = true;
         latest_[info.writer] = std::move(perception);

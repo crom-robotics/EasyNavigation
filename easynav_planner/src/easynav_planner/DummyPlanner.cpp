@@ -29,7 +29,7 @@ void DummyPlanner::on_initialize()
   cycle_time_nort_ = parameter("cycle_time_nort", 0.0);
 
   // Initialize the Path message
-  path_.header.stamp = to_stamp(get_component().now_ns());
+  path_.header.stamp = to_stamp(get_component().now());
   path_.header.frame_id = get_tf_info().map_frame;
   path_.poses.clear();
 }

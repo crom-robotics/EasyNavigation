@@ -73,16 +73,6 @@ double calculate_angle(
 
 namespace
 {
-/// @brief A span of time as messages carry it.
-builtin_interfaces::msg::Duration to_duration(std::int64_t ns)
-{
-  const auto stamp = to_stamp(ns);
-  builtin_interfaces::msg::Duration duration;
-  duration.sec = stamp.sec;
-  duration.nanosec = stamp.nanosec;
-  return duration;
-}
-
 /// @brief Control messages are events: the output keeps them for readers that drain it. A
 /// mission has a known ceiling: what 64 KiB hold, reserved whole (D-85).
 crom::Options event_options()
@@ -110,7 +100,7 @@ GoalManager::GoalManager(crom::Component & component)
   publish_goals();
 
   read_parameters();
-  publish_navigation_state(component_.now_ns());
+  publish_navigation_state(component_.now());
 
   id_ = "easynav_system";
 }
@@ -130,15 +120,15 @@ GoalManager::read_parameters()
       update_frequency_);
     update_frequency_ = 20.0;
   }
-  update_period_ = from_seconds(1.0 / update_frequency_);
+  update_period_ = crom::Duration::from_seconds(1.0 / update_frequency_);
 }
 
 void
 GoalManager::accept_request(
   const easynav_interfaces::msg::NavigationControl & msg,
-  easynav_interfaces::msg::NavigationControl & response, std::int64_t now_ns)
+  easynav_interfaces::msg::NavigationControl & response, crom::Time now)
 {
-  nav_start_time_ = now_ns;
+  nav_start_time_ = now;
 
   component_.debug("Accepted navigation request");
 
@@ -158,7 +148,7 @@ GoalManager::accept_request(
 
 void
 GoalManager::handle_control(
-  const easynav_interfaces::msg::NavigationControl & msg, std::int64_t now_ns)
+  const easynav_interfaces::msg::NavigationControl & msg, crom::Time now)
 {
   if (msg.user_id == id_) {return;}  // Avoid self messages
 
@@ -166,7 +156,7 @@ GoalManager::handle_control(
 
   easynav_interfaces::msg::NavigationControl response;
   response = msg;
-  response.header.stamp = to_stamp(now_ns);
+  response.header.stamp = to_stamp(now);
   response.seq = msg.seq + 1;
   response.user_id = id_;
 
@@ -181,13 +171,13 @@ GoalManager::handle_control(
         response.nav_current_user_id = msg.user_id;
       } else {
         if (state_ == State::IDLE) {
-          accept_request(msg, response, now_ns);
+          accept_request(msg, response, now);
         } else {
           if (allow_preempt_goal_) {
             if (msg.user_id != current_client_id_) {
-              set_preempted(now_ns);
+              set_preempted(now);
             }
-            accept_request(msg, response, now_ns);
+            accept_request(msg, response, now);
           } else {
             component_.debug("Rejected navigation request (unable to preempt)");
 
@@ -270,14 +260,14 @@ GoalManager::handle_control(
 }
 
 void
-GoalManager::set_preempted(std::int64_t now_ns)
+GoalManager::set_preempted(crom::Time now)
 {
   goals_.goals.clear();
   ++goals_revision_;
 
   easynav_interfaces::msg::NavigationControl response;
   response = last_control_;
-  response.header.stamp = to_stamp(now_ns);
+  response.header.stamp = to_stamp(now);
   response.seq = last_control_.seq + 1;
   response.user_id = id_;
   response.type = easynav_interfaces::msg::NavigationControl::CANCELLED;
@@ -288,7 +278,7 @@ GoalManager::set_preempted(std::int64_t now_ns)
 }
 
 void
-GoalManager::end_mission(uint8_t type, const std::string & status_message, std::int64_t now_ns)
+GoalManager::end_mission(uint8_t type, const std::string & status_message, crom::Time now)
 {
   state_ = State::IDLE;
   goals_ = nav_msgs::msg::Goals();
@@ -297,7 +287,7 @@ GoalManager::end_mission(uint8_t type, const std::string & status_message, std::
 
   easynav_interfaces::msg::NavigationControl response;
   response = last_control_;
-  response.header.stamp = to_stamp(now_ns);
+  response.header.stamp = to_stamp(now);
   response.seq = last_control_.seq + 1;
   response.user_id = id_;
   response.type = type;
@@ -312,7 +302,7 @@ GoalManager::set_finished()
 {
   end_mission(
     easynav_interfaces::msg::NavigationControl::FINISHED, "Navigation succesfully finished",
-    component_.now_ns());
+    component_.now());
 }
 
 void
@@ -330,17 +320,17 @@ GoalManager::set_progress_held(bool held)
 void
 GoalManager::set_error(const std::string & reason)
 {
-  end_mission(easynav_interfaces::msg::NavigationControl::ERROR, reason, component_.now_ns());
+  end_mission(easynav_interfaces::msg::NavigationControl::ERROR, reason, component_.now());
 }
 
 void
 GoalManager::set_failed(const std::string & reason)
 {
-  end_mission(easynav_interfaces::msg::NavigationControl::FAILED, reason, component_.now_ns());
+  end_mission(easynav_interfaces::msg::NavigationControl::FAILED, reason, component_.now());
 }
 
 void
-GoalManager::handle_goal_pose(const geometry_msgs::msg::PoseStamped & msg, std::int64_t now_ns)
+GoalManager::handle_goal_pose(const geometry_msgs::msg::PoseStamped & msg, crom::Time now)
 {
   easynav_interfaces::msg::NavigationControl command;
   command.header = msg.header;
@@ -350,7 +340,7 @@ GoalManager::handle_goal_pose(const geometry_msgs::msg::PoseStamped & msg, std::
   command.goals.header = msg.header;
   command.goals.goals.push_back(msg);
 
-  handle_control(command, now_ns);
+  handle_control(command, now);
 }
 
 void
@@ -370,11 +360,11 @@ GoalManager::update(crom::Cycle & cycle)
   attend(cycle);
   // Whatever this update decided, the planner and the controller see it in this cycle.
   publish_goals();
-  publish_navigation_state(cycle.now_ns());
+  publish_navigation_state(cycle.now());
 }
 
 void
-GoalManager::publish_navigation_state(std::int64_t now_ns)
+GoalManager::publish_navigation_state(crom::Time now)
 {
   using easynav_interfaces::msg::NavigationState;
   NavigationState msg;
@@ -388,7 +378,7 @@ GoalManager::publish_navigation_state(std::int64_t now_ns)
     last.header = msg.header;
     if (last == msg) {return;}
   }
-  msg.header.stamp = to_stamp(now_ns);
+  msg.header.stamp = to_stamp(now);
   navigation_state_out_.set(msg);
   published_navigation_state_ = msg;
 }
@@ -412,7 +402,7 @@ void
 GoalManager::attend(crom::Cycle & cycle)
 {
   // The same instant for everything this update does.
-  const std::int64_t now = cycle.now_ns();
+  const crom::Time now = cycle.now();
 
   // What arrived since the last update, every message of it, oldest first.
   try {
@@ -460,7 +450,8 @@ GoalManager::attend(crom::Cycle & cycle)
   feedback.goals = goals_;
   feedback.current_pose.header = odom.header;
   feedback.current_pose.pose = odom.pose.pose;
-  feedback.navigation_time = to_duration(now - nav_start_time_);
+  feedback.navigation_time =
+    (now - nav_start_time_).to_msg<builtin_interfaces::msg::Duration>();
 
   // Copy (not reference): check_goals() below may erase the front goal, which would
   // otherwise leave this dangling.

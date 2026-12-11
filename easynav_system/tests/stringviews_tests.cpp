@@ -37,7 +37,7 @@ namespace
 nav_msgs::msg::Path path_of(std::size_t poses)
 {
   nav_msgs::msg::Path path;
-  path.header.stamp = easynav::to_stamp(12'500'000'000);
+  path.header.stamp = easynav::to_stamp(crom::Time::from_nanoseconds(12'500'000'000));
   path.header.frame_id = "map";
   for (std::size_t i = 0; i < poses; ++i) {
     geometry_msgs::msg::PoseStamped pose;

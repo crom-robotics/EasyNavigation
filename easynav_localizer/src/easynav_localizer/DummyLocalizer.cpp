@@ -32,10 +32,10 @@ void DummyLocalizer::on_initialize()
   tf_.emplace(get_component().tf_broadcaster());
 }
 
-void DummyLocalizer::tell(crom::TfBroadcaster & tf, std::int64_t now_ns)
+void DummyLocalizer::tell(crom::TfBroadcaster & tf, crom::Time now)
 {
   const auto tf_info = get_tf_info();
-  tf.send(tf_info.map_frame, tf_info.odom_frame, now_ns, crom::Transform());
+  tf.send(tf_info.map_frame, tf_info.odom_frame, now, crom::Transform());
 }
 
 void DummyLocalizer::update_rt(crom::Cycle & cycle)
@@ -43,7 +43,7 @@ void DummyLocalizer::update_rt(crom::Cycle & cycle)
   namespace chr = std::chrono;
   auto start = chr::steady_clock::now();
 
-  tell(*tf_rt_, cycle.now_ns());
+  tell(*tf_rt_, cycle.now());
 
   // Busy wait to simulate processing time
   while (chr::duration<double>(chr::steady_clock::now() - start).count() < cycle_time_rt_) {}
@@ -54,7 +54,7 @@ void DummyLocalizer::update(crom::Cycle & cycle)
   namespace chr = std::chrono;
   auto start = chr::steady_clock::now();
 
-  tell(*tf_, cycle.now_ns());
+  tell(*tf_, cycle.now());
 
   // Busy wait to simulate processing time
   while (chr::duration<double>(chr::steady_clock::now() - start).count() < cycle_time_nort_) {}

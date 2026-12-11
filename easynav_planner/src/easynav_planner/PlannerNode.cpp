@@ -151,7 +151,7 @@ PlannerNode::check_path(nav_msgs::msg::Path & path)
   }
   if (diagnostics_) {
     diagnostic_msgs::msg::DiagnosticArray array;
-    array.header.stamp = to_stamp(now_ns());
+    array.header.stamp = to_stamp(now());
     array.status.push_back(status);
     diagnostics_->set(array);
   }

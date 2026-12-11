@@ -165,16 +165,16 @@ TEST_F(LocalizerNodeTest, TheDummyLocalizerTellsWhereTheOdometryFrameIs)
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   crom::Component asker("asker", "/", Parameters().arguments());
   auto tf = asker.tf();
-  std::int64_t now_ns = 0;
+  crom::Time now;
   in_cycles(
     node, [&](crom::Cycle & cycle) {
-      now_ns = cycle.now_ns();
+      now = cycle.now();
       node.cycle_rt(cycle);
     });
   tf.update();
   const auto found = tf.latest("map", "odom");
   ASSERT_TRUE(found) << tf.why();
-  EXPECT_EQ(found->stamp_ns, now_ns) << "stamped with the time of the cycle";
+  EXPECT_EQ(found->stamp, now) << "stamped with the time of the cycle";
   EXPECT_DOUBLE_EQ(found->transform.translation[0], 0.0);
   EXPECT_DOUBLE_EQ(found->transform.rotation[3], 1.0);
 }

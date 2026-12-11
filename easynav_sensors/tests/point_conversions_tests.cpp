@@ -148,7 +148,7 @@ TEST(PointConversionsTest, APerceptionKeepsItsFrameAndItsStamp)
   easynav::PointPerception perception;
   perception.data = cloud_of({{1.0f, 0.0f, 0.0f}});
   perception.frame_id = "camera";
-  perception.stamp = 12'000'000'345;
+  perception.stamp = crom::Time::from_nanoseconds(12'000'000'345);
   const auto msg = easynav::perception_to_rosmsg(perception);
   EXPECT_EQ(msg.header.frame_id, "camera");
   EXPECT_EQ(msg.header.stamp.sec, 12);

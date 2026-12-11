@@ -36,7 +36,7 @@ namespace
 std::string stamp_of(const builtin_interfaces::msg::Time & stamp)
 {
   std::ostringstream ret;
-  ret << std::fixed << std::setprecision(3) << "{ " << to_seconds(to_ns(stamp)) << " } ";
+  ret << std::fixed << std::setprecision(3) << "{ " << to_time(stamp).seconds() << " } ";
   return ret.str();
 }
 
@@ -132,7 +132,7 @@ std::string to_text(const PointPerceptions & perceptions)
   std::ostringstream ret;
   ret << perceptions.size() << " sensors";
   for (const auto & perception : perceptions) {
-    ret << std::fixed << std::setprecision(3) << "\n\t{ " << to_seconds(perception->stamp) <<
+    ret << std::fixed << std::setprecision(3) << "\n\t{ " << perception->stamp.seconds() <<
       " } PointPerception with " << perception->data.size() << " points in frame [" <<
       perception->frame_id << "]";
   }

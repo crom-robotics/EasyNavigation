@@ -48,8 +48,8 @@ class PerceptionBase
 public:
   virtual ~PerceptionBase() = default;
 
-  /// \brief When the perception was taken: time of the domain, in nanoseconds (0: never).
-  std::int64_t stamp {0};
+  /// \brief When the perception was taken: time of the domain (zero: never).
+  crom::Time stamp;
 
   /// \brief Coordinate frame associated with the perception.
   std::string frame_id;

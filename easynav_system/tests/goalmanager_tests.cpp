@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <chrono>
 
 #include <algorithm>
 #include <cstdint>
@@ -91,7 +92,7 @@ protected:
       }, cycles);
   }
 
-  builtin_interfaces::msg::Time now() {return easynav::to_stamp(client_node1_.now_ns());}
+  builtin_interfaces::msg::Time now() {return easynav::to_stamp(client_node1_.now());}
 
   // A goal 5 m ahead, stamped now.
   PoseStamped goal_ahead()
@@ -434,7 +435,7 @@ TEST(GoalManagerTolerances, the_tolerances_of_its_parameters_are_on_the_navigati
   EXPECT_DOUBLE_EQ(told.get()->position_tolerance, 0.3);
   EXPECT_DOUBLE_EQ(told.get()->height_tolerance, 0.4);
   EXPECT_DOUBLE_EQ(told.get()->angle_tolerance, 0.5);
-  EXPECT_GT(easynav::to_ns(told.get()->header.stamp), 0);
+  EXPECT_GT(easynav::to_time(told.get()->header.stamp), crom::Time());
 }
 
 TEST_F(GoalManagerTestCase, simple_nav_node)
@@ -969,14 +970,14 @@ TEST_F(GoalManagerInfoTest, GoalsRevisionIgnoresStamps)
   spin();
   EXPECT_EQ(gm_server_.get_goals_revision(), idle) << "idle cycles change nothing";
 
-  const std::int64_t now_ns = client_node1_.now_ns();
-  const std::vector<std::pair<std::string, std::int64_t>> stamps = {
-    {"a day ahead", now_ns + easynav::from_seconds(86400.0)},
-    {"zero", 0},
-    {"in the past", now_ns - easynav::from_seconds(1.0)}};
+  const crom::Time now = client_node1_.now();
+  const std::vector<std::pair<std::string, crom::Time>> stamps = {
+    {"a day ahead", now + std::chrono::hours(24)},
+    {"zero", crom::Time()},
+    {"in the past", now - std::chrono::seconds(1)}};
   double x = 0.0;
-  for (const auto & [name, stamp_ns] : stamps) {
-    const auto stamp = easynav::to_stamp(stamp_ns);
+  for (const auto & [name, at] : stamps) {
+    const auto stamp = easynav::to_stamp(at);
     x += 1.0;
     gm_client_.reset();
     nav_msgs::msg::Goals goals;
