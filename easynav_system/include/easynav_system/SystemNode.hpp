@@ -37,6 +37,7 @@
 #include "easynav_sensors/SensorsNode.hpp"
 #include "easynav_system/GoalManager.hpp"
 #include "easynav_system/StringViews.hpp"
+#include "std_msgs/msg/string.hpp"
 
 namespace easynav
 {
@@ -85,6 +86,10 @@ class SystemNode : public crom::Component, public SystemActions
 public:
   /// @brief The name of the cycles of this node that attend the goals.
   static constexpr char kGoalsCycle[] = "goals";
+
+  /// @brief The name of the cycles of this node that supervise the run (its main cycles
+  /// drive the life cycle of EasyNav: see run()).
+  static constexpr char kSuperviseCycle[] = "supervise";
 
   /// @brief The name of the cycles of this node that write the text of what EasyNav knows,
   /// "<topic>/stringview", "stringview_freq" times per second (0: never).
@@ -165,13 +170,15 @@ private:
   // A stage cannot run more often than its loop: reports every rate that would.
   bool check_stage_rates();
 
-  // The step of the main cycles of this node: supervision.
+  // The step of the supervision cycles of this node.
   void supervise(crom::Cycle & cycle);
 
-  crom::SequenceReport run_rt(bool realtime);
-
-  // The slow loop, at slow_freq: the plugins whose work takes long.
-  crom::SequenceReport run_slow();
+  // The stages of the three loops, each run by CROM in a thread of its own (D-87): the
+  // real-time one at rt_freq, the main one at freq (supervision, sensors, goals) and the
+  // slow one at slow_freq (the plugins whose work takes long).
+  void add_rt_stages(crom::Loop & loop);
+  void add_main_stages(crom::Loop & loop);
+  void add_slow_stages(crom::Loop & loop);
 
   // Declared first: the nodes below are destroyed before it.
 
@@ -201,16 +208,16 @@ private:
   std::string shutdown_reason_;
   mutable std::mutex shutdown_reason_mutex_;
 
-  // A mission abort asked by the recovery system, from its loop (slow or real time); the
-  // goals stage applies it in its own loop: the mission is only touched from there.
-  std::mutex abort_mutex_;
-  std::optional<std::string> abort_reason_;
+  // A mission abort asked by the recovery system, from its loop (slow or real time), to
+  // the goals stage, which applies it in its own loop: the mission is only touched from
+  // there. A mailbox of CROM: sending never waits, not even in real time, and nothing is
+  // lost in silence (D-87).
+  crom::Mailbox<std_msgs::msg::String> aborts_{"aborts", 8, std_msgs::msg::String{}, 512};
+  crom::MailboxSender<std_msgs::msg::String> abort_sender_{aborts_.sender()};
+  crom::MailboxReceiver<std_msgs::msg::String> abort_receiver_{aborts_.receiver()};
 
   // In the goals stage: the abort asked meanwhile, if any.
   void apply_abort_request();
-
-  // Tells the real-time loop to end when the other one did.
-  std::atomic<bool> stop_ {false};
 };
 
 }  // namespace easynav

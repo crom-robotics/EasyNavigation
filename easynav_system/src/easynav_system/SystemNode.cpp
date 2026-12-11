@@ -18,7 +18,6 @@
 #include <set>
 #include <sstream>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -273,97 +272,97 @@ SystemNode::supervise(crom::Cycle & cycle)
   }
 }
 
-crom::SequenceReport
-SystemNode::run_rt(bool realtime)
+void
+SystemNode::add_rt_stages(crom::Loop & loop)
 {
   auto & sensors = *sensors_node_;
   auto & localizer = *localizer_node_;
   auto & controller = *controller_node_;
   auto & recovery = *recovery_node_;
 
-  crom::Sequence sequence;
-  sequence.add(
+  loop.add(
     sensors, crom::Inputs(), [&](crom::Cycle & cycle) {
-      if (stop_) {
-        cycle.stop();
-      }
       sensors.cycle_rt(cycle);
     }).cycle(kRealTimeCycle);
-  sequence.add(
+  loop.add(
     localizer, crom::Inputs(), [&](crom::Cycle & cycle) {
       localizer.cycle_rt(cycle);
     }).cycle(kRealTimeCycle).hz(localizer.get_rt_frequency());
   // It computes only with a recent robot pose, and recent perceptions if asked for: its
   // freshness contracts.
-  sequence.add(
+  loop.add(
     controller, crom::Inputs(controller.pose_contract(), controller.perceptions_contract()),
     [&](crom::Cycle & cycle) {
       controller.cycle_rt(cycle);
     }).cycle(kRealTimeCycle).hz(controller.get_rt_frequency());
   // The recovery system may take over or override the command before it is published.
-  sequence.add(
+  loop.add(
     recovery, crom::Inputs(), [&](crom::Cycle & cycle) {
       recovery.cycle_rt(cycle);
     }).cycle(kRealTimeCycle).hz(recovery.get_rt_frequency());
   // Selected, smoothed within the robot limits, and published.
-  sequence.add(
+  loop.add(
     controller, crom::Inputs(), [&](crom::Cycle & cycle) {
       controller.publish_cmd_vel_rt(cycle);
     }).cycle(ControllerNode::kCommandCycle);
-
-  auto schedule = crom::Schedule::hz(rt_freq_);
-  // The signals are for the thread that started EasyNav.
-  schedule.handle_signals(false);
-  if (realtime) {
-    schedule.realtime(crom::Realtime::IfPermitted);
-  }
-  return sequence.run(schedule);
 }
 
-crom::SequenceReport
-SystemNode::run_slow()
+void
+SystemNode::add_main_stages(crom::Loop & loop)
 {
-  crom::Sequence sequence;
-  sequence.add(
-    *localizer_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
-      if (stop_) {
-        cycle.stop();
+  loop.add(
+    *this, crom::Inputs(), [&](crom::Cycle & cycle) {
+      supervise(cycle);
+    }).cycle(kSuperviseCycle);
+  loop.add(
+    *sensors_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
+      sensors_node_->cycle(cycle);
+    });
+  // The receiver of the aborts is this stage's: the mission is touched only here.
+  loop.add(
+    *this, crom::Inputs(abort_receiver_), [&](crom::Cycle & cycle) {
+      apply_abort_request();
+      if (goal_manager_) {
+        goal_manager_->update(cycle);
       }
+    }).cycle(kGoalsCycle);
+}
+
+void
+SystemNode::add_slow_stages(crom::Loop & loop)
+{
+  loop.add(
+    *localizer_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
       localizer_node_->cycle(cycle);
     }).hz(localizer_node_->get_frequency());
-  sequence.add(
+  loop.add(
     *maps_manager_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
       maps_manager_node_->cycle(cycle);
     }).hz(maps_manager_node_->get_frequency());
-  sequence.add(
+  loop.add(
     *planner_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
       planner_node_->cycle(cycle);
     }).hz(planner_node_->get_frequency());
   // Last: the recovery system diagnoses what the cycle above just produced.
-  sequence.add(
+  loop.add(
     *recovery_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
       recovery_node_->cycle(cycle);
     }).hz(recovery_node_->get_frequency());
   // For people, after everything: what each topic says, as text.
   if (stringview_freq_ > 0.0) {
-    sequence.add(
+    loop.add(
       *this, crom::Inputs(), [&](crom::Cycle & cycle) {
         if (views_) {
           views_->update(cycle);
         }
       }).cycle(kViewsCycle).hz(stringview_freq_);
   }
-  auto schedule = crom::Schedule::hz(slow_freq_);
-  // The signals are for the thread that started EasyNav.
-  schedule.handle_signals(false);
-  return sequence.run(schedule);
 }
 
 SystemNode::Result
 SystemNode::run(std::optional<std::uint64_t> max_cycles)
 {
   Result result;
-  stop_ = false;
 
   // Before anything runs: what is wrong in the configuration is told, all of it.
   const bool parameters_valid = check_system_parameters();
@@ -373,10 +372,6 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
     return result;
   }
   const bool realtime = param("use_real_time", true).get();
-
-  // Why it ended otherwise, and what a loop threw.
-  std::string failure;
-  std::exception_ptr rt_exception, slow_exception, exception;
 
   if (state() == crom::State::Finalized) {
     result.ok = false;
@@ -399,88 +394,53 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
     return result;
   }
 
-  std::thread rt_thread([&] {
-      try {
-        result.rt = run_rt(realtime);
-      } catch (...) {
-        rt_exception = std::current_exception();
-        // Without its real-time loop EasyNav does not go on.
-        crom::request_shutdown();
-      }
-    });
-  // The slow work in a loop of its own: it never delays the fast one.
-  std::thread slow_thread([&] {
-      try {
-        result.slow = run_slow();
-      } catch (...) {
-        slow_exception = std::current_exception();
-        crom::request_shutdown();
-      }
-    });
+  // Three loops, each in a thread CROM makes; nobody here writes a thread (D-87). When one
+  // ends, the others end with it.
+  auto rt_schedule = crom::Schedule::hz(rt_freq_);
+  if (realtime) {
+    rt_schedule.realtime(crom::Realtime::IfPermitted);
+  }
+  crom::Loop rt("rt", rt_schedule);
+  add_rt_stages(rt);
+  auto main_schedule = crom::Schedule::hz(freq_);
+  if (max_cycles) {
+    main_schedule.max_cycles(*max_cycles);
+  }
+  crom::Loop main("main", main_schedule);
+  add_main_stages(main);
+  // The slow work in a loop of its own: it never delays the others.
+  crom::Loop slow("slow", crom::Schedule::hz(slow_freq_));
+  add_slow_stages(slow);
 
+  std::string failure;
   try {
-    crom::Sequence sequence;
-    // From here on the life cycle is asked from outside (`crom lifecycle set`).
-    sequence.add(
-      *this, crom::Inputs(), [&](crom::Cycle & cycle) {supervise(cycle);},
-      [&](crom::Transition transition) {
-        if (transition == crom::Transition::Shutdown) {
-          // Shut down from outside: there is nothing left to run.
-          crom::request_shutdown();
-        }
-        return on_transition(transition);
-      });
-    sequence.add(
-      *sensors_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
-        sensors_node_->cycle(cycle);
-      });
-    sequence.add(
-      *this, crom::Inputs(), [&](crom::Cycle & cycle) {
-        apply_abort_request();
-        if (goal_manager_) {
-          goal_manager_->update(cycle);
-        }
-      }).cycle(kGoalsCycle);
-
-    auto schedule = crom::Schedule::hz(freq_);
-    if (max_cycles) {
-      schedule.max_cycles(*max_cycles);
-    }
-    result.nort = sequence.run(schedule);
+    // This thread drives the life cycle, asked from outside from here on (`crom lifecycle
+    // set`): no step of any loop is in progress while a transition is made, and a loop in
+    // real time never waits for one.
+    const auto reports = crom::run(
+      *this, {}, {&rt, &main, &slow}, crom::State::Active,
+      [this](crom::Transition transition) {return on_transition(transition);});
+    result.rt = reports.loops[0];
+    result.nort = reports.loops[1];
+    result.slow = reports.loops[2];
+  } catch (const std::exception & e) {
+    failure = e.what();
   } catch (...) {
-    exception = std::current_exception();
+    failure = "unknown exception";
   }
 
-  // However this loop ended, the others end too, and then the robot is left stopped: the
-  // controller brakes it when it is shut down.
-  stop_ = true;
-  crom::request_shutdown();
-  rt_thread.join();
-  slow_thread.join();
-  crom::clear_shutdown();
+  // However the loops ended, the robot is left stopped: the controller brakes it when it
+  // is shut down.
   if (state() != crom::State::Finalized) {
     make_transition(*this, crom::Transition::Shutdown);
   }
 
   if (result.rt.whole.realtime) {
     info("The real-time loop ran with priority %d", *result.rt.whole.realtime);
-  } else if (realtime && !rt_exception) {
+  } else if (realtime && failure.empty()) {
     warn(
       "The real-time loop ran without real-time scheduling: the system does not allow it "
       "(ulimit -r, ulimit -l)");
-  }
-
-  for (const auto & thrown : {exception, rt_exception, slow_exception}) {
-    if (!thrown || !failure.empty()) {
-      continue;
-    }
-    try {
-      std::rethrow_exception(thrown);
-    } catch (const std::exception & e) {
-      failure = e.what();
-    } catch (...) {
-      failure = "unknown exception";
-    }
   }
   if (failure.empty() && is_shutdown_requested()) {
     failure = get_shutdown_reason();
@@ -500,22 +460,26 @@ SystemNode::get_shutdown_reason() const
 void
 SystemNode::abort_mission(const std::string & reason)
 {
-  // Asked from the loop of the recovery system: kept for the goals stage, the only one
-  // that touches the mission. The first reason is the one told.
-  std::lock_guard<std::mutex> lock(abort_mutex_);
-  if (!abort_reason_) {
-    abort_reason_ = reason;
+  // Asked from the loop of the recovery system (slow or real time): sent to the goals
+  // stage, the only one that touches the mission. Never waits.
+  std_msgs::msg::String message;
+  message.data = reason;
+  if (!abort_sender_.send(message)) {
+    error("Mission abort not delivered (too many at once): %s", reason.c_str());
   }
 }
 
 void
 SystemNode::apply_abort_request()
 {
+  // The first reason is the one told; the others arrived for the same mission.
   std::optional<std::string> reason;
-  {
-    std::lock_guard<std::mutex> lock(abort_mutex_);
-    reason.swap(abort_reason_);
-  }
+  abort_receiver_.drain(
+    [&](const std_msgs::msg::String & message) {
+      if (!reason) {
+        reason = message.data;
+      }
+    });
   if (reason && goal_manager_ && goal_manager_->get_state() == GoalManager::State::ACTIVE) {
     error("Mission aborted by recovery: %s", reason->c_str());
     goal_manager_->set_error(*reason);

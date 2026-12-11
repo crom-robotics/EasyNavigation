@@ -20,7 +20,9 @@
 #
 # Starts a Zenoh router of its own, Gazebo without a window, and EasyNav; sends the goal
 # (3, 1 by default) and follows the Kobuki until it arrives; stops everything it started.
-# Logs go to ~/.cache/easynav_e2e.
+# Logs go to ~/.cache/easynav_e2e. E2E_CROMD=<path> runs another cromd (to find which one
+# broke something); E2E_ENV="VAR=value ..." adds variables (CROM_STATS_PERIOD=10: the
+# counters of the gateway in its log).
 
 set -u
 WS=$(cd "${1:?the workspace}" && pwd)
@@ -44,7 +46,7 @@ done
 ENV="source /opt/ros/rolling/setup.bash && source $WS/install/setup.bash && \
 export ROS_DOMAIN_ID=$DOMAIN RMW_IMPLEMENTATION=rmw_zenoh_cpp \
 ZENOH_CONFIG_OVERRIDE='connect/endpoints=[\"tcp/127.0.0.1:$PORT\"];scouting/multicast/enabled=false' \
-CROM_ZENOH_ROUTER=tcp/127.0.0.1:$PORT"
+CROM_ZENOH_ROUTER=tcp/127.0.0.1:$PORT${E2E_CROMD:+ CROM_CROMD=$E2E_CROMD}${E2E_ENV:+ $E2E_ENV}"
 
 PGIDS=()
 start() {  # name, command
@@ -81,6 +83,10 @@ RESULT=$(env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin bash -c \
   2>&1 | tee "$WORK/goal.log" | tail -1)
 echo "$RESULT"
 env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom ps" > "$WORK/crom_ps.txt" 2>&1
+# What CROM knows of the topics the robot depends on: a run that does not move says why.
+for topic in /scan_raw /odom /clock /cmd_vel; do
+  env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom topic info $topic"
+done > "$WORK/topics.txt" 2>&1
 case "$RESULT" in
   *"arrived=True"*) echo "EasyNav on CROM: the Kobuki reached the goal"; exit 0 ;;
   *) echo "EasyNav on CROM: the goal was not reached (logs in $WORK)"; exit 1 ;;
