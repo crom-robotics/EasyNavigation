@@ -84,7 +84,7 @@ RESULT=$(env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin bash -c \
 echo "$RESULT"
 env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom ps" > "$WORK/crom_ps.txt" 2>&1
 # What CROM knows of the topics the robot depends on: a run that does not move says why.
-for topic in /scan_raw /odom /clock /cmd_vel; do
+for topic in /scan_raw /odom /clock /cmd_vel /odometry/filtered /perceptions/points; do
   env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom topic info $topic"
 done > "$WORK/topics.txt" 2>&1
 case "$RESULT" in

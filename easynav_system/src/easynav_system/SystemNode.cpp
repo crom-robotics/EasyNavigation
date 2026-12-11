@@ -400,6 +400,8 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
   if (realtime) {
     rt_schedule.realtime(crom::Realtime::IfPermitted);
   }
+  // A stage held for want of fresh data is never silent: which input, and since when.
+  rt_schedule.on_stale(crom::Miss::Warn, 15);
   crom::Loop rt("rt", rt_schedule);
   add_rt_stages(rt);
   auto main_schedule = crom::Schedule::hz(freq_);
