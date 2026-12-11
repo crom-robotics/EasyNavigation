@@ -18,9 +18,9 @@
 #include <iterator>
 #include <utility>
 
-#include "diagnostic_msgs/msg/diagnostic_status.hpp"
-#include "diagnostic_msgs/msg/diagnostic_array.hpp"
-#include "nav_msgs/msg/path.hpp"
+#include "crom/diagnostic_msgs/msg/diagnostic_status.hpp"
+#include "crom/diagnostic_msgs/msg/diagnostic_array.hpp"
+#include "crom/nav_msgs/msg/path.hpp"
 
 #include "easynav_common/Time.hpp"
 #include "easynav_planner/PlannerNode.hpp"
@@ -62,9 +62,9 @@ PlannerNode::on_configure()
 {
   if (!planner_.configure()) {return false;}
   diagnostics_.emplace(
-    connect_out<diagnostic_msgs::msg::DiagnosticArray>("diagnostics"));
+    connect_out<crom::diagnostic_msgs::msg::DiagnosticArray>("diagnostics"));
   plan_.emplace(
-    connect_out<nav_msgs::msg::Path>("plan",
+    connect_out<crom::nav_msgs::msg::Path>("plan",
       // Bounded and reserved whole: the real-time controller reads it (D-85).
       crom::Options::with_capacity(kPlanCapacity).as_fixed()));
   return true;
@@ -92,14 +92,14 @@ PlannerNode::cycle(crom::Cycle & cycle)
 }
 
 void
-PlannerNode::give(nav_msgs::msg::Path path)
+PlannerNode::give(crom::nav_msgs::msg::Path path)
 {
   check_path(path);
   publish(path);
 }
 
 void
-PlannerNode::publish(const nav_msgs::msg::Path & path)
+PlannerNode::publish(const crom::nav_msgs::msg::Path & path)
 {
   if (!plan_) {return;}
   try {
@@ -112,18 +112,18 @@ PlannerNode::publish(const nav_msgs::msg::Path & path)
         "Path of %zu poses not published on /plan (%s): controllers stop", path.poses.size(),
           e.what());
     }
-    nav_msgs::msg::Path empty;
+    crom::nav_msgs::msg::Path empty;
     empty.header = path.header;
     plan_->set(empty);
   }
 }
 
 void
-PlannerNode::check_path(nav_msgs::msg::Path & path)
+PlannerNode::check_path(crom::nav_msgs::msg::Path & path)
 {
-  using diagnostic_msgs::msg::DiagnosticStatus;
+  using crom::diagnostic_msgs::msg::DiagnosticStatus;
   const bool finite = std::all_of(
-    path.poses.begin(), path.poses.end(), [](const geometry_msgs::msg::PoseStamped & p) {
+    path.poses.begin(), path.poses.end(), [](const crom::geometry_msgs::msg::PoseStamped & p) {
       const auto & q = p.pose;
       const double values[] = {q.position.x, q.position.y, q.position.z, q.orientation.x,
         q.orientation.y, q.orientation.z, q.orientation.w};
@@ -150,7 +150,7 @@ PlannerNode::check_path(nav_msgs::msg::Path & path)
     error(status.message);
   }
   if (diagnostics_) {
-    diagnostic_msgs::msg::DiagnosticArray array;
+    crom::diagnostic_msgs::msg::DiagnosticArray array;
     array.header.stamp = to_stamp(now());
     array.status.push_back(status);
     diagnostics_->set(array);

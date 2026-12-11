@@ -21,12 +21,12 @@
 
 #include "gtest/gtest.h"
 
-#include "sensor_msgs/msg/point_field.hpp"
+#include "crom/sensor_msgs/msg/point_field.hpp"
 
 #include "easynav_sensors/types/PointPerception.hpp"
 
-using sensor_msgs::msg::PointCloud2;
-using sensor_msgs::msg::PointField;
+using crom::sensor_msgs::msg::PointCloud2;
+using crom::sensor_msgs::msg::PointField;
 
 namespace
 {
@@ -84,7 +84,7 @@ std::string refusal(const PointCloud2 & msg)
 
 TEST(PointConversionsTest, AScanBecomesPointsInItsPlane)
 {
-  sensor_msgs::msg::LaserScan scan;
+  crom::sensor_msgs::msg::LaserScan scan;
   scan.header.frame_id = "laser";
   scan.angle_min = 0.0f;
   scan.angle_increment = static_cast<float>(std::acos(-1.0) / 2.0);

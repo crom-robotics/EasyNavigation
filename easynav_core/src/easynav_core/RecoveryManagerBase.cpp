@@ -34,9 +34,9 @@ void
 RecoveryManagerBase::initialize(crom::Component & component, const std::string & plugin_name)
 {
   takeover_out_.emplace(
-    component.connect_out<geometry_msgs::msg::TwistStamped>(kTakeoverVelocityTopic));
+    component.connect_out<crom::geometry_msgs::msg::TwistStamped>(kTakeoverVelocityTopic));
   override_out_.emplace(
-    component.connect_out<geometry_msgs::msg::TwistStamped>(kOverrideVelocityTopic));
+    component.connect_out<crom::geometry_msgs::msg::TwistStamped>(kOverrideVelocityTopic));
   MethodBase::initialize(component, plugin_name);
 }
 
@@ -69,7 +69,7 @@ RecoveryManagerBase::internal_update_rt(crom::Cycle & cycle)
         "Exception in update_rt() of recovery manager [%s]: %s -- failing safe (stopping)",
         get_plugin_name().c_str(), e.what());
     }
-    geometry_msgs::msg::TwistStamped stop;
+    crom::geometry_msgs::msg::TwistStamped stop;
     stop.header.stamp = to_stamp(cycle.now());
     stop.header.frame_id = get_tf_info().robot_frame;
     override_velocity(stop);
@@ -78,14 +78,14 @@ RecoveryManagerBase::internal_update_rt(crom::Cycle & cycle)
 }
 
 void
-RecoveryManagerBase::command_velocity(const geometry_msgs::msg::TwistStamped & cmd)
+RecoveryManagerBase::command_velocity(const crom::geometry_msgs::msg::TwistStamped & cmd)
 {
   if (!takeover_out_) {throw std::runtime_error("the recovery manager was not initialized");}
   takeover_out_->set(cmd);
 }
 
 void
-RecoveryManagerBase::override_velocity(const geometry_msgs::msg::TwistStamped & cmd)
+RecoveryManagerBase::override_velocity(const crom::geometry_msgs::msg::TwistStamped & cmd)
 {
   if (!override_out_) {throw std::runtime_error("the recovery manager was not initialized");}
   override_out_->set(cmd);

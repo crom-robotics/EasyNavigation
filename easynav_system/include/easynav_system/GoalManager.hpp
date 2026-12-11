@@ -26,12 +26,12 @@
 
 #include "crom/crom.hpp"
 
-#include "easynav_interfaces/msg/navigation_control.hpp"
-#include "easynav_interfaces/msg/goal_manager_info.hpp"
-#include "easynav_interfaces/msg/navigation_state.hpp"
-#include "geometry_msgs/msg/pose_stamped.hpp"
-#include "nav_msgs/msg/goals.hpp"
-#include "nav_msgs/msg/odometry.hpp"
+#include "crom/easynav_interfaces/msg/navigation_control.hpp"
+#include "crom/easynav_interfaces/msg/goal_manager_info.hpp"
+#include "crom/easynav_interfaces/msg/navigation_state.hpp"
+#include "crom/geometry_msgs/msg/pose_stamped.hpp"
+#include "crom/nav_msgs/msg/goals.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
 
 namespace easynav
 {
@@ -84,7 +84,7 @@ public:
    * @brief Get current goals.
    * @return Goals message.
    */
-  [[nodiscard]] inline nav_msgs::msg::Goals get_goals() const {return goals_;}
+  [[nodiscard]] inline crom::nav_msgs::msg::Goals get_goals() const {return goals_;}
 
   /**
    * @brief Revision of the goals: it changes whenever they do (new request, goal reached,
@@ -152,13 +152,13 @@ public:
    * @param goal_tolerance Maximum allowed error for the goal position and orientation.
    */
   void check_goals(
-    const geometry_msgs::msg::Pose & current_pose,
+    const crom::geometry_msgs::msg::Pose & current_pose,
     const GoalTolerance & goal_tolerance
   );
 
 private:
   /// @brief Sends a control message; one that cannot be sent is told in the log.
-  void tell(const easynav_interfaces::msg::NavigationControl & msg);
+  void tell(const crom::easynav_interfaces::msg::NavigationControl & msg);
 
   /// @brief Component of the system (outlives the manager).
   crom::Component & component_;
@@ -167,25 +167,25 @@ private:
   GoalTolerance goal_tolerance_ {};
 
   /// @brief Currently active goals.
-  nav_msgs::msg::Goals goals_;
+  crom::nav_msgs::msg::Goals goals_;
 
   /// @brief Incremented on every change of goals_ (see get_goals_revision()).
   uint64_t goals_revision_ {0};
 
   /// @brief Control responses (events: it keeps its last messages for whoever drains).
-  crom::Out<easynav_interfaces::msg::NavigationControl> control_out_;
+  crom::Out<crom::easynav_interfaces::msg::NavigationControl> control_out_;
 
   /// @brief External goal control commands.
-  crom::In<easynav_interfaces::msg::NavigationControl> control_in_;
+  crom::In<crom::easynav_interfaces::msg::NavigationControl> control_in_;
 
   /// @brief Pose-stamped goals (GUI or RViz).
-  crom::In<geometry_msgs::msg::PoseStamped> goal_pose_in_;
+  crom::In<crom::geometry_msgs::msg::PoseStamped> goal_pose_in_;
 
   /// @brief Internal info.
-  crom::Out<easynav_interfaces::msg::GoalManagerInfo> info_out_;
+  crom::Out<crom::easynav_interfaces::msg::GoalManagerInfo> info_out_;
 
   /// @brief Last navigation control message received, or feedback sent.
-  easynav_interfaces::msg::NavigationControl last_control_;
+  crom::easynav_interfaces::msg::NavigationControl last_control_;
 
   /// @brief My ID.
   std::string id_;
@@ -213,14 +213,14 @@ private:
 
   /// @brief Handle new goal request and populate the response.
   void accept_request(
-    const easynav_interfaces::msg::NavigationControl & msg,
-    easynav_interfaces::msg::NavigationControl & response, crom::Time now);
+    const crom::easynav_interfaces::msg::NavigationControl & msg,
+    crom::easynav_interfaces::msg::NavigationControl & response, crom::Time now);
 
   /// @brief Attends a control message that arrived.
-  void handle_control(const easynav_interfaces::msg::NavigationControl & msg, crom::Time now);
+  void handle_control(const crom::easynav_interfaces::msg::NavigationControl & msg, crom::Time now);
 
   /// @brief Attends a goal pose that arrived: a request of its own.
-  void handle_goal_pose(const geometry_msgs::msg::PoseStamped & msg, crom::Time now);
+  void handle_goal_pose(const crom::geometry_msgs::msg::PoseStamped & msg, crom::Time now);
 
   /// @brief Mark current goal as preempted.
   void set_preempted(crom::Time now);
@@ -239,20 +239,20 @@ private:
   std::atomic<bool> progress_held_ {false};
 
   /// @brief What the rest of the navigation is told: "navigation_state", on any change.
-  crom::Out<easynav_interfaces::msg::NavigationState> navigation_state_out_;
+  crom::Out<crom::easynav_interfaces::msg::NavigationState> navigation_state_out_;
 
   /// @brief What was last published on "navigation_state"; nothing yet at first.
-  std::optional<easynav_interfaces::msg::NavigationState> published_navigation_state_;
+  std::optional<crom::easynav_interfaces::msg::NavigationState> published_navigation_state_;
 
   /// @brief Publishes state, pause and tolerances on "navigation_state" if they changed.
   void publish_navigation_state(crom::Time now);
 
 
   /// @brief The goals, for the planner: "goals", published whenever they change.
-  crom::Out<nav_msgs::msg::Goals> goals_out_;
+  crom::Out<crom::nav_msgs::msg::Goals> goals_out_;
 
   /// @brief Where the robot is: "odometry/filtered".
-  crom::In<nav_msgs::msg::Odometry> robot_pose_in_;
+  crom::In<crom::nav_msgs::msg::Odometry> robot_pose_in_;
 
   /// @brief Revision of goals_ last published on "goals"; none yet at first.
   std::optional<uint64_t> published_goals_revision_;
@@ -264,7 +264,7 @@ private:
   void attend(crom::Cycle & cycle);
 
   /// @brief Latest GoalManagerInfo, updated every active cycle (published throttled).
-  easynav_interfaces::msg::GoalManagerInfo info_;
+  crom::easynav_interfaces::msg::GoalManagerInfo info_;
 
   /// @brief A mission was accepted and its end (IDLE info) not yet published.
   bool info_final_pending_ {false};

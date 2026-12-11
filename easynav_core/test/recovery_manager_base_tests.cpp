@@ -20,7 +20,7 @@
 
 #include "gtest/gtest.h"
 
-#include "geometry_msgs/msg/twist_stamped.hpp"
+#include "crom/geometry_msgs/msg/twist_stamped.hpp"
 
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
@@ -59,9 +59,9 @@ public:
   int updates_rt {0};
   crom::Time last_now;
 
-  geometry_msgs::msg::TwistStamped twist(double vx, double wz)
+  crom::geometry_msgs::msg::TwistStamped twist(double vx, double wz)
   {
-    geometry_msgs::msg::TwistStamped cmd;
+    crom::geometry_msgs::msg::TwistStamped cmd;
     cmd.twist.linear.x = vx;
     cmd.twist.angular.z = wz;
     return cmd;
@@ -127,7 +127,7 @@ protected:
   crom::Time cycle_now_;
 
   // What the controller node takes: each proposal once.
-  using Twist = geometry_msgs::msg::TwistStamped;
+  using Twist = crom::geometry_msgs::msg::TwistStamped;
   static std::optional<Twist> take(crom::In<Twist> & in)
   {
     if (!in.updated()) {return std::nullopt;}
@@ -193,7 +193,7 @@ TEST_F(RecoveryManagerBaseTest, AnExceptionInUpdateRtStopsTheRobot)
 
   auto stop = take(override_);
   ASSERT_TRUE(stop.has_value());
-  EXPECT_EQ(stop->twist, geometry_msgs::msg::Twist());
+  EXPECT_EQ(stop->twist, crom::geometry_msgs::msg::Twist());
   EXPECT_EQ(stop->header.frame_id, "base");
   // Stamped with the time of the cycle it happened in.
   EXPECT_EQ(easynav::to_time(stop->header.stamp), cycle_now_);

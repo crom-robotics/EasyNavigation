@@ -21,7 +21,7 @@
 #include <utility>
 #include <vector>
 
-#include "geometry_msgs/msg/twist_stamped.hpp"
+#include "crom/geometry_msgs/msg/twist_stamped.hpp"
 
 #include "easynav_common/InternalTopics.hpp"
 #include "easynav_common/TFInfo.hpp"
@@ -44,7 +44,7 @@ constexpr double kStopPeriod = 0.02;
 constexpr double kStopMargin = 0.2;
 
 /// @brief Whether every component of \p t is exactly zero.
-bool is_zero(const geometry_msgs::msg::Twist & t)
+bool is_zero(const crom::geometry_msgs::msg::Twist & t)
 {
   return t.linear.x == 0.0 && t.linear.y == 0.0 && t.linear.z == 0.0 && t.angular.x == 0.0 &&
          t.angular.y == 0.0 && t.angular.z == 0.0;
@@ -72,7 +72,7 @@ std::vector<std::pair<std::string, double RobotLimits::*>> limit_fields()
 }
 
 /// @brief Whether every component of \p t is a finite number.
-bool is_finite(const geometry_msgs::msg::Twist & t)
+bool is_finite(const crom::geometry_msgs::msg::Twist & t)
 {
   return std::isfinite(t.linear.x) && std::isfinite(t.linear.y) && std::isfinite(t.linear.z) &&
          std::isfinite(t.angular.x) && std::isfinite(t.angular.y) && std::isfinite(t.angular.z);
@@ -81,9 +81,9 @@ bool is_finite(const geometry_msgs::msg::Twist & t)
 
 ControllerNode::ControllerNode(const NodeArguments & arguments)
 : crom::Component(make_component("controller_node", arguments)),
-  pose_contract_(connect<nav_msgs::msg::Odometry>("odometry/filtered", internal_input())),
+  pose_contract_(connect<crom::nav_msgs::msg::Odometry>("odometry/filtered", internal_input())),
   perceptions_contract_(
-    connect<sensor_msgs::msg::PointCloud2>("perceptions/points", internal_input())),
+    connect<crom::sensor_msgs::msg::PointCloud2>("perceptions/points", internal_input())),
   controller_(*this, "easynav_core", "easynav::ControllerMethodBase", "controller_types")
 {
   read_parameters();
@@ -139,16 +139,16 @@ ControllerNode::on_configure()
   vel_pub_stamped_.reset();
   if (use_cmd_vel_stamped_) {
     vel_pub_stamped_.emplace(
-      connect_out<geometry_msgs::msg::TwistStamped>("cmd_vel_stamped"));
+      connect_out<crom::geometry_msgs::msg::TwistStamped>("cmd_vel_stamped"));
   } else {
-    vel_pub_.emplace(connect_out<geometry_msgs::msg::Twist>("cmd_vel"));
+    vel_pub_.emplace(connect_out<crom::geometry_msgs::msg::Twist>("cmd_vel"));
   }
   takeover_in_.emplace(
-    connect<geometry_msgs::msg::TwistStamped>(kTakeoverVelocityTopic, internal_input()));
+    connect<crom::geometry_msgs::msg::TwistStamped>(kTakeoverVelocityTopic, internal_input()));
   override_in_.emplace(
-    connect<geometry_msgs::msg::TwistStamped>(kOverrideVelocityTopic, internal_input()));
+    connect<crom::geometry_msgs::msg::TwistStamped>(kOverrideVelocityTopic, internal_input()));
   navigation_in_.emplace(
-    connect<easynav_interfaces::msg::NavigationState>("navigation_state", internal_input()));
+    connect<crom::easynav_interfaces::msg::NavigationState>("navigation_state", internal_input()));
 
   // The robot was left stopped (see stop_robot()).
   smoother_.reset();
@@ -202,7 +202,7 @@ ControllerNode::on_shutdown()
   on_cleanup();
 }
 
-std::optional<geometry_msgs::msg::TwistStamped>
+std::optional<crom::geometry_msgs::msg::TwistStamped>
 ControllerNode::cycle_rt(crom::Cycle & cycle)
 {
   // get() returns a copy, so the plugin stays alive for this call even if
@@ -256,7 +256,7 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
     if (rarely()) {
       error("A velocity command that is not finite was discarded: stopping");
     }
-    selection.cmd.twist = geometry_msgs::msg::Twist();
+    selection.cmd.twist = crom::geometry_msgs::msg::Twist();
     selection.smooth = true;
     selection.fresh = true;
     mux_.reset();
@@ -278,7 +278,7 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
     if (rarely()) {
       warn("The controller is held (its robot pose is too old): stopping the robot");
     }
-    selection.cmd.twist = geometry_msgs::msg::Twist();
+    selection.cmd.twist = crom::geometry_msgs::msg::Twist();
     selection.smooth = true;
     selection.fresh = true;
     mux_.reset();
@@ -298,7 +298,7 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
       warn(
         "No velocity command for more than %.2f s: stopping the robot", cmd_timeout_);
     }
-    selection.cmd.twist = geometry_msgs::msg::Twist();
+    selection.cmd.twist = crom::geometry_msgs::msg::Twist();
     selection.smooth = true;
     mux_.reset();
   }
@@ -371,7 +371,7 @@ ControllerNode::read_parameters()
 }
 
 void
-ControllerNode::publish(const geometry_msgs::msg::TwistStamped & cmd)
+ControllerNode::publish(const crom::geometry_msgs::msg::TwistStamped & cmd)
 {
   if (vel_pub_stamped_) {
     vel_pub_stamped_->set(cmd);
@@ -391,7 +391,7 @@ ControllerNode::stop_robot()
     return;  // Never configured: nothing was commanded.
   }
 
-  geometry_msgs::msg::TwistStamped cmd;
+  crom::geometry_msgs::msg::TwistStamped cmd;
   cmd.header.frame_id = get_tf_info().robot_frame;
 
   // Brake within the deceleration limits, so the robot does not stop dead (invalid limits,
@@ -399,11 +399,11 @@ ControllerNode::stop_robot()
   if (invalid_robot_limits(get_robot_limits()).empty()) {
     const auto deadline = std::chrono::steady_clock::now() +
       std::chrono::duration<double>(smoother_.time_to_stop() + kStopMargin);
-    while (!smoother_.reached(geometry_msgs::msg::Twist()) &&
+    while (!smoother_.reached(crom::geometry_msgs::msg::Twist()) &&
       std::chrono::steady_clock::now() < deadline)
     {
       cmd.header.stamp = to_stamp(now());
-      cmd.twist = smoother_.step(geometry_msgs::msg::Twist(), kStopPeriod);
+      cmd.twist = smoother_.step(crom::geometry_msgs::msg::Twist(), kStopPeriod);
       publish(cmd);
       std::this_thread::sleep_for(std::chrono::duration<double>(kStopPeriod));
     }
@@ -411,7 +411,7 @@ ControllerNode::stop_robot()
 
   // ...and whatever happened, the last command sent is an exact zero.
   cmd.header.stamp = to_stamp(now());
-  cmd.twist = geometry_msgs::msg::Twist();
+  cmd.twist = crom::geometry_msgs::msg::Twist();
   publish(cmd);
 
   smoother_.reset();

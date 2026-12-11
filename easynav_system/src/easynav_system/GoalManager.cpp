@@ -21,8 +21,8 @@
 #include <sstream>
 #include <string>
 
-#include "builtin_interfaces/msg/duration.hpp"
-#include "nav_msgs/msg/odometry.hpp"
+#include "crom/builtin_interfaces/msg/duration.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
 
 #include "easynav_common/Time.hpp"
 #include "easynav_common/Transforms.hpp"
@@ -38,8 +38,8 @@ namespace easynav
   * @param pose2 Second pose
   */
 double calculate_distance_xy(
-  const geometry_msgs::msg::Pose & pose1,
-  const geometry_msgs::msg::Pose & pose2)
+  const crom::geometry_msgs::msg::Pose & pose1,
+  const crom::geometry_msgs::msg::Pose & pose2)
 {
   const double dx = pose1.position.x - pose2.position.x;
   const double dy = pose1.position.y - pose2.position.y;
@@ -63,8 +63,8 @@ constexpr double norm_angle(const double angle)
   * @param pose2 Second pose
   */
 double calculate_angle(
-  const geometry_msgs::msg::Pose & pose1,
-  const geometry_msgs::msg::Pose & pose2)
+  const crom::geometry_msgs::msg::Pose & pose1,
+  const crom::geometry_msgs::msg::Pose & pose2)
 {
   const double yaw1 = get_yaw(pose1.orientation);
   const double yaw2 = get_yaw(pose2.orientation);
@@ -85,16 +85,17 @@ crom::Options event_options()
 
 GoalManager::GoalManager(crom::Component & component)
 : component_(component),
-  control_out_(component.connect_out<easynav_interfaces::msg::NavigationControl>(
+  control_out_(component.connect_out<crom::easynav_interfaces::msg::NavigationControl>(
       "easynav_control", event_options())),
-  control_in_(component.connect<easynav_interfaces::msg::NavigationControl>("easynav_control")),
-  goal_pose_in_(component.connect<geometry_msgs::msg::PoseStamped>("goal_pose")),
-  info_out_(component.connect_out<easynav_interfaces::msg::GoalManagerInfo>(
+  control_in_(component.connect<crom::easynav_interfaces::msg::NavigationControl>(
+    "easynav_control")),
+  goal_pose_in_(component.connect<crom::geometry_msgs::msg::PoseStamped>("goal_pose")),
+  info_out_(component.connect_out<crom::easynav_interfaces::msg::GoalManagerInfo>(
       "easynav_manager_info")),
-  navigation_state_out_(component.connect_out<easynav_interfaces::msg::NavigationState>(
+  navigation_state_out_(component.connect_out<crom::easynav_interfaces::msg::NavigationState>(
       "navigation_state")),
-  goals_out_(component.connect_out<nav_msgs::msg::Goals>("goals")),
-  robot_pose_in_(component.connect<nav_msgs::msg::Odometry>("odometry/filtered"))
+  goals_out_(component.connect_out<crom::nav_msgs::msg::Goals>("goals")),
+  robot_pose_in_(component.connect<crom::nav_msgs::msg::Odometry>("odometry/filtered"))
 {
   // No goals yet: what a previous instance left on /goals is not followed any more.
   publish_goals();
@@ -125,8 +126,8 @@ GoalManager::read_parameters()
 
 void
 GoalManager::accept_request(
-  const easynav_interfaces::msg::NavigationControl & msg,
-  easynav_interfaces::msg::NavigationControl & response, crom::Time now)
+  const crom::easynav_interfaces::msg::NavigationControl & msg,
+  crom::easynav_interfaces::msg::NavigationControl & response, crom::Time now)
 {
   nav_start_time_ = now;
 
@@ -138,36 +139,36 @@ GoalManager::accept_request(
 
   current_client_id_ = msg.user_id;
   // A new mission: its end will be published, however it ends.
-  info_ = easynav_interfaces::msg::GoalManagerInfo();
+  info_ = crom::easynav_interfaces::msg::GoalManagerInfo();
   info_final_pending_ = true;
   response.status_message = "Goal accepted";
-  response.type = easynav_interfaces::msg::NavigationControl::ACCEPT;
+  response.type = crom::easynav_interfaces::msg::NavigationControl::ACCEPT;
   response.nav_current_user_id = current_client_id_;
   state_ = State::ACTIVE;
 }
 
 void
 GoalManager::handle_control(
-  const easynav_interfaces::msg::NavigationControl & msg, crom::Time now)
+  const crom::easynav_interfaces::msg::NavigationControl & msg, crom::Time now)
 {
   if (msg.user_id == id_) {return;}  // Avoid self messages
 
   component_.debug("Managing navigation control message received");
 
-  easynav_interfaces::msg::NavigationControl response;
+  crom::easynav_interfaces::msg::NavigationControl response;
   response = msg;
   response.header.stamp = to_stamp(now);
   response.seq = msg.seq + 1;
   response.user_id = id_;
 
   switch (msg.type) {
-    case easynav_interfaces::msg::NavigationControl::REQUEST:
+    case crom::easynav_interfaces::msg::NavigationControl::REQUEST:
       component_.debug("Navigation request");
       if (msg.goals.goals.empty()) {
         component_.debug("Rejected navigation request (empty goals)");
 
         response.status_message = "Goals are empty";
-        response.type = easynav_interfaces::msg::NavigationControl::REJECT;
+        response.type = crom::easynav_interfaces::msg::NavigationControl::REJECT;
         response.nav_current_user_id = msg.user_id;
       } else {
         if (state_ == State::IDLE) {
@@ -182,39 +183,39 @@ GoalManager::handle_control(
             component_.debug("Rejected navigation request (unable to preempt)");
 
             response.status_message = "Goal rejected; unable to preempt current active goal";
-            response.type = easynav_interfaces::msg::NavigationControl::REJECT;
+            response.type = crom::easynav_interfaces::msg::NavigationControl::REJECT;
             response.nav_current_user_id = msg.user_id;
           }
         }
       }
       break;
-    case easynav_interfaces::msg::NavigationControl::CANCEL:
+    case crom::easynav_interfaces::msg::NavigationControl::CANCEL:
       component_.debug("Navigation cancelation requested");
 
       if (current_client_id_ != msg.user_id) {
         component_.debug("Navigation cancelation rejected (not yours)");
         response.status_message = "Trying to cancel a navigation not commanded by you";
-        response.type = easynav_interfaces::msg::NavigationControl::REJECT;
+        response.type = crom::easynav_interfaces::msg::NavigationControl::REJECT;
         response.nav_current_user_id = msg.user_id;
       } else {
         if (state_ == State::IDLE) {
           component_.debug("Navigation cancelation rejected (not navigating)");
           response.status_message = "Nothing to cancel; easynav is idle";
-          response.type = easynav_interfaces::msg::NavigationControl::ERROR;
+          response.type = crom::easynav_interfaces::msg::NavigationControl::ERROR;
           response.nav_current_user_id = msg.user_id;
         } else {
           component_.debug("Navigation cancelation accepted");
           goals_.goals.clear();
           ++goals_revision_;
           response.status_message = "Goal cancelled";
-          response.type = easynav_interfaces::msg::NavigationControl::CANCELLED;
+          response.type = crom::easynav_interfaces::msg::NavigationControl::CANCELLED;
           response.nav_current_user_id = current_client_id_;
           state_ = State::IDLE;
           paused_ = false;
         }
       }
       break;
-    case easynav_interfaces::msg::NavigationControl::PAUSE:
+    case crom::easynav_interfaces::msg::NavigationControl::PAUSE:
       component_.debug("Navigation pause requested");
 
       // Unlike CANCEL, pausing is not restricted to the goal's owner: any
@@ -223,34 +224,34 @@ GoalManager::handle_control(
       if (state_ == State::IDLE) {
         component_.debug("Navigation pause rejected (not navigating)");
         response.status_message = "Nothing to pause; easynav is idle";
-        response.type = easynav_interfaces::msg::NavigationControl::REJECT;
+        response.type = crom::easynav_interfaces::msg::NavigationControl::REJECT;
       } else {
         component_.debug("Navigation pause accepted");
         paused_ = true;
         response.status_message = "Navigation paused";
-        response.type = easynav_interfaces::msg::NavigationControl::PAUSED;
+        response.type = crom::easynav_interfaces::msg::NavigationControl::PAUSED;
       }
       response.nav_current_user_id = msg.user_id;
       break;
-    case easynav_interfaces::msg::NavigationControl::RESUME:
+    case crom::easynav_interfaces::msg::NavigationControl::RESUME:
       component_.debug("Navigation resume requested");
 
       if (state_ == State::IDLE) {
         component_.debug("Navigation resume rejected (not navigating)");
         response.status_message = "Nothing to resume; easynav is idle";
-        response.type = easynav_interfaces::msg::NavigationControl::REJECT;
+        response.type = crom::easynav_interfaces::msg::NavigationControl::REJECT;
       } else {
         component_.debug("Navigation resume accepted");
         paused_ = false;
         response.status_message = "Navigation resumed";
-        response.type = easynav_interfaces::msg::NavigationControl::RESUMED;
+        response.type = crom::easynav_interfaces::msg::NavigationControl::RESUMED;
       }
       response.nav_current_user_id = msg.user_id;
       break;
     default:
       component_.warn("Received erroneous control message %d", msg.type);
       response.status_message = "Unable to process message";
-      response.type = easynav_interfaces::msg::NavigationControl::ERROR;
+      response.type = crom::easynav_interfaces::msg::NavigationControl::ERROR;
       response.nav_current_user_id = msg.user_id;
       break;
   }
@@ -265,12 +266,12 @@ GoalManager::set_preempted(crom::Time now)
   goals_.goals.clear();
   ++goals_revision_;
 
-  easynav_interfaces::msg::NavigationControl response;
+  crom::easynav_interfaces::msg::NavigationControl response;
   response = last_control_;
   response.header.stamp = to_stamp(now);
   response.seq = last_control_.seq + 1;
   response.user_id = id_;
-  response.type = easynav_interfaces::msg::NavigationControl::CANCELLED;
+  response.type = crom::easynav_interfaces::msg::NavigationControl::CANCELLED;
   response.nav_current_user_id = current_client_id_;
   response.status_message = "Navigation preempted by others";
 
@@ -281,11 +282,11 @@ void
 GoalManager::end_mission(uint8_t type, const std::string & status_message, crom::Time now)
 {
   state_ = State::IDLE;
-  goals_ = nav_msgs::msg::Goals();
+  goals_ = crom::nav_msgs::msg::Goals();
   ++goals_revision_;
   paused_ = false;
 
-  easynav_interfaces::msg::NavigationControl response;
+  crom::easynav_interfaces::msg::NavigationControl response;
   response = last_control_;
   response.header.stamp = to_stamp(now);
   response.seq = last_control_.seq + 1;
@@ -301,7 +302,7 @@ void
 GoalManager::set_finished()
 {
   end_mission(
-    easynav_interfaces::msg::NavigationControl::FINISHED, "Navigation succesfully finished",
+    crom::easynav_interfaces::msg::NavigationControl::FINISHED, "Navigation succesfully finished",
     component_.now());
 }
 
@@ -320,23 +321,23 @@ GoalManager::set_progress_held(bool held)
 void
 GoalManager::set_error(const std::string & reason)
 {
-  end_mission(easynav_interfaces::msg::NavigationControl::ERROR, reason, component_.now());
+  end_mission(crom::easynav_interfaces::msg::NavigationControl::ERROR, reason, component_.now());
 }
 
 void
 GoalManager::set_failed(const std::string & reason)
 {
-  end_mission(easynav_interfaces::msg::NavigationControl::FAILED, reason, component_.now());
+  end_mission(crom::easynav_interfaces::msg::NavigationControl::FAILED, reason, component_.now());
 }
 
 void
-GoalManager::handle_goal_pose(const geometry_msgs::msg::PoseStamped & msg, crom::Time now)
+GoalManager::handle_goal_pose(const crom::geometry_msgs::msg::PoseStamped & msg, crom::Time now)
 {
-  easynav_interfaces::msg::NavigationControl command;
+  crom::easynav_interfaces::msg::NavigationControl command;
   command.header = msg.header;
   command.seq = last_control_.seq + 1;
   command.user_id = id_ + "_initpose";
-  command.type = easynav_interfaces::msg::NavigationControl::REQUEST;
+  command.type = crom::easynav_interfaces::msg::NavigationControl::REQUEST;
   command.goals.header = msg.header;
   command.goals.goals.push_back(msg);
 
@@ -344,7 +345,7 @@ GoalManager::handle_goal_pose(const geometry_msgs::msg::PoseStamped & msg, crom:
 }
 
 void
-GoalManager::tell(const easynav_interfaces::msg::NavigationControl & msg)
+GoalManager::tell(const crom::easynav_interfaces::msg::NavigationControl & msg)
 {
   try {
     control_out_.set(msg);
@@ -366,7 +367,7 @@ GoalManager::update(crom::Cycle & cycle)
 void
 GoalManager::publish_navigation_state(crom::Time now)
 {
-  using easynav_interfaces::msg::NavigationState;
+  using crom::easynav_interfaces::msg::NavigationState;
   NavigationState msg;
   msg.state = state_ == State::IDLE ? NavigationState::IDLE : NavigationState::ACTIVE;
   msg.paused = paused_;
@@ -393,7 +394,7 @@ GoalManager::publish_goals()
     // Cannot happen with goals that came in a control message; if it did, no goals rather
     // than the previous ones.
     component_.error("Goals not published on /goals (%s): none instead", e.what());
-    goals_out_.set(nav_msgs::msg::Goals());
+    goals_out_.set(crom::nav_msgs::msg::Goals());
   }
   published_goals_revision_ = goals_revision_;
 }
@@ -407,11 +408,11 @@ GoalManager::attend(crom::Cycle & cycle)
   // What arrived since the last update, every message of it, oldest first.
   try {
     control_in_.drain(
-      [&](const easynav_interfaces::msg::NavigationControl & msg, const crom::SampleInfo &) {
+      [&](const crom::easynav_interfaces::msg::NavigationControl & msg, const crom::SampleInfo &) {
         handle_control(msg, now);
       });
     goal_pose_in_.drain(
-      [&](const geometry_msgs::msg::PoseStamped & msg, const crom::SampleInfo &) {
+      [&](const crom::geometry_msgs::msg::PoseStamped & msg, const crom::SampleInfo &) {
         handle_goal_pose(msg, now);
       });
   } catch (const crom::Error & e) {
@@ -424,13 +425,13 @@ GoalManager::attend(crom::Cycle & cycle)
     // The mission may have ended outside update() (set_error()) or on a CANCEL.
     publish_final_info();
     if (!goals_.goals.empty()) {
-      goals_ = nav_msgs::msg::Goals();
+      goals_ = crom::nav_msgs::msg::Goals();
       ++goals_revision_;
     }
     return;
   }
 
-  const nav_msgs::msg::Odometry * told_pose = robot_pose_in_.get();
+  const crom::nav_msgs::msg::Odometry * told_pose = robot_pose_in_.get();
   if (told_pose == nullptr) {
     static crom::Throttle rarely(std::chrono::seconds(1));
     if (rarely()) {component_.warn("No robot pose on /odometry/filtered yet");}
@@ -440,8 +441,8 @@ GoalManager::attend(crom::Cycle & cycle)
   const auto odom = *told_pose;
   const auto & robot_pose = odom.pose.pose;
 
-  easynav_interfaces::msg::NavigationControl feedback;
-  feedback.type = easynav_interfaces::msg::NavigationControl::FEEDBACK;
+  crom::easynav_interfaces::msg::NavigationControl feedback;
+  feedback.type = crom::easynav_interfaces::msg::NavigationControl::FEEDBACK;
   feedback.header.stamp = to_stamp(now);
   feedback.seq = last_control_.seq + 1;
   feedback.user_id = id_;
@@ -451,7 +452,7 @@ GoalManager::attend(crom::Cycle & cycle)
   feedback.current_pose.header = odom.header;
   feedback.current_pose.pose = odom.pose.pose;
   feedback.navigation_time =
-    (now - nav_start_time_).to_msg<builtin_interfaces::msg::Duration>();
+    (now - nav_start_time_).to_msg<crom::builtin_interfaces::msg::Duration>();
 
   // Copy (not reference): check_goals() below may erase the front goal, which would
   // otherwise leave this dangling.
@@ -484,14 +485,14 @@ GoalManager::attend(crom::Cycle & cycle)
 
   if (goals_.goals.empty()) {
     end_mission(
-      easynav_interfaces::msg::NavigationControl::FINISHED, "Navigation succesfully finished",
+      crom::easynav_interfaces::msg::NavigationControl::FINISHED, "Navigation succesfully finished",
       now);
   }
 
   if (state_ == State::IDLE) {
     publish_final_info();
   } else if (should_publish && info_out_.readers() > 0) {
-    info_.status = easynav_interfaces::msg::GoalManagerInfo::ACTIVE;
+    info_.status = crom::easynav_interfaces::msg::GoalManagerInfo::ACTIVE;
     info_.goals = goals_;
     info_out_.set(info_);
   }
@@ -503,7 +504,7 @@ GoalManager::publish_final_info()
   if (!info_final_pending_) {return;}
   info_final_pending_ = false;
 
-  info_.status = easynav_interfaces::msg::GoalManagerInfo::IDLE;
+  info_.status = crom::easynav_interfaces::msg::GoalManagerInfo::IDLE;
   info_.goals = goals_;
   if (info_out_.readers() > 0) {
     info_out_.set(info_);
@@ -512,7 +513,7 @@ GoalManager::publish_final_info()
 
 void
 GoalManager::check_goals(
-  const geometry_msgs::msg::Pose & current_pose,
+  const crom::geometry_msgs::msg::Pose & current_pose,
   const GoalTolerance & goal_tolerance)
 {
   if (goals_.goals.empty()) {return;}

@@ -16,7 +16,7 @@
 
 #include "gtest/gtest.h"
 
-#include "geometry_msgs/msg/twist_stamped.hpp"
+#include "crom/geometry_msgs/msg/twist_stamped.hpp"
 
 #include "easynav_controller/VelocityMux.hpp"
 
@@ -26,9 +26,9 @@ using easynav::VelocitySource;
 namespace
 {
 
-geometry_msgs::msg::TwistStamped cmd(double vx)
+crom::geometry_msgs::msg::TwistStamped cmd(double vx)
 {
-  geometry_msgs::msg::TwistStamped c;
+  crom::geometry_msgs::msg::TwistStamped c;
   c.twist.linear.x = vx;
   return c;
 }
@@ -69,7 +69,7 @@ TEST(VelocityMuxTest, PauseCommandsZeroOverTheController)
   mux.propose(VelocitySource::CONTROLLER, proposed);
   const auto sel = mux.select(true);
   EXPECT_EQ(sel.choice, VelocityMux::Choice::PAUSED);
-  EXPECT_EQ(sel.cmd.twist, geometry_msgs::msg::Twist());
+  EXPECT_EQ(sel.cmd.twist, crom::geometry_msgs::msg::Twist());
   EXPECT_EQ(sel.cmd.header.frame_id, "base") << "the stop keeps the controller's header";
   EXPECT_TRUE(sel.smooth) << "pausing must brake within the limits";
   EXPECT_TRUE(sel.fresh) << "the controller is alive: no command timeout";
@@ -82,7 +82,7 @@ TEST(VelocityMuxTest, PausedWithNobodyProposingTheTargetIsAStopButNothingNew)
   ASSERT_EQ(mux.select(false).choice, VelocityMux::Choice::CONTROLLER);
   const auto sel = mux.select(true);
   EXPECT_EQ(sel.choice, VelocityMux::Choice::PAUSED);
-  EXPECT_EQ(sel.cmd.twist, geometry_msgs::msg::Twist());
+  EXPECT_EQ(sel.cmd.twist, crom::geometry_msgs::msg::Twist());
   EXPECT_FALSE(sel.fresh);
 }
 
@@ -106,7 +106,7 @@ TEST(VelocityMuxTest, ProposalsAreConsumedAndTheLastTargetIsKept)
 {
   VelocityMux mux;
   EXPECT_FALSE(mux.select(false).fresh) << "nothing proposed yet";
-  EXPECT_EQ(mux.select(false).cmd.twist, geometry_msgs::msg::Twist());
+  EXPECT_EQ(mux.select(false).cmd.twist, crom::geometry_msgs::msg::Twist());
 
   mux.propose(VelocitySource::TAKEOVER, cmd(-0.1));
   EXPECT_TRUE(mux.select(false).fresh);
@@ -173,7 +173,7 @@ TEST(VelocityMuxTest, AfterAPauseNothingOldIsResumed)
 
   const auto resumed = mux.select(false);
   EXPECT_EQ(resumed.choice, VelocityMux::Choice::NONE);
-  EXPECT_EQ(resumed.cmd.twist, geometry_msgs::msg::Twist()) << "the last target is the stop";
+  EXPECT_EQ(resumed.cmd.twist, crom::geometry_msgs::msg::Twist()) << "the last target is the stop";
 
   mux.propose(VelocitySource::CONTROLLER, cmd(0.4));
   const auto back = mux.select(false);
@@ -191,7 +191,7 @@ TEST(VelocityMuxTest, ResetForgetsTheTargetAndWhatWasProposed)
   const auto sel = mux.select(false);
   EXPECT_FALSE(sel.fresh);
   EXPECT_EQ(sel.choice, VelocityMux::Choice::NONE);
-  EXPECT_EQ(sel.cmd.twist, geometry_msgs::msg::Twist());
+  EXPECT_EQ(sel.cmd.twist, crom::geometry_msgs::msg::Twist());
 }
 
 // No test of proposals from other threads: they come from the stages of the real-time loop,

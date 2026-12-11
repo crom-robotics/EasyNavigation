@@ -18,7 +18,7 @@
 #ifndef EASYNAV_CONTROLLER__VELOCITYSMOOTHER_HPP_
 #define EASYNAV_CONTROLLER__VELOCITYSMOOTHER_HPP_
 
-#include "geometry_msgs/msg/twist.hpp"
+#include "crom/geometry_msgs/msg/twist.hpp"
 
 #include "easynav_core/RobotLimits.hpp"
 
@@ -47,25 +47,28 @@ public:
    * @brief Next command towards \p target, \p dt seconds after the previous one.
    * @return The new current command.
    */
-  const geometry_msgs::msg::Twist & step(const geometry_msgs::msg::Twist & target, double dt);
+  const crom::geometry_msgs::msg::Twist & step(
+    const crom::geometry_msgs::msg::Twist & target,
+    double dt);
 
   /// @brief Makes \p current the current command, e.g. after a command that bypassed smoothing.
-  void reset(const geometry_msgs::msg::Twist & current = geometry_msgs::msg::Twist());
+  void reset(const crom::geometry_msgs::msg::Twist & current = crom::geometry_msgs::msg::Twist());
 
   /// @brief The current (last) command.
-  [[nodiscard]] const geometry_msgs::msg::Twist & current() const {return current_;}
+  [[nodiscard]] const crom::geometry_msgs::msg::Twist & current() const {return current_;}
 
   /// @brief Whether the current command already equals \p target, clamped to the limits.
-  [[nodiscard]] bool reached(const geometry_msgs::msg::Twist & target) const;
+  [[nodiscard]] bool reached(const crom::geometry_msgs::msg::Twist & target) const;
 
   /// @brief Seconds needed to stop from the current command at the maximum deceleration.
   [[nodiscard]] double time_to_stop() const;
 
 private:
-  [[nodiscard]] geometry_msgs::msg::Twist clamp(const geometry_msgs::msg::Twist & target) const;
+  [[nodiscard]] crom::geometry_msgs::msg::Twist clamp(
+    const crom::geometry_msgs::msg::Twist & target) const;
 
   RobotLimits limits_;
-  geometry_msgs::msg::Twist current_;
+  crom::geometry_msgs::msg::Twist current_;
 };
 
 }  // namespace easynav

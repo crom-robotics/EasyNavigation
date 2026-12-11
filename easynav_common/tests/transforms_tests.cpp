@@ -67,7 +67,7 @@ TEST(TransformsTest, MessagesAndBack)
   EXPECT_DOUBLE_EQ(pose.position.z, 3.0);
   EXPECT_TRUE(easynav::to_eigen(pose).isApprox(eigen, 1e-12));
   // A message that was never filled is the identity, not a rotation that is none.
-  EXPECT_TRUE(easynav::to_eigen(geometry_msgs::msg::Pose()).isApprox(
+  EXPECT_TRUE(easynav::to_eigen(crom::geometry_msgs::msg::Pose()).isApprox(
     Eigen::Isometry3d::Identity()));
 }
 
@@ -80,7 +80,7 @@ TEST(TransformsTest, YawOfAnOrientation)
     EXPECT_NEAR(crom::Transform::from_xy_yaw(0.0, 0.0, yaw).yaw(), easynav::get_yaw(q),
       1e-9) << yaw;
   }
-  EXPECT_DOUBLE_EQ(easynav::get_yaw(geometry_msgs::msg::Quaternion()), 0.0);
+  EXPECT_DOUBLE_EQ(easynav::get_yaw(crom::geometry_msgs::msg::Quaternion()), 0.0);
 }
 
 TEST(TransformsTest, RollPitchYaw)

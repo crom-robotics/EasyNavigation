@@ -21,8 +21,8 @@
 #include <cstddef>
 #include <optional>
 
-#include "diagnostic_msgs/msg/diagnostic_array.hpp"
-#include "nav_msgs/msg/path.hpp"
+#include "crom/diagnostic_msgs/msg/diagnostic_array.hpp"
+#include "crom/nav_msgs/msg/path.hpp"
 
 #include "easynav_core/Transitions.hpp"
 #include "easynav_core/PlannerMethodBase.hpp"
@@ -62,7 +62,7 @@ public:
 
   /// @brief What cycle() does with the path its method gives: checks it (a path that is not
   /// finite is emptied, and reported) and publishes it on "plan".
-  void give(nav_msgs::msg::Path path);
+  void give(crom::nav_msgs::msg::Path path);
 
 protected:
   bool on_configure();
@@ -73,14 +73,14 @@ private:
   static constexpr std::size_t kPlanCapacity = 4 * 1024 * 1024;
 
   // Empties a path that is not finite, and reports it ("diagnostics.path").
-  void check_path(nav_msgs::msg::Path & path);
+  void check_path(crom::nav_msgs::msg::Path & path);
 
   // Publishes on "plan"; a path that cannot be published is replaced by an empty one.
-  void publish(const nav_msgs::msg::Path & path);
+  void publish(const crom::nav_msgs::msg::Path & path);
 
-  std::optional<crom::Out<nav_msgs::msg::Path>> plan_;
+  std::optional<crom::Out<crom::nav_msgs::msg::Path>> plan_;
   // What goes wrong, for whoever looks: "diagnostics".
-  std::optional<crom::Out<diagnostic_msgs::msg::DiagnosticArray>> diagnostics_;
+  std::optional<crom::Out<crom::diagnostic_msgs::msg::DiagnosticArray>> diagnostics_;
 
   // Nothing until the first path that is not finite.
   std::optional<bool> last_path_finite_;

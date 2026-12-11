@@ -24,7 +24,7 @@ namespace easynav
 {
 
 void
-VelocityMux::propose(VelocitySource source, const geometry_msgs::msg::TwistStamped & cmd)
+VelocityMux::propose(VelocitySource source, const crom::geometry_msgs::msg::TwistStamped & cmd)
 {
   pending_[static_cast<std::size_t>(source)] = cmd;
 }
@@ -33,7 +33,7 @@ VelocityMux::Selection
 VelocityMux::select(bool paused)
 {
   // Take every proposal, so none of them lingers into the next cycle.
-  std::optional<geometry_msgs::msg::TwistStamped> override_cmd, takeover, controller;
+  std::optional<crom::geometry_msgs::msg::TwistStamped> override_cmd, takeover, controller;
   override_cmd = std::exchange(
     pending_[static_cast<std::size_t>(VelocitySource::OVERRIDE)], std::nullopt);
   takeover = std::exchange(
@@ -47,7 +47,7 @@ VelocityMux::select(bool paused)
   } else if (takeover) {
     selection = {*takeover, Choice::TAKEOVER, true, true};
   } else if (paused) {
-    geometry_msgs::msg::TwistStamped stop;
+    crom::geometry_msgs::msg::TwistStamped stop;
     stop.header = controller ? controller->header : last_target_.header;
     selection = {stop, Choice::PAUSED, controller.has_value(), true};
   } else if (controller) {
@@ -65,7 +65,7 @@ void
 VelocityMux::reset()
 {
   pending_ = {};
-  last_target_ = geometry_msgs::msg::TwistStamped();
+  last_target_ = crom::geometry_msgs::msg::TwistStamped();
   last_choice_ = Choice::NONE;
 }
 

@@ -506,7 +506,7 @@ public:
 protected:
   virtual void update(NavState & nav_state) = 0;  // reads NavState only, never writes cmd_vel/etc.
   void publish_diagnostic(
-    NavState & nav_state, const diagnostic_msgs::msg::DiagnosticStatus & status);
+    NavState & nav_state, const crom::diagnostic_msgs::msg::DiagnosticStatus & status);
 };
 }  // namespace easynav_diagnostic_recovery
 ```
@@ -564,7 +564,7 @@ namespace easynav_diagnostic_recovery {
 class RecoveryMitigationBase : public easynav::MethodBase
 {
 public:
-  virtual bool can_handle(const diagnostic_msgs::msg::DiagnosticStatus & status) const = 0;
+  virtual bool can_handle(const crom::diagnostic_msgs::msg::DiagnosticStatus & status) const = 0;
   virtual bool requires_control() const {return false;}
 
   void internal_start(NavState & nav_state);

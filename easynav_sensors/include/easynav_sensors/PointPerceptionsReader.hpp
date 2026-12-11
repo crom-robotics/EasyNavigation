@@ -26,7 +26,7 @@
 #include <string>
 
 #include "crom/crom.hpp"
-#include "sensor_msgs/msg/point_cloud2.hpp"
+#include "crom/sensor_msgs/msg/point_cloud2.hpp"
 
 #include "easynav_sensors/types/PointPerception.hpp"
 
@@ -71,7 +71,7 @@ private:
   void tell_left_out(crom::Time now, crom::Duration age);
 
   crom::Component & component_;
-  crom::In<sensor_msgs::msg::PointCloud2> in_;
+  crom::In<crom::sensor_msgs::msg::PointCloud2> in_;
   // By writer: the latest perception of each sensor.
   std::map<std::uint64_t, std::shared_ptr<PointPerception>> latest_;
   PointPerceptions perceptions_;

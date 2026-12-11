@@ -21,7 +21,7 @@
 #include <optional>
 #include <string>
 
-#include "geometry_msgs/msg/twist_stamped.hpp"
+#include "crom/geometry_msgs/msg/twist_stamped.hpp"
 
 #include "easynav_core/MethodBase.hpp"
 #include "easynav_core/RobotLimits.hpp"
@@ -47,7 +47,7 @@ public:
    */
   /// @return The command it gave (set_command()); a stop if update_rt() failed; nothing if
   /// it gave none.
-  std::optional<geometry_msgs::msg::TwistStamped> internal_update_rt(
+  std::optional<crom::geometry_msgs::msg::TwistStamped> internal_update_rt(
     crom::Cycle & cycle);
 
   /// @brief Who owns the robot limits: the controller node. Null: the defaults.
@@ -63,7 +63,7 @@ public:
 protected:
   /// @brief The velocity command of this update: what the node proposes to its mux. Only from
   /// update_rt().
-  void set_command(const geometry_msgs::msg::TwistStamped & cmd) {command_ = cmd;}
+  void set_command(const crom::geometry_msgs::msg::TwistStamped & cmd) {command_ = cmd;}
 
   /**
    * @brief Reads a deprecated parameter of this plugin, if it was given, and warns.
@@ -86,7 +86,7 @@ private:
   bool read_deprecated_parameter(const std::string & name, double & value);
 
   RobotLimitsProvider * limits_provider_ {nullptr};
-  std::optional<geometry_msgs::msg::TwistStamped> command_;
+  std::optional<crom::geometry_msgs::msg::TwistStamped> command_;
 };
 
 }  // namespace easynav

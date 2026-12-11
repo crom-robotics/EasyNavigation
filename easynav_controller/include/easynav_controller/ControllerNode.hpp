@@ -23,11 +23,11 @@
 #include <set>
 #include <string>
 
-#include "geometry_msgs/msg/twist.hpp"
-#include "easynav_interfaces/msg/navigation_state.hpp"
-#include "geometry_msgs/msg/twist_stamped.hpp"
-#include "nav_msgs/msg/odometry.hpp"
-#include "sensor_msgs/msg/point_cloud2.hpp"
+#include "crom/geometry_msgs/msg/twist.hpp"
+#include "crom/easynav_interfaces/msg/navigation_state.hpp"
+#include "crom/geometry_msgs/msg/twist_stamped.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
+#include "crom/sensor_msgs/msg/point_cloud2.hpp"
 
 #include "easynav_controller/VelocityMux.hpp"
 #include "easynav_controller/VelocitySmoother.hpp"
@@ -85,13 +85,13 @@ public:
   /// @brief One real-time cycle of the controller: it computes, and its command is proposed.
   /// @return The command proposed in this cycle: none if the controller gave none, or the
   /// one it gave is not new (same stamp as the last one).
-  std::optional<geometry_msgs::msg::TwistStamped> cycle_rt(
+  std::optional<crom::geometry_msgs::msg::TwistStamped> cycle_rt(
     crom::Cycle & cycle);
 
   /// @brief Proposes \p source's command for the next publish_cmd_vel_rt(): what the node
   /// does with the controller's command and with what arrives on the takeover and override
   /// topics.
-  void propose(VelocitySource source, const geometry_msgs::msg::TwistStamped & cmd)
+  void propose(VelocitySource source, const crom::geometry_msgs::msg::TwistStamped & cmd)
   {
     mux_.propose(source, cmd);
   }
@@ -100,13 +100,13 @@ public:
   /// freshness contract of "pose_max_age" seconds. Declared as an input of the stage, its
   /// cycles are held while the pose is older (no localizer, or a stuck one): nobody proposes a
   /// command, and the robot is braked when "cmd_timeout" passes. `crom why` tells it.
-  [[nodiscard]] crom::In<nav_msgs::msg::Odometry> & pose_contract() {return pose_contract_;}
+  [[nodiscard]] crom::In<crom::nav_msgs::msg::Odometry> & pose_contract() {return pose_contract_;}
 
   /// @brief The perceptions the controller stage needs: "perceptions/points", with a freshness
   /// contract of "perceptions_max_age" seconds (0, the default: none). Declared as an input of
   /// the stage, its cycles are held while the perceptions are older: the sensors stopped, or a
   /// required one did (`<sensor>.required` of the sensors), and the robot is braked.
-  [[nodiscard]] crom::In<sensor_msgs::msg::PointCloud2> & perceptions_contract()
+  [[nodiscard]] crom::In<crom::sensor_msgs::msg::PointCloud2> & perceptions_contract()
   {
     return perceptions_contract_;
   }
@@ -142,7 +142,7 @@ private:
   void read_parameters();
 
   // Publishes on the configured topic and remembers what was sent. One thread at a time.
-  void publish(const geometry_msgs::msg::TwistStamped & cmd);
+  void publish(const crom::geometry_msgs::msg::TwistStamped & cmd);
 
   // Brakes the robot within its deceleration limits and ends with an exact zero.
   void stop_robot();
@@ -156,21 +156,21 @@ private:
   double cmd_timeout_ {0.5};
   // The oldest robot pose the controller computes with (s).
   double pose_max_age_ {0.5};
-  crom::In<nav_msgs::msg::Odometry> pose_contract_;
+  crom::In<crom::nav_msgs::msg::Odometry> pose_contract_;
   double perceptions_max_age_ {0.0};
-  crom::In<sensor_msgs::msg::PointCloud2> perceptions_contract_;
+  crom::In<crom::sensor_msgs::msg::PointCloud2> perceptions_contract_;
 
   // One of the two, by "use_cmd_vel_stamped". Written by the real-time loop, and by
   // stop_robot() in a transition, when no step of it runs (CROM D-87): one voice, no lock.
-  std::optional<crom::Out<geometry_msgs::msg::TwistStamped>> vel_pub_stamped_;
-  std::optional<crom::Out<geometry_msgs::msg::Twist>> vel_pub_;
+  std::optional<crom::Out<crom::geometry_msgs::msg::TwistStamped>> vel_pub_stamped_;
+  std::optional<crom::Out<crom::geometry_msgs::msg::Twist>> vel_pub_;
 
   VelocityMux mux_;
   // What else proposes commands, and whether navigation is paused: read in the cycles that
   // publish the command.
-  std::optional<crom::In<geometry_msgs::msg::TwistStamped>> takeover_in_;
-  std::optional<crom::In<geometry_msgs::msg::TwistStamped>> override_in_;
-  std::optional<crom::In<easynav_interfaces::msg::NavigationState>> navigation_in_;
+  std::optional<crom::In<crom::geometry_msgs::msg::TwistStamped>> takeover_in_;
+  std::optional<crom::In<crom::geometry_msgs::msg::TwistStamped>> override_in_;
+  std::optional<crom::In<crom::easynav_interfaces::msg::NavigationState>> navigation_in_;
   VelocitySmoother smoother_;
   // When the smoother last stepped, the last command of the controller that was taken as
   // new, and when somebody last proposed a command (time of the domain).

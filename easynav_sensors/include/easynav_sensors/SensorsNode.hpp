@@ -28,8 +28,8 @@
 
 #include "pluginlib/class_loader.hpp"
 
-#include "diagnostic_msgs/msg/diagnostic_array.hpp"
-#include "sensor_msgs/msg/point_cloud2.hpp"
+#include "crom/diagnostic_msgs/msg/diagnostic_array.hpp"
+#include "crom/sensor_msgs/msg/point_cloud2.hpp"
 
 #include "easynav_core/Transitions.hpp"
 #include "easynav_sensors/PointPerceptionsReader.hpp"
@@ -103,12 +103,12 @@ private:
   // Whether some data is stamped hours away from now: another clock.
   bool other_clock_ {false};
   // How up to date the sensors are, when it changes: "diagnostics".
-  std::optional<crom::Out<diagnostic_msgs::msg::DiagnosticArray>> diagnostics_;
+  std::optional<crom::Out<crom::diagnostic_msgs::msg::DiagnosticArray>> diagnostics_;
   bool data_age_reported_ {false};
 
   // The points of every sensor, in the frame of the robot, for whoever looks: fused from
   // what was published on each topic of perceptions, read in the main cycles.
-  crom::Out<sensor_msgs::msg::PointCloud2> percept_pub_;
+  crom::Out<crom::sensor_msgs::msg::PointCloud2> percept_pub_;
   std::vector<PointPerceptionsReader> fused_readers_;
 
   // The perception of each sensor of points, on "perceptions/points" (or "/perceptions/<group>"),
@@ -118,7 +118,7 @@ private:
   // perceptions age, and a controller with a freshness contract on them is held (it brakes
   // the robot).
   void publish_perceptions(const std::vector<std::shared_ptr<PerceptionHandler>> & handlers);
-  std::vector<std::optional<crom::Out<sensor_msgs::msg::PointCloud2>>> perception_outs_;
+  std::vector<std::optional<crom::Out<crom::sensor_msgs::msg::PointCloud2>>> perception_outs_;
   // The stamp of the last perception published of each sensor; none yet.
   std::vector<std::optional<crom::Time>> published_stamps_;
   std::vector<bool> published_empty_;

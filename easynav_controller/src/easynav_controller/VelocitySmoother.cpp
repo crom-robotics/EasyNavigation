@@ -51,10 +51,10 @@ double within_radius(double angular, double linear, double radius)
 
 }  // namespace
 
-geometry_msgs::msg::Twist
-VelocitySmoother::clamp(const geometry_msgs::msg::Twist & target) const
+crom::geometry_msgs::msg::Twist
+VelocitySmoother::clamp(const crom::geometry_msgs::msg::Twist & target) const
 {
-  geometry_msgs::msg::Twist clamped;
+  crom::geometry_msgs::msg::Twist clamped;
   clamped.linear.x = std::clamp(target.linear.x, limits_.min_linear_vel, limits_.max_linear_vel);
   clamped.linear.y =
     std::clamp(target.linear.y, -limits_.max_lateral_vel, limits_.max_lateral_vel);
@@ -66,8 +66,8 @@ VelocitySmoother::clamp(const geometry_msgs::msg::Twist & target) const
   return clamped;
 }
 
-const geometry_msgs::msg::Twist &
-VelocitySmoother::step(const geometry_msgs::msg::Twist & target, double dt)
+const crom::geometry_msgs::msg::Twist &
+VelocitySmoother::step(const crom::geometry_msgs::msg::Twist & target, double dt)
 {
   const auto goal = clamp(target);
   dt = std::max(dt, 0.0);
@@ -87,9 +87,9 @@ VelocitySmoother::step(const geometry_msgs::msg::Twist & target, double dt)
 }
 
 void
-VelocitySmoother::reset(const geometry_msgs::msg::Twist & current)
+VelocitySmoother::reset(const crom::geometry_msgs::msg::Twist & current)
 {
-  current_ = geometry_msgs::msg::Twist();
+  current_ = crom::geometry_msgs::msg::Twist();
   current_.linear.x = current.linear.x;
   current_.linear.y = current.linear.y;
   current_.linear.z = current.linear.z;
@@ -97,7 +97,7 @@ VelocitySmoother::reset(const geometry_msgs::msg::Twist & current)
 }
 
 bool
-VelocitySmoother::reached(const geometry_msgs::msg::Twist & target) const
+VelocitySmoother::reached(const crom::geometry_msgs::msg::Twist & target) const
 {
   const auto goal = clamp(target);
   return std::abs(current_.linear.x - goal.linear.x) < kEpsilon &&

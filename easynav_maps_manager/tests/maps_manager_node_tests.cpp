@@ -19,7 +19,7 @@
 
 #include "gtest/gtest.h"
 
-#include "nav_msgs/msg/occupancy_grid.hpp"
+#include "crom/nav_msgs/msg/occupancy_grid.hpp"
 
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_maps_manager/MapsManagerNode.hpp"
@@ -56,7 +56,7 @@ TEST_F(MapsManagerNodeTest, WithoutPluginsItConfiguresAndDoesNothing)
   EXPECT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   EXPECT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   crom::Component localizer("localizer_node", "/", Parameters().arguments());
-  auto map = localizer.connect<nav_msgs::msg::OccupancyGrid>("/map");
+  auto map = localizer.connect<crom::nav_msgs::msg::OccupancyGrid>("/map");
   in_cycles(
     node, [&](crom::Cycle & cycle) {
       node.cycle(cycle);

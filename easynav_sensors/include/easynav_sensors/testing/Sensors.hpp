@@ -23,7 +23,7 @@
 #include <utility>
 
 #include "crom/crom.hpp"
-#include "sensor_msgs/msg/point_cloud2.hpp"
+#include "crom/sensor_msgs/msg/point_cloud2.hpp"
 
 #include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
@@ -48,7 +48,7 @@ public:
     auto found = outs_.find(sensor);
     if (found == outs_.end()) {
       found = outs_.emplace(
-        sensor, component_.connect_out<sensor_msgs::msg::PointCloud2>(
+        sensor, component_.connect_out<crom::sensor_msgs::msg::PointCloud2>(
           kPointPerceptionsTopic, crom::Options::with_capacity(16 * 1024 * 1024))).first;
     }
     if (perception.valid) {
@@ -63,7 +63,7 @@ public:
 
 private:
   crom::Component component_;
-  std::map<std::string, crom::Out<sensor_msgs::msg::PointCloud2>> outs_;
+  std::map<std::string, crom::Out<crom::sensor_msgs::msg::PointCloud2>> outs_;
 };
 
 }  // namespace testing

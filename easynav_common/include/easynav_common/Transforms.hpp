@@ -21,9 +21,9 @@
 
 #include "crom/crom.hpp"
 
-#include "geometry_msgs/msg/pose.hpp"
-#include "geometry_msgs/msg/quaternion.hpp"
-#include "geometry_msgs/msg/transform.hpp"
+#include "crom/geometry_msgs/msg/pose.hpp"
+#include "crom/geometry_msgs/msg/quaternion.hpp"
+#include "crom/geometry_msgs/msg/transform.hpp"
 
 namespace easynav
 {
@@ -53,7 +53,7 @@ inline crom::Transform to_transform(const Eigen::Isometry3d & transform)
   return out;
 }
 
-inline crom::Transform to_transform(const geometry_msgs::msg::Transform & message)
+inline crom::Transform to_transform(const crom::geometry_msgs::msg::Transform & message)
 {
   crom::Transform out;
   out.translation = {message.translation.x, message.translation.y, message.translation.z};
@@ -62,7 +62,7 @@ inline crom::Transform to_transform(const geometry_msgs::msg::Transform & messag
 }
 
 /// @brief Where a pose is, as the transform that takes its frame to the frame it is said in.
-inline crom::Transform to_transform(const geometry_msgs::msg::Pose & pose)
+inline crom::Transform to_transform(const crom::geometry_msgs::msg::Pose & pose)
 {
   crom::Transform out;
   out.translation = {pose.position.x, pose.position.y, pose.position.z};
@@ -71,9 +71,9 @@ inline crom::Transform to_transform(const geometry_msgs::msg::Pose & pose)
   return out;
 }
 
-inline geometry_msgs::msg::Transform to_transform_msg(const crom::Transform & transform)
+inline crom::geometry_msgs::msg::Transform to_transform_msg(const crom::Transform & transform)
 {
-  geometry_msgs::msg::Transform message;
+  crom::geometry_msgs::msg::Transform message;
   message.translation.x = transform.translation[0];
   message.translation.y = transform.translation[1];
   message.translation.z = transform.translation[2];
@@ -84,9 +84,9 @@ inline geometry_msgs::msg::Transform to_transform_msg(const crom::Transform & tr
   return message;
 }
 
-inline geometry_msgs::msg::Pose to_pose_msg(const crom::Transform & transform)
+inline crom::geometry_msgs::msg::Pose to_pose_msg(const crom::Transform & transform)
 {
-  geometry_msgs::msg::Pose pose;
+  crom::geometry_msgs::msg::Pose pose;
   pose.position.x = transform.translation[0];
   pose.position.y = transform.translation[1];
   pose.position.z = transform.translation[2];
@@ -97,26 +97,26 @@ inline geometry_msgs::msg::Pose to_pose_msg(const crom::Transform & transform)
   return pose;
 }
 
-inline Eigen::Isometry3d to_eigen(const geometry_msgs::msg::Pose & pose)
+inline Eigen::Isometry3d to_eigen(const crom::geometry_msgs::msg::Pose & pose)
 {
   return to_eigen(to_transform(pose));
 }
 
-inline geometry_msgs::msg::Pose to_pose_msg(const Eigen::Isometry3d & transform)
+inline crom::geometry_msgs::msg::Pose to_pose_msg(const Eigen::Isometry3d & transform)
 {
   return to_pose_msg(to_transform(transform));
 }
 
 /// @brief The rotation about z of an orientation.
-inline double get_yaw(const geometry_msgs::msg::Quaternion & q)
+inline double get_yaw(const crom::geometry_msgs::msg::Quaternion & q)
 {
   return std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
 }
 
 /// @brief The orientation that is a rotation of `yaw` about z.
-inline geometry_msgs::msg::Quaternion quaternion_from_yaw(double yaw)
+inline crom::geometry_msgs::msg::Quaternion quaternion_from_yaw(double yaw)
 {
-  geometry_msgs::msg::Quaternion q;
+  crom::geometry_msgs::msg::Quaternion q;
   q.z = std::sin(yaw / 2.0);
   q.w = std::cos(yaw / 2.0);
   return q;

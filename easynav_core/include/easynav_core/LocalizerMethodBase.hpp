@@ -22,8 +22,8 @@
 #include <optional>
 #include <string>
 
-#include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
-#include "nav_msgs/msg/odometry.hpp"
+#include "crom/geometry_msgs/msg/pose_with_covariance_stamped.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
 
 #include "easynav_core/MethodBase.hpp"
 
@@ -46,24 +46,24 @@ public:
   /// @brief Runs the real-time update: what the localizer node calls in every real-time
   /// cycle of the plugin. A method that throws does not bring EasyNav down.
   /// @return The pose of the robot it gave (set_pose()), if it gave one.
-  std::optional<nav_msgs::msg::Odometry> internal_update_rt(
+  std::optional<crom::nav_msgs::msg::Odometry> internal_update_rt(
     crom::Cycle & cycle);
 
   /// @brief Runs the update that is not real-time, in every cycle of the plugin for it.
   /// @return The pose of the robot it gave (set_pose()), if it gave one.
-  std::optional<nav_msgs::msg::Odometry> internal_update(crom::Cycle & cycle);
+  std::optional<crom::nav_msgs::msg::Odometry> internal_update(crom::Cycle & cycle);
 
   /// @brief Also opens what it reads the last known pose from: here, never in a cycle.
   void initialize(crom::Component & component, const std::string & plugin_name) override;
 
   /// @brief Whether a pose can be published as the robot's: finite, with a rotation, and in
   /// the map frame.
-  [[nodiscard]] static bool is_valid_pose(const nav_msgs::msg::Odometry & pose);
+  [[nodiscard]] static bool is_valid_pose(const crom::nav_msgs::msg::Odometry & pose);
 
 protected:
   /// @brief The pose of the robot in the map, with its velocity: what the node publishes on
   /// "odometry/filtered" after this update. Only from update_rt() or update(), each its own.
-  void set_pose(const nav_msgs::msg::Odometry & pose);
+  void set_pose(const crom::nav_msgs::msg::Odometry & pose);
 
   /// @brief The real-time part of the localization (e.g. prediction from odometry).
   virtual void update_rt(crom::Cycle & cycle) = 0;
@@ -77,14 +77,14 @@ protected:
    * starts again (after a reconfiguration) can go on from there.
    */
   virtual void on_last_known_pose(
-    [[maybe_unused]] const geometry_msgs::msg::PoseWithCovarianceStamped & pose) {}
+    [[maybe_unused]] const crom::geometry_msgs::msg::PoseWithCovarianceStamped & pose) {}
 
 private:
   // The last pose published on "odometry/filtered", given once to on_last_known_pose().
   void check_last_known_pose();
 
   std::once_flag last_known_pose_once_;
-  std::optional<crom::In<nav_msgs::msg::Odometry>> last_pose_in_;  // "odometry/filtered"
+  std::optional<crom::In<crom::nav_msgs::msg::Odometry>> last_pose_in_;  // "odometry/filtered"
 };
 
 }  // namespace easynav

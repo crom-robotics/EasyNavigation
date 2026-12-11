@@ -29,9 +29,9 @@
 #include "pcl/point_cloud.h"
 #include "pcl/point_types.h"
 
-#include "sensor_msgs/msg/laser_scan.hpp"
-#include "sensor_msgs/msg/point_cloud2.hpp"
-#include "sensor_msgs/msg/point_field.hpp"
+#include "crom/sensor_msgs/msg/laser_scan.hpp"
+#include "crom/sensor_msgs/msg/point_cloud2.hpp"
+#include "crom/sensor_msgs/msg/point_field.hpp"
 
 #include "easynav_common/Cycles.hpp"
 #include "easynav_common/Transforms.hpp"
@@ -61,10 +61,10 @@ void PointPerceptionHandler::on_initialize()
               "Sensor [" + get_sensor_name() + "]: 'capacity' must be more than zero");
     }
     cloud_in_.emplace(
-      get_component().connect<sensor_msgs::msg::PointCloud2>(
+      get_component().connect<crom::sensor_msgs::msg::PointCloud2>(
         topic, crom::Options::with_capacity(static_cast<std::size_t>(capacity)).as_fixed()));
   } else if (msg_type == "sensor_msgs/msg/LaserScan") {
-    scan_in_.emplace(get_component().connect<sensor_msgs::msg::LaserScan>(topic));
+    scan_in_.emplace(get_component().connect<crom::sensor_msgs::msg::LaserScan>(topic));
   } else {
     throw std::runtime_error(
             "Unsupported message type for PointPerceptionHandler [" + msg_type + "]");
@@ -111,7 +111,7 @@ void PointPerceptionHandler::cycle_rt(
 }
 
 void
-convert(const sensor_msgs::msg::LaserScan & scan, pcl::PointCloud<pcl::PointXYZ> & pc)
+convert(const crom::sensor_msgs::msg::LaserScan & scan, pcl::PointCloud<pcl::PointXYZ> & pc)
 {
   const size_t num_points = scan.ranges.size();
 
@@ -143,9 +143,9 @@ convert(const sensor_msgs::msg::LaserScan & scan, pcl::PointCloud<pcl::PointXYZ>
 }
 
 void
-convert(const sensor_msgs::msg::PointCloud2 & msg, pcl::PointCloud<pcl::PointXYZ> & pc)
+convert(const crom::sensor_msgs::msg::PointCloud2 & msg, pcl::PointCloud<pcl::PointXYZ> & pc)
 {
-  using sensor_msgs::msg::PointField;
+  using crom::sensor_msgs::msg::PointField;
   const std::size_t count = static_cast<std::size_t>(msg.width) * msg.height;
   pc.header.frame_id = msg.header.frame_id;
   pc.is_dense = msg.is_dense;
@@ -209,22 +209,22 @@ convert(const sensor_msgs::msg::PointCloud2 & msg, pcl::PointCloud<pcl::PointXYZ
   pc.height = msg.height;
 }
 
-sensor_msgs::msg::PointCloud2
+crom::sensor_msgs::msg::PointCloud2
 perception_to_rosmsg(const PointPerception & perception)
 {
-  sensor_msgs::msg::PointCloud2 msg = points_to_rosmsg(perception.data);
+  crom::sensor_msgs::msg::PointCloud2 msg = points_to_rosmsg(perception.data);
   msg.header.frame_id = perception.frame_id;
   msg.header.stamp = to_stamp(perception.stamp);
   return msg;
 }
 
-sensor_msgs::msg::PointCloud2
+crom::sensor_msgs::msg::PointCloud2
 points_to_rosmsg(const pcl::PointCloud<pcl::PointXYZ> & cloud)
 {
-  using sensor_msgs::msg::PointField;
+  using crom::sensor_msgs::msg::PointField;
   // The layout PCL gives its XYZ points: three floats and one of padding.
   constexpr std::uint32_t kPointStep = 16;
-  sensor_msgs::msg::PointCloud2 msg;
+  crom::sensor_msgs::msg::PointCloud2 msg;
   msg.header.frame_id = cloud.header.frame_id;
   // An organized cloud keeps its shape; any other is one row.
   const bool organized = cloud.height > 1 &&

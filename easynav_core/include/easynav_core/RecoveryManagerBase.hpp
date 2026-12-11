@@ -22,7 +22,7 @@
 #include <optional>
 #include <string>
 
-#include "geometry_msgs/msg/twist_stamped.hpp"
+#include "crom/geometry_msgs/msg/twist_stamped.hpp"
 
 #include "easynav_core/MethodBase.hpp"
 #include "easynav_core/SystemActions.hpp"
@@ -94,11 +94,11 @@ protected:
 
   /// @brief Takes over the robot's motion this RT cycle (preferred over the controller): on
   /// "cmd_vel_takeover". Only from update_rt().
-  void command_velocity(const geometry_msgs::msg::TwistStamped & cmd);
+  void command_velocity(const crom::geometry_msgs::msg::TwistStamped & cmd);
 
   /// @brief Emergency override this RT cycle: highest priority, published without smoothing,
   /// on "cmd_vel_override". Only from update_rt().
-  void override_velocity(const geometry_msgs::msg::TwistStamped & cmd);
+  void override_velocity(const crom::geometry_msgs::msg::TwistStamped & cmd);
 
   /// @brief Aborts the active mission (see SystemActions::abort_mission()).
   void abort_mission(const std::string & reason);
@@ -111,8 +111,8 @@ protected:
 
 private:
   std::weak_ptr<SystemActions> system_actions_;
-  std::optional<crom::Out<geometry_msgs::msg::TwistStamped>> takeover_out_;
-  std::optional<crom::Out<geometry_msgs::msg::TwistStamped>> override_out_;
+  std::optional<crom::Out<crom::geometry_msgs::msg::TwistStamped>> takeover_out_;
+  std::optional<crom::Out<crom::geometry_msgs::msg::TwistStamped>> override_out_;
 };
 
 }  // namespace easynav

@@ -21,7 +21,7 @@
 #include <array>
 #include <optional>
 
-#include "geometry_msgs/msg/twist_stamped.hpp"
+#include "crom/geometry_msgs/msg/twist_stamped.hpp"
 
 #include "easynav_core/VelocityCommand.hpp"
 
@@ -49,7 +49,7 @@ public:
   /// @brief This cycle's selection.
   struct Selection
   {
-    geometry_msgs::msg::TwistStamped cmd;  ///< Target command.
+    crom::geometry_msgs::msg::TwistStamped cmd;  ///< Target command.
     Choice choice {Choice::NONE};          ///< Who it comes from.
     bool fresh {false};                    ///< A new command was proposed this cycle.
     bool smooth {true};                    ///< Whether it must go through the smoother.
@@ -57,7 +57,7 @@ public:
 
   /// @brief Proposes \p source's command; the next select() takes it. A newer one from the
   /// same source replaces it.
-  void propose(VelocitySource source, const geometry_msgs::msg::TwistStamped & cmd);
+  void propose(VelocitySource source, const crom::geometry_msgs::msg::TwistStamped & cmd);
 
   /// @brief Takes the proposals and selects the command.
   /// @param paused Whether navigation is paused (then the controller's command is a stop).
@@ -69,8 +69,8 @@ public:
 private:
   // Proposed and selected by the stages of the real-time loop, one after the other in one
   // thread (CROM D-87): no lock.
-  std::array<std::optional<geometry_msgs::msg::TwistStamped>, 3> pending_;
-  geometry_msgs::msg::TwistStamped last_target_;
+  std::array<std::optional<crom::geometry_msgs::msg::TwistStamped>, 3> pending_;
+  crom::geometry_msgs::msg::TwistStamped last_target_;
   Choice last_choice_ {Choice::NONE};
 };
 

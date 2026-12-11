@@ -21,12 +21,12 @@
 
 #include "gtest/gtest.h"
 
-#include "easynav_interfaces/msg/navigation_state.hpp"
-#include "std_msgs/msg/string.hpp"
+#include "crom/easynav_interfaces/msg/navigation_state.hpp"
+#include "crom/std_msgs/msg/string.hpp"
 
-#include "geometry_msgs/msg/pose_stamped.hpp"
-#include "geometry_msgs/msg/twist.hpp"
-#include "nav_msgs/msg/odometry.hpp"
+#include "crom/geometry_msgs/msg/pose_stamped.hpp"
+#include "crom/geometry_msgs/msg/twist.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
 
 #include "easynav_common/RobotGeometry.hpp"
 #include "easynav_common/TFInfo.hpp"
@@ -99,7 +99,7 @@ TEST_F(SystemNodeTest, TheViewsForPeopleGoAtTheirRateOrNotAtAll)
   {
     SystemNode system(without);
     crom::Component outside("outside", "/", Parameters().arguments());
-    auto view = outside.connect<std_msgs::msg::String>("/navigation_state/stringview");
+    auto view = outside.connect<crom::std_msgs::msg::String>("/navigation_state/stringview");
     const auto result = system.run(10);
     ASSERT_TRUE(result.ok) << result.reason;
     EXPECT_EQ(result.slow.stages.size(), 4u);
@@ -110,7 +110,7 @@ TEST_F(SystemNodeTest, TheViewsForPeopleGoAtTheirRateOrNotAtAll)
   {
     SystemNode system(arguments());
     crom::Component outside("outside", "/", Parameters().arguments());
-    auto view = outside.connect<std_msgs::msg::String>("/navigation_state/stringview");
+    auto view = outside.connect<crom::std_msgs::msg::String>("/navigation_state/stringview");
     std::atomic<bool> running{true};
     std::string seen;
     std::thread reader([&] {
@@ -152,8 +152,9 @@ TEST_F(SystemNodeTest, LaunchedInANamespaceAllOfItGoesThere)
     EXPECT_EQ(node->node_namespace(), "/robot1") << node->name();
   }
   crom::Component outside("outside", "/", Parameters().arguments());
-  auto mine = outside.connect<easynav_interfaces::msg::NavigationState>("/robot1/navigation_state");
-  auto root = outside.connect<easynav_interfaces::msg::NavigationState>("/navigation_state");
+  auto mine =
+    outside.connect<crom::easynav_interfaces::msg::NavigationState>("/robot1/navigation_state");
+  auto root = outside.connect<crom::easynav_interfaces::msg::NavigationState>("/navigation_state");
   const auto result = system.run(5);
   ASSERT_TRUE(result.ok) << result.reason;
   EXPECT_NE(mine.get(), nullptr) << "its state, in its namespace";
@@ -359,7 +360,7 @@ TEST_F(SystemNodeTest, TheControllerComputesOnlyWhileTheRobotPoseIsRecent)
   }
   SystemNode system(with_contract);
   crom::Component localizer("localizer", "/", Parameters().arguments());
-  auto pose = localizer.connect_out<nav_msgs::msg::Odometry>("/odometry/filtered");
+  auto pose = localizer.connect_out<crom::nav_msgs::msg::Odometry>("/odometry/filtered");
   std::thread giving([&] {
       // A pose every few milliseconds for 400 ms once EasyNav works, and then none.
       const auto deadline = std::chrono::steady_clock::now() + 10s;
@@ -368,7 +369,7 @@ TEST_F(SystemNodeTest, TheControllerComputesOnlyWhileTheRobotPoseIsRecent)
       }
       const auto until = std::chrono::steady_clock::now() + 400ms;
       while (std::chrono::steady_clock::now() < until) {
-        nav_msgs::msg::Odometry odom;
+        crom::nav_msgs::msg::Odometry odom;
         odom.header.stamp = easynav::to_stamp(localizer.now());
         pose.set(odom);
         std::this_thread::sleep_for(2ms);
@@ -432,8 +433,8 @@ TEST_F(SystemNodeTest, WhenItEndsTheRobotIsLeftStopped)
     .set("robot_limits.max_linear_decel", 1.0));
   SystemNode system(with_limits);
   crom::Component robot("robot", "/", Parameters().arguments());
-  auto cmd_vel = robot.connect<geometry_msgs::msg::Twist>("cmd_vel");
-  auto takeover = robot.connect_out<geometry_msgs::msg::TwistStamped>(
+  auto cmd_vel = robot.connect<crom::geometry_msgs::msg::Twist>("cmd_vel");
+  auto takeover = robot.connect_out<crom::geometry_msgs::msg::TwistStamped>(
     easynav::kTakeoverVelocityTopic);
   std::atomic<double> top {0.0};
   std::thread driver([&] {
@@ -442,7 +443,7 @@ TEST_F(SystemNodeTest, WhenItEndsTheRobotIsLeftStopped)
       while (system.state() != State::Finalized &&
       std::chrono::steady_clock::now() < deadline)
       {
-        geometry_msgs::msg::TwistStamped cmd;
+        crom::geometry_msgs::msg::TwistStamped cmd;
         cmd.twist.linear.x = 0.5;
         takeover.set(cmd);
         if (const auto * twist = cmd_vel.get()) {
@@ -456,7 +457,7 @@ TEST_F(SystemNodeTest, WhenItEndsTheRobotIsLeftStopped)
   EXPECT_TRUE(result.ok) << result.reason;
   EXPECT_NEAR(top.load(), 0.5, 1e-9) << "it was moving";
   ASSERT_NE(cmd_vel.get(), nullptr);
-  EXPECT_EQ(*cmd_vel.get(), geometry_msgs::msg::Twist()) << "and the last word is a stop";
+  EXPECT_EQ(*cmd_vel.get(), crom::geometry_msgs::msg::Twist()) << "and the last word is a stop";
 }
 
 TEST_F(SystemNodeTest, TheRecoverySystemWorksInBothLoopsAndAsksThingsOfTheSystem)
@@ -482,9 +483,9 @@ TEST_F(SystemNodeTest, AnAbortAskedFromAnotherLoopEndsTheMissionInTheGoalsLoop)
   // fast one. An abort asked from another thread is applied there, once.
   SystemNode system(arguments());
   crom::Component outside("outside", "/", Parameters().arguments());
-  auto goal = outside.connect_out<geometry_msgs::msg::PoseStamped>("/goal_pose");
-  auto state = outside.connect<easynav_interfaces::msg::NavigationState>("/navigation_state");
-  using Nav = easynav_interfaces::msg::NavigationState;
+  auto goal = outside.connect_out<crom::geometry_msgs::msg::PoseStamped>("/goal_pose");
+  auto state = outside.connect<crom::easynav_interfaces::msg::NavigationState>("/navigation_state");
+  using Nav = crom::easynav_interfaces::msg::NavigationState;
   const auto wait_for = [&](std::uint8_t wanted) {
       const auto deadline = std::chrono::steady_clock::now() + 10s;
       while (std::chrono::steady_clock::now() < deadline) {
@@ -503,7 +504,7 @@ TEST_F(SystemNodeTest, AnAbortAskedFromAnotherLoopEndsTheMissionInTheGoalsLoop)
       while (system.state() != State::Active && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(2ms);
       }
-      geometry_msgs::msg::PoseStamped pose;
+      crom::geometry_msgs::msg::PoseStamped pose;
       pose.header.frame_id = "map";
       pose.pose.position.x = 5.0;
       pose.pose.orientation.w = 1.0;

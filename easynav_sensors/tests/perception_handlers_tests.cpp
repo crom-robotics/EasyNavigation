@@ -23,8 +23,8 @@
 
 #include "pluginlib/class_loader.hpp"
 
-#include "sensor_msgs/msg/laser_scan.hpp"
-#include "sensor_msgs/msg/point_cloud2.hpp"
+#include "crom/sensor_msgs/msg/laser_scan.hpp"
+#include "crom/sensor_msgs/msg/point_cloud2.hpp"
 
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
@@ -85,7 +85,7 @@ TEST_F(PerceptionHandlersTest, ACloudIsReadInTheCycleAfterItArrives)
   easynav::PointPerceptionHandler handler;
   handler.initialize(node, "camera");
   EXPECT_EQ(handler.get_sensor_name(), "camera");
-  auto clouds = driver_.connect_out<sensor_msgs::msg::PointCloud2>(
+  auto clouds = driver_.connect_out<crom::sensor_msgs::msg::PointCloud2>(
     "points", crom::Options::with_capacity(1024 * 1024));
   const auto perception = std::dynamic_pointer_cast<easynav::PointPerception>(
     handler.get_perception());
@@ -122,7 +122,7 @@ TEST_F(PerceptionHandlersTest, AMessageThatCannotBeReadLeavesTheLastGoodOne)
     .arguments());
   easynav::PointPerceptionHandler handler;
   handler.initialize(node, "camera");
-  auto clouds = driver_.connect_out<sensor_msgs::msg::PointCloud2>("points");
+  auto clouds = driver_.connect_out<crom::sensor_msgs::msg::PointCloud2>("points");
   const auto perception = std::dynamic_pointer_cast<easynav::PointPerception>(
     handler.get_perception());
 
@@ -190,12 +190,12 @@ TEST_F(PerceptionHandlersTest, APerceptionWaitsForItsTransformAndTheNewestWithOn
     .arguments());
   easynav::PointPerceptionHandler handler;
   handler.initialize(node, "laser");
-  auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
   auto told = driver_.tf_broadcaster();
   const auto perception = std::dynamic_pointer_cast<easynav::PointPerception>(
     handler.get_perception());
   const auto scan = [](crom::Time stamp, std::size_t rays) {
-      sensor_msgs::msg::LaserScan msg;
+      crom::sensor_msgs::msg::LaserScan msg;
       msg.header.frame_id = "laser";
       msg.header.stamp = easynav::to_stamp(stamp);
       msg.range_max = 10.0f;
@@ -236,12 +236,12 @@ TEST_F(PerceptionHandlersTest, WithoutAnyTransformTheNewestPerceptionIsShown)
     .arguments());
   easynav::PointPerceptionHandler handler;
   handler.initialize(node, "laser");
-  auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
   const auto perception = std::dynamic_pointer_cast<easynav::PointPerception>(
     handler.get_perception());
   const crom::Time t0 = driver_.now();
   for (std::size_t i = 1; i <= 15; ++i) {
-    sensor_msgs::msg::LaserScan msg;
+    crom::sensor_msgs::msg::LaserScan msg;
     msg.header.frame_id = "laser";
     msg.header.stamp = easynav::to_stamp(t0 + std::chrono::milliseconds(i));
     msg.range_max = 10.0f;

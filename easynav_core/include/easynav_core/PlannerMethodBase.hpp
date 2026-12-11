@@ -21,7 +21,7 @@
 #include <optional>
 
 #include "easynav_core/MethodBase.hpp"
-#include "nav_msgs/msg/path.hpp"
+#include "crom/nav_msgs/msg/path.hpp"
 
 namespace easynav
 {
@@ -42,19 +42,19 @@ public:
   void internal_update(crom::Cycle & cycle);
 
   /// @brief The path the method gave in its last update, if it gave one.
-  [[nodiscard]] std::optional<nav_msgs::msg::Path> take_path();
+  [[nodiscard]] std::optional<crom::nav_msgs::msg::Path> take_path();
 
 protected:
   /// @brief The path to the goals: what the node publishes on "plan" after this update.
   /// An empty path means there is nothing to follow.
-  void set_path(const nav_msgs::msg::Path & path) {path_ = path;}
+  void set_path(const crom::nav_msgs::msg::Path & path) {path_ = path;}
 
   /// @brief The work of the method.
   /// @param cycle The cycle it runs in: its time, and its trace.
   virtual void update(crom::Cycle & cycle) = 0;
 
 private:
-  std::optional<nav_msgs::msg::Path> path_;
+  std::optional<crom::nav_msgs::msg::Path> path_;
 };
 
 }  // namespace easynav

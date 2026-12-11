@@ -26,9 +26,9 @@
 
 #include "gtest/gtest.h"
 
-#include "geometry_msgs/msg/twist_stamped.hpp"
-#include "nav_msgs/msg/odometry.hpp"
-#include "nav_msgs/msg/path.hpp"
+#include "crom/geometry_msgs/msg/twist_stamped.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
+#include "crom/nav_msgs/msg/path.hpp"
 
 #include "easynav_common/RobotGeometry.hpp"
 #include "easynav_common/TFInfo.hpp"
@@ -85,12 +85,12 @@ public:
   Does does {Does::WORK};
   bool throw_on_last_known_pose {false};
   int updates {0}, updates_rt {0};
-  std::vector<geometry_msgs::msg::PoseWithCovarianceStamped> last_known;
+  std::vector<crom::geometry_msgs::msg::PoseWithCovarianceStamped> last_known;
   // What had already run when the last known pose was handed.
   int updates_before_last_known {-1};
   crom::Time now;
   // The poses its updates give, before they do what `does` says.
-  std::optional<nav_msgs::msg::Odometry> gives_rt, gives;
+  std::optional<crom::nav_msgs::msg::Odometry> gives_rt, gives;
 
   using LocalizerMethodBase::set_pose;
 
@@ -110,7 +110,7 @@ protected:
     act(does, "update");
   }
 
-  void on_last_known_pose(const geometry_msgs::msg::PoseWithCovarianceStamped & pose) override
+  void on_last_known_pose(const crom::geometry_msgs::msg::PoseWithCovarianceStamped & pose) override
   {
     updates_before_last_known = updates + updates_rt;
     last_known.push_back(pose);
@@ -123,7 +123,7 @@ class TestPlanner : public easynav::PlannerMethodBase
 public:
   Does does {Does::WORK};
   int updates {0};
-  std::optional<nav_msgs::msg::Path> gives;  // Given before it does what `does` says.
+  std::optional<crom::nav_msgs::msg::Path> gives;  // Given before it does what `does` says.
 
 protected:
   void update(crom::Cycle &) override
@@ -164,7 +164,7 @@ protected:
   {
     ++updates;
     if (gives_nothing) {return;}
-    geometry_msgs::msg::TwistStamped cmd;
+    crom::geometry_msgs::msg::TwistStamped cmd;
     cmd.header.stamp = easynav::to_stamp(cycle.now());
     cmd.twist.linear.x = 0.4;
     set_command(cmd);
@@ -188,9 +188,9 @@ public:
   std::set<std::string> configured;
 };
 
-nav_msgs::msg::Odometry pose_at(double x, double y, const std::string & frame = "map")
+crom::nav_msgs::msg::Odometry pose_at(double x, double y, const std::string & frame = "map")
 {
-  nav_msgs::msg::Odometry odom;
+  crom::nav_msgs::msg::Odometry odom;
   odom.header.frame_id = frame;
   odom.pose.pose.position.x = x;
   odom.pose.pose.position.y = y;
@@ -222,9 +222,8 @@ protected:
   std::vector<std::unique_ptr<crom::Component>> nodes_;
   // What was published as the robot's pose, by a localizer that was there before.
   crom::Component localizer_node_ {"localizer_node", "/", Parameters().arguments()};
-  crom::Out<nav_msgs::msg::Odometry> pose_out_ {localizer_node_.connect_out<nav_msgs::msg::Odometry>
-    (
-      "/odometry/filtered")};
+  crom::Out<crom::nav_msgs::msg::Odometry> pose_out_ {
+    localizer_node_.connect_out<crom::nav_msgs::msg::Odometry>("/odometry/filtered")};
 };
 
 // ─── MethodBase ──────────────────────────────────────────────────────────────────────────────
@@ -483,7 +482,7 @@ TEST_F(CoreMethodTest, APlannerGivesItsPathForOneUpdateOnly)
   planner.initialize(component, "planner");
   EXPECT_FALSE(planner.take_path()) << "nothing before any update";
 
-  nav_msgs::msg::Path three;
+  crom::nav_msgs::msg::Path three;
   three.header.frame_id = "map";
   three.poses.resize(3);
   planner.gives = three;
@@ -543,7 +542,7 @@ TEST_F(CoreMethodTest, AControllerThatFailsStopsTheRobot)
         // The command it gave before failing is not the one that goes out: a stop.
         const auto cmd = controller.internal_update_rt(cycle);
         ASSERT_TRUE(cmd.has_value());
-        EXPECT_EQ(cmd->twist, geometry_msgs::msg::Twist());
+        EXPECT_EQ(cmd->twist, crom::geometry_msgs::msg::Twist());
         EXPECT_EQ(cmd->header.frame_id, "base");
         EXPECT_EQ(easynav::to_time(cmd->header.stamp), cycle.now());
       }, 2);
@@ -722,7 +721,7 @@ TEST_F(CoreMethodTest, LastKnownPosesThatMakeNoSenseAreIgnored)
 {
   auto & component = node();
   const double nan = std::numeric_limits<double>::quiet_NaN();
-  std::vector<nav_msgs::msg::Odometry> invalid;
+  std::vector<crom::nav_msgs::msg::Odometry> invalid;
   invalid.push_back(pose_at(1.0, 1.0, "odom"));  // Not in the map frame
   invalid.push_back(pose_at(nan, 1.0));
   invalid.push_back(pose_at(1.0, std::numeric_limits<double>::infinity()));

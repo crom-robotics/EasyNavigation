@@ -20,7 +20,7 @@
 
 #include "gtest/gtest.h"
 
-#include "nav_msgs/msg/odometry.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
 
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/testing/Domain.hpp"
@@ -58,7 +58,7 @@ TEST_F(LocalizerNodeTest, WithoutPluginsItConfiguresAndDoesNothing)
   EXPECT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   EXPECT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   crom::Component controller("controller_node", "/", Parameters().arguments());
-  auto pose = controller.connect<nav_msgs::msg::Odometry>("/odometry/filtered");
+  auto pose = controller.connect<crom::nav_msgs::msg::Odometry>("/odometry/filtered");
   in_cycles(
     node, [&](crom::Cycle & cycle) {
       node.cycle_rt(cycle);
@@ -200,10 +200,10 @@ namespace
 {
 
 // A pose with a stamp of its own, later than every one before: new data.
-nav_msgs::msg::Odometry pose_at(double x, double y, const std::string & frame = "map")
+crom::nav_msgs::msg::Odometry pose_at(double x, double y, const std::string & frame = "map")
 {
   static std::int32_t second = 0;
-  nav_msgs::msg::Odometry pose;
+  crom::nav_msgs::msg::Odometry pose;
   pose.header.frame_id = frame;
   pose.header.stamp.sec = ++second;
   pose.pose.pose.position.x = x;
@@ -219,7 +219,7 @@ TEST_F(LocalizerNodeTest, AValidPoseIsPublishedFromEitherCycle)
   easynav::set_tf_info(easynav::TFInfo());
   LocalizerNode node(Parameters().arguments());
   crom::Component controller("controller_node", "/", Parameters().arguments());
-  auto robot_pose = controller.connect<nav_msgs::msg::Odometry>("/odometry/filtered");
+  auto robot_pose = controller.connect<crom::nav_msgs::msg::Odometry>("/odometry/filtered");
   EXPECT_EQ(robot_pose.get(), nullptr);
 
   node.give(pose_at(1.0, 2.0), true);
@@ -239,13 +239,13 @@ TEST_F(LocalizerNodeTest, APoseThatIsNotValidIsNotPublishedAndIsReported)
   easynav::set_tf_info(easynav::TFInfo());
   LocalizerNode node(Parameters().arguments());
   crom::Component controller("controller_node", "/", Parameters().arguments());
-  auto robot_pose = controller.connect<nav_msgs::msg::Odometry>("/odometry/filtered");
+  auto robot_pose = controller.connect<crom::nav_msgs::msg::Odometry>("/odometry/filtered");
   node.give(pose_at(1.0, 2.0), true);
   ASSERT_TRUE(robot_pose.updated());
   (void)robot_pose.get();
 
   const double nan = std::numeric_limits<double>::quiet_NaN();
-  std::vector<nav_msgs::msg::Odometry> invalid;
+  std::vector<crom::nav_msgs::msg::Odometry> invalid;
   invalid.push_back(pose_at(nan, 0.0));
   invalid.push_back(pose_at(0.0, std::numeric_limits<double>::infinity()));
   invalid.push_back(pose_at(0.0, 0.0, "odom"));  // Not in the map frame
@@ -282,7 +282,7 @@ TEST_F(LocalizerNodeTest, TheLastPoseOutlivesAConfigureAgain)
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   // What a localizer that starts again finds, to go on from there.
   crom::Component later("later", "/", Parameters().arguments());
-  auto robot_pose = later.connect<nav_msgs::msg::Odometry>("/odometry/filtered");
+  auto robot_pose = later.connect<crom::nav_msgs::msg::Odometry>("/odometry/filtered");
   ASSERT_NE(robot_pose.get(), nullptr);
   EXPECT_DOUBLE_EQ(robot_pose.get()->pose.pose.position.x, 4.0);
 }
@@ -292,7 +292,7 @@ TEST_F(LocalizerNodeTest, APoseIsPublishedOncePerNewStampSoThatItAgesWhenTheData
   easynav::set_tf_info(easynav::TFInfo());
   LocalizerNode node(Parameters().arguments());
   crom::Component controller("controller_node", "/", Parameters().arguments());
-  auto robot_pose = controller.connect<nav_msgs::msg::Odometry>("/odometry/filtered");
+  auto robot_pose = controller.connect<crom::nav_msgs::msg::Odometry>("/odometry/filtered");
   auto at = [](double x, std::int32_t sec) {
       auto pose = pose_at(x, 0.0);
       pose.header.stamp.sec = sec;

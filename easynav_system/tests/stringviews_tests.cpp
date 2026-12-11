@@ -34,13 +34,13 @@ using easynav::testing::Parameters;
 namespace
 {
 
-nav_msgs::msg::Path path_of(std::size_t poses)
+crom::nav_msgs::msg::Path path_of(std::size_t poses)
 {
-  nav_msgs::msg::Path path;
+  crom::nav_msgs::msg::Path path;
   path.header.stamp = easynav::to_stamp(crom::Time::from_nanoseconds(12'500'000'000));
   path.header.frame_id = "map";
   for (std::size_t i = 0; i < poses; ++i) {
-    geometry_msgs::msg::PoseStamped pose;
+    crom::geometry_msgs::msg::PoseStamped pose;
     pose.pose.position.x = static_cast<double>(i);
     path.poses.push_back(pose);
   }
@@ -65,7 +65,7 @@ TEST_F(StringViewsTest, EachKindOfMessageSaysWhatItsPrinterSaid)
   EXPECT_EQ(easynav::to_text(path_of(3)), "{ 12.500 } Path with 3 poses and length 2.00 m.");
   EXPECT_EQ(easynav::to_text(path_of(0)), "{ 12.500 } Path with 0 poses and length 0.00 m.");
 
-  nav_msgs::msg::Odometry odom;
+  crom::nav_msgs::msg::Odometry odom;
   odom.header.frame_id = "map";
   odom.pose.pose.position.x = 1.0;
   odom.pose.pose.orientation.w = 1.0;
@@ -73,28 +73,28 @@ TEST_F(StringViewsTest, EachKindOfMessageSaysWhatItsPrinterSaid)
     easynav::to_text(odom),
     "{ 0.000 } Odometry with pose: (x: 1.000, y: 0.000, z: 0.000, yaw: 0.000) in frame [map]");
 
-  nav_msgs::msg::Goals goals;
+  crom::nav_msgs::msg::Goals goals;
   goals.goals.resize(2);
   goals.goals[1].pose.position.x = 3.0;
   const auto said = easynav::to_text(goals);
   EXPECT_TRUE(contains(said, "Goals 2 with :")) << said;
   EXPECT_TRUE(contains(said, "--> (3, 0)")) << said;
 
-  easynav_interfaces::msg::Costmap costmap;
+  crom::easynav_interfaces::msg::Costmap costmap;
   costmap.width = 374;
   costmap.height = 227;
   costmap.resolution = 0.05;
   EXPECT_TRUE(contains(easynav::to_text(costmap), "Costmap2D of (374 x 227) with resolution 0.05"));
 
-  easynav_interfaces::msg::NavigationState state;
-  state.state = easynav_interfaces::msg::NavigationState::ACTIVE;
+  crom::easynav_interfaces::msg::NavigationState state;
+  state.state = crom::easynav_interfaces::msg::NavigationState::ACTIVE;
   state.paused = true;
   EXPECT_TRUE(contains(easynav::to_text(state), "State ACTIVE (paused)"));
-  state.state = easynav_interfaces::msg::NavigationState::IDLE;
+  state.state = crom::easynav_interfaces::msg::NavigationState::IDLE;
   state.paused = false;
   EXPECT_TRUE(contains(easynav::to_text(state), "State IDLE,"));
 
-  geometry_msgs::msg::Twist twist;
+  crom::geometry_msgs::msg::Twist twist;
   twist.linear.x = 0.5;
   EXPECT_EQ(easynav::to_text(twist), "Twist with (0.5, 0, 0) (0, 0, 0)");
 
@@ -107,14 +107,14 @@ TEST_F(StringViewsTest, AViewIsWrittenOnlyForWhoReadsItAndWhenThereIsSomethingNe
   crom::Component system("system_node", "/robot1", Parameters().arguments());
   easynav::StringViews views(system, false);
   crom::Component outside("outside", "/", Parameters().arguments());
-  auto plan = outside.connect_out<nav_msgs::msg::Path>("/robot1/plan");
+  auto plan = outside.connect_out<crom::nav_msgs::msg::Path>("/robot1/plan");
   const auto step = [&](crom::Cycle & c) {views.update(c);};
   const auto update = [&] {easynav::testing::in_cycles(system, step);};
 
   // Nobody reads its view: nothing is written.
   plan.set(path_of(3));
   update();
-  auto view = outside.connect<std_msgs::msg::String>("/robot1/plan/stringview");
+  auto view = outside.connect<crom::std_msgs::msg::String>("/robot1/plan/stringview");
   EXPECT_EQ(view.get(), nullptr);
   // A reader that comes gets the text of what there is, in the namespace of the system.
   update();
@@ -132,7 +132,7 @@ TEST_F(StringViewsTest, AViewIsWrittenOnlyForWhoReadsItAndWhenThereIsSomethingNe
   // Latched: whoever comes later finds the last text without waiting for a change.
   crom::Options latched;
   latched.transient_local = true;
-  auto late = outside.connect<std_msgs::msg::String>("/robot1/plan/stringview", latched);
+  auto late = outside.connect<crom::std_msgs::msg::String>("/robot1/plan/stringview", latched);
   ASSERT_NE(late.get(), nullptr);
   EXPECT_EQ(late.get()->data, view.get()->data);
 }
@@ -142,10 +142,10 @@ TEST_F(StringViewsTest, ThePointsViewSaysWhatEachSensorHasNow)
   crom::Component system("system_node", "/", Parameters().arguments());
   easynav::StringViews views(system, false);
   crom::Component lasers("lasers", "/", Parameters().arguments());
-  auto front = lasers.connect_out<sensor_msgs::msg::PointCloud2>(
+  auto front = lasers.connect_out<crom::sensor_msgs::msg::PointCloud2>(
     "/perceptions/points", crom::Options::with_capacity(1024 * 1024));
   crom::Component cameras("cameras", "/", Parameters().arguments());
-  auto back = cameras.connect_out<sensor_msgs::msg::PointCloud2>(
+  auto back = cameras.connect_out<crom::sensor_msgs::msg::PointCloud2>(
     "/perceptions/points", crom::Options::with_capacity(1024 * 1024));
   auto cloud = easynav::points_to_rosmsg(pcl::PointCloud<pcl::PointXYZ>(5, 1));
   cloud.header.frame_id = "front";
@@ -154,7 +154,7 @@ TEST_F(StringViewsTest, ThePointsViewSaysWhatEachSensorHasNow)
   cloud.header.frame_id = "back";
   back.set(cloud);
 
-  auto view = lasers.connect<std_msgs::msg::String>("/perceptions/points/stringview");
+  auto view = lasers.connect<crom::std_msgs::msg::String>("/perceptions/points/stringview");
   easynav::testing::in_cycles(system, [&](crom::Cycle & c) {views.update(c);});
   ASSERT_NE(view.get(), nullptr);
   const auto & text = view.get()->data;

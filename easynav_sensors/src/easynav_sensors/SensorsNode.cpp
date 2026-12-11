@@ -20,9 +20,9 @@
 #include <utility>
 #include <vector>
 
-#include "diagnostic_msgs/msg/diagnostic_status.hpp"
-#include "diagnostic_msgs/msg/diagnostic_array.hpp"
-#include "sensor_msgs/msg/point_cloud2.hpp"
+#include "crom/diagnostic_msgs/msg/diagnostic_status.hpp"
+#include "crom/diagnostic_msgs/msg/diagnostic_array.hpp"
+#include "crom/sensor_msgs/msg/point_cloud2.hpp"
 
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
@@ -51,7 +51,7 @@ crom::Options perceptions_options()
 
 SensorsNode::SensorsNode(const NodeArguments & arguments)
 : crom::Component(make_component("sensors_node", arguments)),
-  percept_pub_(connect_out<sensor_msgs::msg::PointCloud2>(
+  percept_pub_(connect_out<crom::sensor_msgs::msg::PointCloud2>(
       "sensors_node/perceptions", perceptions_options())),
   tf_(tf())
 {
@@ -161,7 +161,7 @@ SensorsNode::on_configure()
     data_states_.assign(handler_list_.size(), DataState::NO_DATA);
     data_age_reported_ = false;
     diagnostics_.emplace(
-      connect_out<diagnostic_msgs::msg::DiagnosticArray>("diagnostics"));
+      connect_out<crom::diagnostic_msgs::msg::DiagnosticArray>("diagnostics"));
     // A writer of its own for each sensor of points, on the topic of its group.
     perception_outs_.clear();
     perception_outs_.resize(handler_list_.size());
@@ -175,7 +175,7 @@ SensorsNode::on_configure()
       const std::string group =
         param(handler_list_[i]->get_sensor_name() + ".group", std::string()).get();
       perception_outs_[i].emplace(
-        connect_out<sensor_msgs::msg::PointCloud2>(
+        connect_out<crom::sensor_msgs::msg::PointCloud2>(
           group.empty() ? std::string(kPointPerceptionsTopic) : "perceptions/" + group,
           crom::Options::with_capacity(PointPerceptionHandler::kCloudCapacity).as_fixed()));
     }
@@ -257,7 +257,7 @@ SensorsNode::publish_perceptions(const std::vector<std::shared_ptr<PerceptionHan
         published_empty_[i] = false;
       } else if (!perception->valid && !published_empty_[i] && published_stamps_[i]) {
         // Grown old: its points are not used any more.
-        sensor_msgs::msg::PointCloud2 empty = points_to_rosmsg({});
+        crom::sensor_msgs::msg::PointCloud2 empty = points_to_rosmsg({});
         empty.header.frame_id = perception->frame_id;
         empty.header.stamp = to_stamp(perception->stamp);
         perception_outs_[i]->set(empty);
@@ -327,7 +327,7 @@ void
 SensorsNode::report_data_age(
   const std::vector<std::shared_ptr<PerceptionHandler>> & handlers)
 {
-  using diagnostic_msgs::msg::DiagnosticStatus;
+  using crom::diagnostic_msgs::msg::DiagnosticStatus;
   data_age_reported_ = true;
 
   std::string no_data, stale;
@@ -359,17 +359,17 @@ SensorsNode::report_data_age(
     }
     warn(status.message);
   }
-  diagnostic_msgs::msg::KeyValue stale_kv;
+  crom::diagnostic_msgs::msg::KeyValue stale_kv;
   stale_kv.key = "stale";
   stale_kv.value = stale;
   status.values.push_back(stale_kv);
-  diagnostic_msgs::msg::KeyValue no_data_kv;
+  crom::diagnostic_msgs::msg::KeyValue no_data_kv;
   no_data_kv.key = "no_data";
   no_data_kv.value = no_data;
   status.values.push_back(no_data_kv);
 
   if (diagnostics_) {
-    diagnostic_msgs::msg::DiagnosticArray array;
+    crom::diagnostic_msgs::msg::DiagnosticArray array;
     array.header.stamp = to_stamp(now());
     array.status.push_back(status);
     diagnostics_->set(array);

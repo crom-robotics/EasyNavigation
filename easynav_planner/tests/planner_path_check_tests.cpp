@@ -25,16 +25,16 @@
 
 #include "gtest/gtest.h"
 
-#include "diagnostic_msgs/msg/diagnostic_array.hpp"
-#include "diagnostic_msgs/msg/diagnostic_status.hpp"
-#include "nav_msgs/msg/path.hpp"
+#include "crom/diagnostic_msgs/msg/diagnostic_array.hpp"
+#include "crom/diagnostic_msgs/msg/diagnostic_status.hpp"
+#include "crom/nav_msgs/msg/path.hpp"
 
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
 #include "easynav_planner/PlannerNode.hpp"
 
-using diagnostic_msgs::msg::DiagnosticArray;
-using diagnostic_msgs::msg::DiagnosticStatus;
+using crom::diagnostic_msgs::msg::DiagnosticArray;
+using crom::diagnostic_msgs::msg::DiagnosticStatus;
 using easynav::testing::Parameters;
 
 class PlannerPathCheckTest : public ::testing::Test
@@ -50,12 +50,12 @@ protected:
     ASSERT_TRUE(easynav::make_transition(*node_, crom::Transition::Activate));
   }
 
-  static nav_msgs::msg::Path make_path(const std::vector<double> & xs)
+  static crom::nav_msgs::msg::Path make_path(const std::vector<double> & xs)
   {
-    nav_msgs::msg::Path path;
+    crom::nav_msgs::msg::Path path;
     path.header.frame_id = "map";
     for (const double x : xs) {
-      geometry_msgs::msg::PoseStamped pose;
+      crom::geometry_msgs::msg::PoseStamped pose;
       pose.pose.position.x = x;
       pose.pose.orientation.w = 1.0;
       path.poses.push_back(pose);
@@ -66,10 +66,10 @@ protected:
   void give(const std::vector<double> & xs) {node_->give(make_path(xs));}
 
   // What the controllers read.
-  std::optional<nav_msgs::msg::Path> plan()
+  std::optional<crom::nav_msgs::msg::Path> plan()
   {
     const auto * seen = plan_.get();
-    return seen ? std::optional<nav_msgs::msg::Path>(*seen) : std::nullopt;
+    return seen ? std::optional<crom::nav_msgs::msg::Path>(*seen) : std::nullopt;
   }
 
   // The last status of the path published on "/diagnostics", if any; counts how many came.
@@ -90,7 +90,8 @@ protected:
   easynav::testing::Domain domain_;
   std::unique_ptr<easynav::PlannerNode> node_;
   crom::Component controller_ {"controller_node", "/", Parameters().arguments()};
-  crom::In<nav_msgs::msg::Path> plan_ {controller_.connect<nav_msgs::msg::Path>("/plan")};
+  crom::In<crom::nav_msgs::msg::Path> plan_ {controller_.connect<crom::nav_msgs::msg::Path>(
+      "/plan")};
   crom::In<DiagnosticArray> diagnostics_ {controller_.connect<DiagnosticArray>("/diagnostics")};
   std::optional<DiagnosticStatus> last_diagnostic_;
   std::size_t reports_ {0};

@@ -18,8 +18,8 @@
 ///
 /// This header provides:
 /// - \c PointPerception: a concrete class for point cloud data.
-/// - \c PointPerceptionHandler: a handler for \c sensor_msgs::msg::LaserScan and
-///   \c sensor_msgs::msg::PointCloud2 messages.
+/// - \c PointPerceptionHandler: a handler for \c crom::sensor_msgs::msg::LaserScan and
+///   \c crom::sensor_msgs::msg::PointCloud2 messages.
 /// - \c PointPerceptionsOpsView: an efficient view-based operator class for processing multiple
 ///   perceptions (filtering, downsampling, fusion, and collapsing) without duplicating memory.
 /// - Conversion utilities between ROS messages and PCL point clouds.
@@ -42,8 +42,8 @@
 #include "pcl/point_cloud.h"
 #include "pcl/point_types.h"
 #include "pcl/PointIndices.h"
-#include "sensor_msgs/msg/laser_scan.hpp"
-#include "sensor_msgs/msg/point_cloud2.hpp"
+#include "crom/sensor_msgs/msg/laser_scan.hpp"
+#include "crom/sensor_msgs/msg/point_cloud2.hpp"
 #include "easynav_sensors/types/Perceptions.hpp"
 #include "easynav_common/CircularBuffer.hpp"
 #include "easynav_common/TFInfo.hpp"
@@ -286,8 +286,9 @@ protected:
 /// \class PointPerceptionHandler
 /// \brief \ref PerceptionHandler implementation for sensors producing point-based data.
 ///
-/// Supports both \c sensor_msgs::msg::LaserScan and \c sensor_msgs::msg::PointCloud2, converting
-/// incoming messages into \ref PointPerception instances.
+/// Supports both \c crom::sensor_msgs::msg::LaserScan and
+/// \c crom::sensor_msgs::msg::PointCloud2, converting incoming messages into
+/// \ref PointPerception instances.
 class PointPerceptionHandler : public PerceptionHandler
 {
 public:
@@ -302,8 +303,8 @@ public:
 private:
   std::shared_ptr<PointPerception> perception_data_ {nullptr};
   // One of the two, by the type of the sensor. Read in the real-time cycle: no callbacks.
-  std::optional<crom::In<sensor_msgs::msg::LaserScan>> scan_in_;
-  std::optional<crom::In<sensor_msgs::msg::PointCloud2>> cloud_in_;
+  std::optional<crom::In<crom::sensor_msgs::msg::LaserScan>> scan_in_;
+  std::optional<crom::In<crom::sensor_msgs::msg::PointCloud2>> cloud_in_;
   // The transforms as the real-time cycles see them.
   std::optional<crom::Tf> tf_;
 };
@@ -311,19 +312,19 @@ private:
 /// \brief The points of a point cloud message, as x, y, z. A cloud without points (nothing
 /// seen) is a valid perception; a message without x, y and z fields of 32 bits is not.
 /// \throws std::runtime_error if the message cannot be read as points.
-void convert(const sensor_msgs::msg::PointCloud2 & msg, pcl::PointCloud<pcl::PointXYZ> & pc);
+void convert(const crom::sensor_msgs::msg::PointCloud2 & msg, pcl::PointCloud<pcl::PointXYZ> & pc);
 
-void convert(const sensor_msgs::msg::LaserScan & scan, pcl::PointCloud<pcl::PointXYZ> & pc);
+void convert(const crom::sensor_msgs::msg::LaserScan & scan, pcl::PointCloud<pcl::PointXYZ> & pc);
 
-/// \brief Converts a \ref PointPerception into a \c sensor_msgs::msg::PointCloud2 message.
+/// \brief Converts a \ref PointPerception into a \c crom::sensor_msgs::msg::PointCloud2 message.
 /// \param perception Perception to convert.
 /// \return The resulting ROS \c PointCloud2 message.
-sensor_msgs::msg::PointCloud2 perception_to_rosmsg(const PointPerception & perception);
+crom::sensor_msgs::msg::PointCloud2 perception_to_rosmsg(const PointPerception & perception);
 
-/// \brief Converts a PCL point cloud into a \c sensor_msgs::msg::PointCloud2 message.
+/// \brief Converts a PCL point cloud into a \c crom::sensor_msgs::msg::PointCloud2 message.
 /// \param points Input point cloud.
 /// \return The resulting ROS \c PointCloud2 message.
-sensor_msgs::msg::PointCloud2 points_to_rosmsg(const pcl::PointCloud<pcl::PointXYZ> & points);
+crom::sensor_msgs::msg::PointCloud2 points_to_rosmsg(const pcl::PointCloud<pcl::PointXYZ> & points);
 
 /// \typedef PointPerceptions
 /// \brief Alias for a vector of shared pointers to \ref PointPerception objects.

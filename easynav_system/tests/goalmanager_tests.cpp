@@ -22,12 +22,12 @@
 
 #include "gtest/gtest.h"
 
-#include "easynav_interfaces/msg/goal_manager_info.hpp"
-#include "easynav_interfaces/msg/navigation_control.hpp"
-#include "easynav_interfaces/msg/navigation_state.hpp"
-#include "geometry_msgs/msg/pose_stamped.hpp"
-#include "nav_msgs/msg/goals.hpp"
-#include "nav_msgs/msg/odometry.hpp"
+#include "crom/easynav_interfaces/msg/goal_manager_info.hpp"
+#include "crom/easynav_interfaces/msg/navigation_control.hpp"
+#include "crom/easynav_interfaces/msg/navigation_state.hpp"
+#include "crom/geometry_msgs/msg/pose_stamped.hpp"
+#include "crom/nav_msgs/msg/goals.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
 
 #include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
@@ -38,10 +38,10 @@ using easynav::GoalManager;
 using easynav::GoalManagerClient;
 using easynav::testing::in_cycles;
 using easynav::testing::Parameters;
-using geometry_msgs::msg::PoseStamped;
-using Control = easynav_interfaces::msg::NavigationControl;
-using Info = easynav_interfaces::msg::GoalManagerInfo;
-using NavigationState = easynav_interfaces::msg::NavigationState;
+using crom::geometry_msgs::msg::PoseStamped;
+using Control = crom::easynav_interfaces::msg::NavigationControl;
+using Info = crom::easynav_interfaces::msg::GoalManagerInfo;
+using NavigationState = crom::easynav_interfaces::msg::NavigationState;
 using ServerState = easynav::GoalManager::State;
 using ClientState = easynav::GoalManagerClient::State;
 
@@ -69,7 +69,7 @@ protected:
   : system_node_("system_node", "/", parameters.arguments()),
     gm_server_(system_node_)
   {
-    pose_out_.set(nav_msgs::msg::Odometry());
+    pose_out_.set(crom::nav_msgs::msg::Odometry());
   }
 
   // What everybody but the manager does in a cycle: look at what arrived.
@@ -92,7 +92,7 @@ protected:
       }, cycles);
   }
 
-  builtin_interfaces::msg::Time now() {return easynav::to_stamp(client_node1_.now());}
+  crom::builtin_interfaces::msg::Time now() {return easynav::to_stamp(client_node1_.now());}
 
   // A goal 5 m ahead, stamped now.
   PoseStamped goal_ahead()
@@ -116,7 +116,7 @@ protected:
 
   void set_robot(double x, double y, double z = 0.0)
   {
-    nav_msgs::msg::Odometry odom;
+    crom::nav_msgs::msg::Odometry odom;
     odom.pose.pose.position.x = x;
     odom.pose.pose.position.y = y;
     odom.pose.pose.position.z = z;
@@ -176,7 +176,7 @@ protected:
       return ::testing::AssertionFailure() << "the client is in state " <<
              static_cast<int>(client.get_state());
     }
-    const nav_msgs::msg::Goals req_goals = gm_server_.get_goals();
+    const crom::nav_msgs::msg::Goals req_goals = gm_server_.get_goals();
     if (req_goals.header != goal.header || req_goals.header.frame_id != "map") {
       return ::testing::AssertionFailure() << "the goals do not have the header of the goal";
     }
@@ -277,9 +277,8 @@ protected:
       "/navigation_state")};
   // What the localizer gives: the robot's pose on "/odometry/filtered".
   crom::Component localizer_node_ {"localizer_node", "/", Parameters().arguments()};
-  crom::Out<nav_msgs::msg::Odometry> pose_out_ {localizer_node_.connect_out<nav_msgs::msg::Odometry>
-    (
-      "/odometry/filtered")};
+  crom::Out<crom::nav_msgs::msg::Odometry> pose_out_ {
+    localizer_node_.connect_out<crom::nav_msgs::msg::Odometry>("/odometry/filtered")};
   std::vector<Control> controls_;
   std::vector<Info> infos_;
 };
@@ -295,7 +294,7 @@ TEST_F(GoalManagerTestCase, initpose_topic)
 
   ASSERT_TRUE(server_is(ServerState::ACTIVE));
 
-  nav_msgs::msg::Goals req_goals = gm_server_.get_goals();
+  crom::nav_msgs::msg::Goals req_goals = gm_server_.get_goals();
   ASSERT_EQ(req_goals.goals.size(), 1u);
   ASSERT_EQ(req_goals.goals[0], goal);
   ASSERT_EQ(req_goals.header.frame_id, "map");
@@ -340,7 +339,7 @@ TEST_F(GoalManagerTestCase, initpose_topic_with_preempt)
   ASSERT_TRUE(server_is(ServerState::ACTIVE));
   ASSERT_EQ(gm_client1_.get_state(), ClientState::NAVIGATION_CANCELLED);
 
-  nav_msgs::msg::Goals req_goals = gm_server_.get_goals();
+  crom::nav_msgs::msg::Goals req_goals = gm_server_.get_goals();
   ASSERT_EQ(req_goals.goals.size(), 1u);
   ASSERT_EQ(req_goals.goals[0], goal);
   ASSERT_EQ(req_goals.header.frame_id, "map");
@@ -368,7 +367,7 @@ TEST_F(GoalManagerTestCase, initpose_topic_with_preempt)
 TEST_F(GoalManagerTestCase, the_goals_are_on_goals_when_they_change_and_only_then)
 {
   crom::Component planner("planner_node", "/", Parameters().arguments());
-  auto goals_in = planner.connect<nav_msgs::msg::Goals>("/goals");
+  auto goals_in = planner.connect<crom::nav_msgs::msg::Goals>("/goals");
   // Published when the manager is made: no goals.
   ASSERT_NE(goals_in.get(), nullptr);
   EXPECT_TRUE(goals_in.get()->goals.empty());
@@ -470,7 +469,7 @@ TEST_F(GoalManagerTestCase, simple_nav_node)
 
   // Navigation 4 : Cancel Navigation from Client
   crom::Component planner("planner_node", "/", easynav::testing::Parameters().arguments());
-  auto goals_in = planner.connect<nav_msgs::msg::Goals>("/goals");
+  auto goals_in = planner.connect<crom::nav_msgs::msg::Goals>("/goals");
   goal = goal_ahead();
   gm_client.send_goal(goal);
   spin();
@@ -863,7 +862,7 @@ TEST_F(GoalManagerInfoTest, FinalInfoOnFailure)
 
 TEST_F(GoalManagerInfoTest, MultiGoalMissionStaysActiveUntilTheLastGoal)
 {
-  nav_msgs::msg::Goals goals;
+  crom::nav_msgs::msg::Goals goals;
   goals.header.frame_id = "map";
   goals.goals = {goal_at(1.0, 0.0), goal_at(2.0, 0.0)};
   gm_client_.send_goals(goals);
@@ -980,7 +979,7 @@ TEST_F(GoalManagerInfoTest, GoalsRevisionIgnoresStamps)
     const auto stamp = easynav::to_stamp(at);
     x += 1.0;
     gm_client_.reset();
-    nav_msgs::msg::Goals goals;
+    crom::nav_msgs::msg::Goals goals;
     goals.header.frame_id = "map";
     goals.header.stamp = stamp;
     goals.goals = {goal_at(x + 100.0, 0.0)};
@@ -1006,7 +1005,7 @@ TEST_F(GoalManagerInfoTest, GoalsRevisionIgnoresStamps)
 
 TEST_F(GoalManagerInfoTest, GoalsRevisionFollowsWaypoints)
 {
-  nav_msgs::msg::Goals goals;
+  crom::nav_msgs::msg::Goals goals;
   goals.header.frame_id = "map";
   goals.goals = {goal_at(1.0, 0.0), goal_at(2.0, 0.0)};
   gm_client_.send_goals(goals);
@@ -1169,7 +1168,7 @@ TEST_F(GoalManagerTestCase, HeldProgressCanBeCancelled)
   PoseStamped goal;
   goal.header.frame_id = "map";
   goal.pose.orientation.w = 1.0;
-  nav_msgs::msg::Goals goals;
+  crom::nav_msgs::msg::Goals goals;
   goals.goals.push_back(goal);
   gm_client1_.send_goals(goals);
 
@@ -1219,7 +1218,7 @@ TEST_F(GoalManagerTestCase, NoControlMessageIsLostBetweenUpdates)
 // sides keep working.
 TEST_F(GoalManagerTestCase, MoreGoalsThanAMessageHoldsAreRefusedAndNothingBreaks)
 {
-  nav_msgs::msg::Goals many;
+  crom::nav_msgs::msg::Goals many;
   many.header.frame_id = "map";
   many.goals.assign(5000, goal_ahead());
   EXPECT_THROW(gm_client1_.send_goals(many), crom::Error);

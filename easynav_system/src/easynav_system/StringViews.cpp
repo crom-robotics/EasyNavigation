@@ -33,14 +33,14 @@ namespace easynav
 namespace
 {
 
-std::string stamp_of(const builtin_interfaces::msg::Time & stamp)
+std::string stamp_of(const crom::builtin_interfaces::msg::Time & stamp)
 {
   std::ostringstream ret;
   ret << std::fixed << std::setprecision(3) << "{ " << to_time(stamp).seconds() << " } ";
   return ret.str();
 }
 
-std::string twist_text(const geometry_msgs::msg::Twist & twist)
+std::string twist_text(const crom::geometry_msgs::msg::Twist & twist)
 {
   std::ostringstream ret;
   ret << "Twist with (" << twist.linear.x << ", " << twist.linear.y << ", " << twist.linear.z <<
@@ -48,7 +48,7 @@ std::string twist_text(const geometry_msgs::msg::Twist & twist)
   return ret.str();
 }
 
-double length_of(const nav_msgs::msg::Path & path)
+double length_of(const crom::nav_msgs::msg::Path & path)
 {
   double length = 0.0;
   for (std::size_t i = 1; i < path.poses.size(); ++i) {
@@ -61,7 +61,7 @@ double length_of(const nav_msgs::msg::Path & path)
 
 }  // namespace
 
-std::string to_text(const nav_msgs::msg::Odometry & odom)
+std::string to_text(const crom::nav_msgs::msg::Odometry & odom)
 {
   const auto & p = odom.pose.pose.position;
   std::ostringstream ret;
@@ -71,7 +71,7 @@ std::string to_text(const nav_msgs::msg::Odometry & odom)
   return ret.str();
 }
 
-std::string to_text(const nav_msgs::msg::Goals & goals)
+std::string to_text(const crom::nav_msgs::msg::Goals & goals)
 {
   std::ostringstream ret;
   ret << stamp_of(goals.header.stamp) << "Goals " << goals.goals.size() << " with :";
@@ -81,7 +81,7 @@ std::string to_text(const nav_msgs::msg::Goals & goals)
   return ret.str();
 }
 
-std::string to_text(const nav_msgs::msg::Path & path)
+std::string to_text(const crom::nav_msgs::msg::Path & path)
 {
   std::ostringstream ret;
   ret << stamp_of(path.header.stamp) << "Path with " << path.poses.size() <<
@@ -89,7 +89,7 @@ std::string to_text(const nav_msgs::msg::Path & path)
   return ret.str();
 }
 
-std::string to_text(const nav_msgs::msg::OccupancyGrid & map)
+std::string to_text(const crom::nav_msgs::msg::OccupancyGrid & map)
 {
   std::ostringstream ret;
   ret << stamp_of(map.header.stamp) << "Map of (" << map.info.width << " x " <<
@@ -98,7 +98,7 @@ std::string to_text(const nav_msgs::msg::OccupancyGrid & map)
   return ret.str();
 }
 
-std::string to_text(const easynav_interfaces::msg::Costmap & costmap)
+std::string to_text(const crom::easynav_interfaces::msg::Costmap & costmap)
 {
   std::ostringstream ret;
   ret << stamp_of(costmap.header.stamp) << "Costmap2D of (" << costmap.width << " x " <<
@@ -107,22 +107,22 @@ std::string to_text(const easynav_interfaces::msg::Costmap & costmap)
   return ret.str();
 }
 
-std::string to_text(const easynav_interfaces::msg::NavigationState & state)
+std::string to_text(const crom::easynav_interfaces::msg::NavigationState & state)
 {
   std::ostringstream ret;
   ret << stamp_of(state.header.stamp) << "State " <<
-    (state.state == easynav_interfaces::msg::NavigationState::IDLE ? "IDLE" : "ACTIVE") <<
+    (state.state == crom::easynav_interfaces::msg::NavigationState::IDLE ? "IDLE" : "ACTIVE") <<
     (state.paused ? " (paused)" : "") << ", tolerances: " << state.position_tolerance <<
     " m, " << state.height_tolerance << " m in height, " << state.angle_tolerance << " rad";
   return ret.str();
 }
 
-std::string to_text(const geometry_msgs::msg::Twist & twist)
+std::string to_text(const crom::geometry_msgs::msg::Twist & twist)
 {
   return twist_text(twist);
 }
 
-std::string to_text(const geometry_msgs::msg::TwistStamped & twist)
+std::string to_text(const crom::geometry_msgs::msg::TwistStamped & twist)
 {
   return stamp_of(twist.header.stamp) + twist_text(twist.twist);
 }
@@ -155,27 +155,27 @@ StringViews::add(const std::string & topic)
         }
         return to_text(*message);
       },
-      component_.connect_out<std_msgs::msg::String>(topic + kStringViewSuffix, latched)});
+      component_.connect_out<crom::std_msgs::msg::String>(topic + kStringViewSuffix, latched)});
 }
 
 StringViews::StringViews(crom::Component & component, bool stamped_cmd_vel)
 : component_(component)
 {
   // Relative: in the namespace of the component, as the topics they show.
-  add<nav_msgs::msg::Odometry>("odometry/filtered");
-  add<nav_msgs::msg::Goals>("goals");
-  add<nav_msgs::msg::Path>("plan");
-  add<nav_msgs::msg::OccupancyGrid>("map");
+  add<crom::nav_msgs::msg::Odometry>("odometry/filtered");
+  add<crom::nav_msgs::msg::Goals>("goals");
+  add<crom::nav_msgs::msg::Path>("plan");
+  add<crom::nav_msgs::msg::OccupancyGrid>("map");
   // Not "global_costmap/costmap": that one is only made when somebody reads it.
-  add<easynav_interfaces::msg::Costmap>("global_costmap/costmap_raw");
-  add<easynav_interfaces::msg::NavigationState>("navigation_state");
+  add<crom::easynav_interfaces::msg::Costmap>("global_costmap/costmap_raw");
+  add<crom::easynav_interfaces::msg::NavigationState>("navigation_state");
   if (stamped_cmd_vel) {
-    add<geometry_msgs::msg::TwistStamped>("cmd_vel_stamped");
+    add<crom::geometry_msgs::msg::TwistStamped>("cmd_vel_stamped");
   } else {
-    add<geometry_msgs::msg::Twist>("cmd_vel");
+    add<crom::geometry_msgs::msg::Twist>("cmd_vel");
   }
-  add<geometry_msgs::msg::TwistStamped>("cmd_vel_takeover");
-  add<geometry_msgs::msg::TwistStamped>("cmd_vel_override");
+  add<crom::geometry_msgs::msg::TwistStamped>("cmd_vel_takeover");
+  add<crom::geometry_msgs::msg::TwistStamped>("cmd_vel_override");
 
   // One writer per sensor: what each one has now.
   auto points = std::make_shared<PointPerceptionsReader>(component_);
@@ -185,7 +185,7 @@ StringViews::StringViews(crom::Component & component, bool stamped_cmd_vel)
     View{kPointPerceptionsTopic, [points](bool) -> std::optional<std::string> {
         return to_text(points->read());
       },
-      component_.connect_out<std_msgs::msg::String>(
+      component_.connect_out<crom::std_msgs::msg::String>(
         std::string(kPointPerceptionsTopic) + kStringViewSuffix, latched)});
 }
 
@@ -203,7 +203,7 @@ StringViews::update(crom::Cycle & cycle)
     }
     try {
       if (auto text = view.render(newcomer)) {
-        std_msgs::msg::String message;
+        crom::std_msgs::msg::String message;
         message.data = std::move(*text);
         view.out.set(message);
       }

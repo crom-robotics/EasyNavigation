@@ -25,13 +25,13 @@ crom::Time at(std::int64_t ns) {return crom::Time::from_nanoseconds(ns);}
 
 TEST(TimeTest, StampsAndInstants)
 {
-  builtin_interfaces::msg::Time stamp;
+  crom::builtin_interfaces::msg::Time stamp;
   stamp.sec = 12;
   stamp.nanosec = 345'000'000;
   EXPECT_EQ(easynav::to_time(stamp), at(12'345'000'000));
   EXPECT_EQ(easynav::to_stamp(at(12'345'000'000)), stamp);
-  EXPECT_EQ(easynav::to_time(builtin_interfaces::msg::Time()), crom::Time());
-  EXPECT_EQ(easynav::to_stamp(crom::Time()), builtin_interfaces::msg::Time());
+  EXPECT_EQ(easynav::to_time(crom::builtin_interfaces::msg::Time()), crom::Time());
+  EXPECT_EQ(easynav::to_stamp(crom::Time()), crom::builtin_interfaces::msg::Time());
 }
 
 TEST(TimeTest, RoundTripAtTheEdges)

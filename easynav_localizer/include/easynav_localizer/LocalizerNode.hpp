@@ -21,7 +21,7 @@
 #include <cstdint>
 #include <optional>
 
-#include "nav_msgs/msg/odometry.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
 
 #include "easynav_core/LocalizerMethodBase.hpp"
 #include "easynav_core/Transitions.hpp"
@@ -69,7 +69,7 @@ public:
   /// once for each new stamp; one that is not is reported, and not published. Publishing only
   /// what is new makes the age CROM measures of "odometry/filtered" the age of its data: if
   /// the odometry stops, the pose ages and the controller's freshness contract holds it.
-  void give(const nav_msgs::msg::Odometry & pose, bool realtime);
+  void give(const crom::nav_msgs::msg::Odometry & pose, bool realtime);
 
 protected:
   bool on_configure();
@@ -80,8 +80,8 @@ private:
 
   // The pose of the robot, one writer for each cycle (an output is for one thread). Made with
   // the node, so the last pose outlives a configure again: the method takes it up then.
-  crom::Out<nav_msgs::msg::Odometry> pose_rt_out_;
-  crom::Out<nav_msgs::msg::Odometry> pose_out_;
+  crom::Out<crom::nav_msgs::msg::Odometry> pose_rt_out_;
+  crom::Out<crom::nav_msgs::msg::Odometry> pose_out_;
 
   // The stamp each of them published last: a pose is published once per new stamp.
   std::optional<crom::Time> last_rt_stamp_;

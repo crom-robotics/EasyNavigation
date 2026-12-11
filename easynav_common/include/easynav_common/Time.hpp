@@ -15,7 +15,7 @@
 #ifndef EASYNAV_COMMON__TIME_HPP_
 #define EASYNAV_COMMON__TIME_HPP_
 
-#include "builtin_interfaces/msg/time.hpp"
+#include "crom/builtin_interfaces/msg/time.hpp"
 #include "crom/crom.hpp"
 
 namespace easynav
@@ -26,15 +26,15 @@ namespace easynav
 /// crom::Duration. These are the conversions to the stamps of messages, by CROM's rules.
 
 /// @brief The instant of the stamp of a message.
-inline crom::Time to_time(const builtin_interfaces::msg::Time & stamp)
+inline crom::Time to_time(const crom::builtin_interfaces::msg::Time & stamp)
 {
   return crom::Time::from_msg(stamp);
 }
 
 /// @brief The stamp of a message for an instant.
-inline builtin_interfaces::msg::Time to_stamp(crom::Time t)
+inline crom::builtin_interfaces::msg::Time to_stamp(crom::Time t)
 {
-  return t.to_msg<builtin_interfaces::msg::Time>();
+  return t.to_msg<crom::builtin_interfaces::msg::Time>();
 }
 
 }  // namespace easynav

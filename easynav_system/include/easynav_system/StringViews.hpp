@@ -26,16 +26,16 @@
 #include <vector>
 
 #include "crom/crom.hpp"
-#include "std_msgs/msg/string.hpp"
+#include "crom/std_msgs/msg/string.hpp"
 
-#include "easynav_interfaces/msg/costmap.hpp"
-#include "easynav_interfaces/msg/navigation_state.hpp"
-#include "geometry_msgs/msg/twist.hpp"
-#include "geometry_msgs/msg/twist_stamped.hpp"
-#include "nav_msgs/msg/goals.hpp"
-#include "nav_msgs/msg/occupancy_grid.hpp"
-#include "nav_msgs/msg/odometry.hpp"
-#include "nav_msgs/msg/path.hpp"
+#include "crom/easynav_interfaces/msg/costmap.hpp"
+#include "crom/easynav_interfaces/msg/navigation_state.hpp"
+#include "crom/geometry_msgs/msg/twist.hpp"
+#include "crom/geometry_msgs/msg/twist_stamped.hpp"
+#include "crom/nav_msgs/msg/goals.hpp"
+#include "crom/nav_msgs/msg/occupancy_grid.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
+#include "crom/nav_msgs/msg/path.hpp"
 
 #include "easynav_sensors/types/PointPerception.hpp"
 
@@ -47,14 +47,14 @@ constexpr char kStringViewSuffix[] = "/stringview";
 
 /// @name What each kind of message says, for people (the printers of the NavState).
 /// @{
-std::string to_text(const nav_msgs::msg::Odometry & odom);
-std::string to_text(const nav_msgs::msg::Goals & goals);
-std::string to_text(const nav_msgs::msg::Path & path);
-std::string to_text(const nav_msgs::msg::OccupancyGrid & map);
-std::string to_text(const easynav_interfaces::msg::Costmap & costmap);
-std::string to_text(const easynav_interfaces::msg::NavigationState & state);
-std::string to_text(const geometry_msgs::msg::Twist & twist);
-std::string to_text(const geometry_msgs::msg::TwistStamped & twist);
+std::string to_text(const crom::nav_msgs::msg::Odometry & odom);
+std::string to_text(const crom::nav_msgs::msg::Goals & goals);
+std::string to_text(const crom::nav_msgs::msg::Path & path);
+std::string to_text(const crom::nav_msgs::msg::OccupancyGrid & map);
+std::string to_text(const crom::easynav_interfaces::msg::Costmap & costmap);
+std::string to_text(const crom::easynav_interfaces::msg::NavigationState & state);
+std::string to_text(const crom::geometry_msgs::msg::Twist & twist);
+std::string to_text(const crom::geometry_msgs::msg::TwistStamped & twist);
 std::string to_text(const PointPerceptions & perceptions);
 /// @}
 
@@ -88,7 +88,7 @@ private:
     // The text of what arrived since the last call; empty if nothing did. With `again`,
     // the last there is, new or not (for a reader that just came).
     std::function<std::optional<std::string>(bool again)> render;
-    crom::Out<std_msgs::msg::String> out;
+    crom::Out<crom::std_msgs::msg::String> out;
     std::size_t readers {0};
   };
 

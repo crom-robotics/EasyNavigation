@@ -37,7 +37,7 @@
 #include "easynav_sensors/SensorsNode.hpp"
 #include "easynav_system/GoalManager.hpp"
 #include "easynav_system/StringViews.hpp"
-#include "std_msgs/msg/string.hpp"
+#include "crom/std_msgs/msg/string.hpp"
 
 namespace easynav
 {
@@ -212,9 +212,10 @@ private:
   // the goals stage, which applies it in its own loop: the mission is only touched from
   // there. A mailbox of CROM: sending never waits, not even in real time, and nothing is
   // lost in silence (D-87).
-  crom::Mailbox<std_msgs::msg::String> aborts_{"aborts", 8, std_msgs::msg::String{}, 512};
-  crom::MailboxSender<std_msgs::msg::String> abort_sender_{aborts_.sender()};
-  crom::MailboxReceiver<std_msgs::msg::String> abort_receiver_{aborts_.receiver()};
+  crom::Mailbox<crom::std_msgs::msg::String> aborts_{"aborts", 8, crom::std_msgs::msg::String{},
+    512};
+  crom::MailboxSender<crom::std_msgs::msg::String> abort_sender_{aborts_.sender()};
+  crom::MailboxReceiver<crom::std_msgs::msg::String> abort_receiver_{aborts_.receiver()};
 
   // In the goals stage: the abort asked meanwhile, if any.
   void apply_abort_request();

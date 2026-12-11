@@ -18,7 +18,7 @@
 #ifndef EASYNAV_PLANNER__DUMMYPLANNER_HPP_
 #define EASYNAV_PLANNER__DUMMYPLANNER_HPP_
 
-#include "nav_msgs/msg/path.hpp"
+#include "crom/nav_msgs/msg/path.hpp"
 #include "easynav_core/PlannerMethodBase.hpp"
 
 namespace easynav
@@ -51,7 +51,7 @@ public:
 
 private:
   /// @brief Stored path message (unused in dummy).
-  nav_msgs::msg::Path path_;
+  crom::nav_msgs::msg::Path path_;
 
   double cycle_time_nort_ {0.0};
 };

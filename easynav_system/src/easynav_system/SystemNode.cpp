@@ -21,8 +21,8 @@
 #include <utility>
 #include <vector>
 
-#include "geometry_msgs/msg/twist_stamped.hpp"
-#include "nav_msgs/msg/goals.hpp"
+#include "crom/geometry_msgs/msg/twist_stamped.hpp"
+#include "crom/nav_msgs/msg/goals.hpp"
 
 #include "easynav_common/Cycles.hpp"
 #include "easynav_common/RobotGeometry.hpp"
@@ -464,7 +464,7 @@ SystemNode::abort_mission(const std::string & reason)
 {
   // Asked from the loop of the recovery system (slow or real time): sent to the goals
   // stage, the only one that touches the mission. Never waits.
-  std_msgs::msg::String message;
+  crom::std_msgs::msg::String message;
   message.data = reason;
   if (!abort_sender_.send(message)) {
     error("Mission abort not delivered (too many at once): %s", reason.c_str());
@@ -477,7 +477,7 @@ SystemNode::apply_abort_request()
   // The first reason is the one told; the others arrived for the same mission.
   std::optional<std::string> reason;
   abort_receiver_.drain(
-    [&](const std_msgs::msg::String & message) {
+    [&](const crom::std_msgs::msg::String & message) {
       if (!reason) {
         reason = message.data;
       }

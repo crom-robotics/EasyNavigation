@@ -16,7 +16,7 @@
 #include <exception>
 #include <stdexcept>
 
-#include "nav_msgs/msg/odometry.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
 
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_core/LocalizerMethodBase.hpp"
@@ -28,13 +28,13 @@ namespace
 {
 
 // Where set_pose() leaves the pose: the update running in this thread, if any.
-thread_local std::optional<nav_msgs::msg::Odometry> * given_pose = nullptr;
+thread_local std::optional<crom::nav_msgs::msg::Odometry> * given_pose = nullptr;
 
 // Points given_pose at `pose` while it lives, whatever way the update ends.
 class GivenPose
 {
 public:
-  explicit GivenPose(std::optional<nav_msgs::msg::Odometry> & pose) {given_pose = &pose;}
+  explicit GivenPose(std::optional<crom::nav_msgs::msg::Odometry> & pose) {given_pose = &pose;}
   ~GivenPose() {given_pose = nullptr;}
   GivenPose(const GivenPose &) = delete;
   GivenPose & operator=(const GivenPose &) = delete;
@@ -45,7 +45,7 @@ public:
 using namespace std::chrono_literals;
 
 void
-LocalizerMethodBase::set_pose(const nav_msgs::msg::Odometry & pose)
+LocalizerMethodBase::set_pose(const crom::nav_msgs::msg::Odometry & pose)
 {
   if (given_pose == nullptr) {
     throw std::logic_error("set_pose() is only for update() and update_rt()");
@@ -54,7 +54,7 @@ LocalizerMethodBase::set_pose(const nav_msgs::msg::Odometry & pose)
 }
 
 bool
-LocalizerMethodBase::is_valid_pose(const nav_msgs::msg::Odometry & pose)
+LocalizerMethodBase::is_valid_pose(const crom::nav_msgs::msg::Odometry & pose)
 {
   const auto & p = pose.pose.pose.position;
   const auto & q = pose.pose.pose.orientation;
@@ -68,7 +68,7 @@ void
 LocalizerMethodBase::initialize(crom::Component & component, const std::string & plugin_name)
 {
   // Connecting takes the component, which a cycle of it may hold: so not from an update.
-  last_pose_in_.emplace(component.connect<nav_msgs::msg::Odometry>("odometry/filtered"));
+  last_pose_in_.emplace(component.connect<crom::nav_msgs::msg::Odometry>("odometry/filtered"));
   MethodBase::initialize(component, plugin_name);
 }
 
@@ -79,7 +79,8 @@ LocalizerMethodBase::check_last_known_pose()
     last_known_pose_once_, [&]() {
       try {
         // What was last published, by this node or before it was configured again.
-        const nav_msgs::msg::Odometry * known = last_pose_in_ ? last_pose_in_->get() : nullptr;
+        const crom::nav_msgs::msg::Odometry * known =
+        last_pose_in_ ? last_pose_in_->get() : nullptr;
         if (known == nullptr) {
           return;
         }
@@ -87,7 +88,7 @@ LocalizerMethodBase::check_last_known_pose()
         if (!is_valid_pose(odom)) {
           return;
         }
-        geometry_msgs::msg::PoseWithCovarianceStamped pose;
+        crom::geometry_msgs::msg::PoseWithCovarianceStamped pose;
         pose.header = odom.header;
         pose.pose = odom.pose;
         on_last_known_pose(pose);
@@ -102,11 +103,11 @@ LocalizerMethodBase::check_last_known_pose()
     });
 }
 
-std::optional<nav_msgs::msg::Odometry>
+std::optional<crom::nav_msgs::msg::Odometry>
 LocalizerMethodBase::internal_update_rt(crom::Cycle & cycle)
 {
   check_last_known_pose();
-  std::optional<nav_msgs::msg::Odometry> pose;
+  std::optional<crom::nav_msgs::msg::Odometry> pose;
   const GivenPose giving(pose);
   try {
     auto traced = cycle.span(update_rt_span());
@@ -130,11 +131,11 @@ LocalizerMethodBase::internal_update_rt(crom::Cycle & cycle)
   return pose;
 }
 
-std::optional<nav_msgs::msg::Odometry>
+std::optional<crom::nav_msgs::msg::Odometry>
 LocalizerMethodBase::internal_update(crom::Cycle & cycle)
 {
   check_last_known_pose();
-  std::optional<nav_msgs::msg::Odometry> pose;
+  std::optional<crom::nav_msgs::msg::Odometry> pose;
   const GivenPose giving(pose);
   try {
     auto traced = cycle.span(update_span());

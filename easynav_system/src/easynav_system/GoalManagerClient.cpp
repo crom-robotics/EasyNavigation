@@ -17,9 +17,9 @@
 
 #include <string>
 
-#include "easynav_interfaces/msg/navigation_control.hpp"
-#include "geometry_msgs/msg/pose_stamped.hpp"
-#include "nav_msgs/msg/goals.hpp"
+#include "crom/easynav_interfaces/msg/navigation_control.hpp"
+#include "crom/geometry_msgs/msg/pose_stamped.hpp"
+#include "crom/nav_msgs/msg/goals.hpp"
 
 #include "easynav_system/GoalManagerClient.hpp"
 
@@ -42,9 +42,10 @@ crom::Options event_options()
 
 GoalManagerClient::GoalManagerClient(crom::Component & component)
 : component_(component),
-  control_out_(component.connect_out<easynav_interfaces::msg::NavigationControl>(
+  control_out_(component.connect_out<crom::easynav_interfaces::msg::NavigationControl>(
       "easynav_control", event_options())),
-  control_in_(component.connect<easynav_interfaces::msg::NavigationControl>("easynav_control")),
+  control_in_(component.connect<crom::easynav_interfaces::msg::NavigationControl>(
+    "easynav_control")),
   id_(component.name() + "_goal_manager_client")
 {
 }
@@ -53,13 +54,13 @@ void
 GoalManagerClient::update()
 {
   control_in_.drain(
-    [this](const easynav_interfaces::msg::NavigationControl & msg, const crom::SampleInfo &) {
+    [this](const crom::easynav_interfaces::msg::NavigationControl & msg, const crom::SampleInfo &) {
       handle_control(msg);
     });
 }
 
 void
-GoalManagerClient::handle_control(const easynav_interfaces::msg::NavigationControl & msg)
+GoalManagerClient::handle_control(const crom::easynav_interfaces::msg::NavigationControl & msg)
 {
   if (msg.user_id == id_) {return;}  // Avoid self messages
   if (msg.nav_current_user_id != id_) {return;}  // Avoid messages to others
@@ -72,12 +73,12 @@ GoalManagerClient::handle_control(const easynav_interfaces::msg::NavigationContr
   // GoalManagerClient may pause/resume whatever navigation is currently active,
   // not just the one it commanded itself. Handled here, independent of state_.
   switch (msg.type) {
-    case easynav_interfaces::msg::NavigationControl::PAUSED:
+    case crom::easynav_interfaces::msg::NavigationControl::PAUSED:
       component_.debug("Navigation paused");
       paused_ = true;
       last_control_ = msg;
       return;
-    case easynav_interfaces::msg::NavigationControl::RESUMED:
+    case crom::easynav_interfaces::msg::NavigationControl::RESUMED:
       component_.debug("Navigation resumed");
       paused_ = false;
       last_control_ = msg;
@@ -95,15 +96,15 @@ GoalManagerClient::handle_control(const easynav_interfaces::msg::NavigationContr
       break;
     case State::SENT_GOAL:
       switch (msg.type) {
-        case easynav_interfaces::msg::NavigationControl::ACCEPT:
+        case crom::easynav_interfaces::msg::NavigationControl::ACCEPT:
           component_.debug("Goal accepted. Navigating");
           state_ = State::ACCEPTED_AND_NAVIGATING;
           break;
-        case easynav_interfaces::msg::NavigationControl::REJECT:
+        case crom::easynav_interfaces::msg::NavigationControl::REJECT:
           component_.error("Rejected navigation goal");
           state_ = State::NAVIGATION_FAILED;
           break;
-        case easynav_interfaces::msg::NavigationControl::ERROR:
+        case crom::easynav_interfaces::msg::NavigationControl::ERROR:
           component_.error("Error in navigation");
           state_ = State::ERROR;
           break;
@@ -115,19 +116,19 @@ GoalManagerClient::handle_control(const easynav_interfaces::msg::NavigationContr
       break;
     case State::SENT_PREEMPT:
       switch (msg.type) {
-        case easynav_interfaces::msg::NavigationControl::FEEDBACK:
+        case crom::easynav_interfaces::msg::NavigationControl::FEEDBACK:
           component_.debug("Getting navigation feedback");
           last_feedback_ = msg;
           break;
-        case easynav_interfaces::msg::NavigationControl::ACCEPT:
+        case crom::easynav_interfaces::msg::NavigationControl::ACCEPT:
           component_.debug("Goal preemption accepted. Navigating");
           state_ = State::ACCEPTED_AND_NAVIGATING;
           break;
-        case easynav_interfaces::msg::NavigationControl::REJECT:
+        case crom::easynav_interfaces::msg::NavigationControl::REJECT:
           component_.error("Rejected navigation preempt goal");
           state_ = State::ACCEPTED_AND_NAVIGATING;
           break;
-        case easynav_interfaces::msg::NavigationControl::ERROR:
+        case crom::easynav_interfaces::msg::NavigationControl::ERROR:
           component_.error("Error in preempting navigation");
           state_ = State::ERROR;
           break;
@@ -139,24 +140,24 @@ GoalManagerClient::handle_control(const easynav_interfaces::msg::NavigationContr
       break;
     case State::ACCEPTED_AND_NAVIGATING:
       switch (msg.type) {
-        case easynav_interfaces::msg::NavigationControl::FEEDBACK:
+        case crom::easynav_interfaces::msg::NavigationControl::FEEDBACK:
           component_.debug("Getting navigation feedback");
           last_feedback_ = msg;
           break;
-        case easynav_interfaces::msg::NavigationControl::FINISHED:
+        case crom::easynav_interfaces::msg::NavigationControl::FINISHED:
           component_.info("Navigation succesfully finished");
           last_result_ = msg;
           state_ = State::NAVIGATION_FINISHED;
           paused_ = false;
           break;
-        case easynav_interfaces::msg::NavigationControl::FAILED:
+        case crom::easynav_interfaces::msg::NavigationControl::FAILED:
           component_.error("Navigation with error finished: %s",
             msg.status_message.c_str());
           last_result_ = msg;
           state_ = State::NAVIGATION_FAILED;
           paused_ = false;
           break;
-        case easynav_interfaces::msg::NavigationControl::CANCELLED:
+        case crom::easynav_interfaces::msg::NavigationControl::CANCELLED:
           component_.info("Navigation cancelled");
           last_result_ = msg;
           state_ = State::NAVIGATION_CANCELLED;
@@ -178,30 +179,30 @@ GoalManagerClient::handle_control(const easynav_interfaces::msg::NavigationContr
   last_control_ = msg;
 }
 
-const easynav_interfaces::msg::NavigationControl &
+const crom::easynav_interfaces::msg::NavigationControl &
 GoalManagerClient::get_last_control() const
 {
   return last_control_;
 }
 
-const easynav_interfaces::msg::NavigationControl &
+const crom::easynav_interfaces::msg::NavigationControl &
 GoalManagerClient::get_feedback() const
 {
   return last_feedback_;
 }
 
-const easynav_interfaces::msg::NavigationControl &
+const crom::easynav_interfaces::msg::NavigationControl &
 GoalManagerClient::get_result() const
 {
   return last_result_;
 }
 
 void
-GoalManagerClient::send_goal(const geometry_msgs::msg::PoseStamped & goal)
+GoalManagerClient::send_goal(const crom::geometry_msgs::msg::PoseStamped & goal)
 {
   component_.debug("Sending navigation goal");
 
-  nav_msgs::msg::Goals msg;
+  crom::nav_msgs::msg::Goals msg;
   msg.header = goal.header;
   msg.goals.push_back(goal);
 
@@ -209,24 +210,24 @@ GoalManagerClient::send_goal(const geometry_msgs::msg::PoseStamped & goal)
 }
 
 void
-GoalManagerClient::send_goals(const nav_msgs::msg::Goals & goals)
+GoalManagerClient::send_goals(const crom::nav_msgs::msg::Goals & goals)
 {
   if (goals.goals.empty()) {
     component_.error("Trying to command empty goals");
     return;
   }
 
-  easynav_interfaces::msg::NavigationControl msg;
+  crom::easynav_interfaces::msg::NavigationControl msg;
   const State before = state_;
 
   switch (state_) {
     case State::IDLE:
       state_ = State::SENT_GOAL;
-      msg.type = easynav_interfaces::msg::NavigationControl::REQUEST;
+      msg.type = crom::easynav_interfaces::msg::NavigationControl::REQUEST;
       break;
     case State::ACCEPTED_AND_NAVIGATING:
       state_ = State::SENT_PREEMPT;
-      msg.type = easynav_interfaces::msg::NavigationControl::REQUEST;
+      msg.type = crom::easynav_interfaces::msg::NavigationControl::REQUEST;
       break;
     default:
       component_.error("Trying to send new goals in state %d. Ignoring",
@@ -259,8 +260,8 @@ GoalManagerClient::cancel()
     return;
   }
 
-  easynav_interfaces::msg::NavigationControl msg;
-  msg.type = easynav_interfaces::msg::NavigationControl::CANCEL;
+  crom::easynav_interfaces::msg::NavigationControl msg;
+  msg.type = crom::easynav_interfaces::msg::NavigationControl::CANCEL;
   msg.header = last_control_.header;
   msg.user_id = id_;
   msg.seq = last_control_.seq + 1;
@@ -279,8 +280,8 @@ GoalManagerClient::pause()
   // client itself commanded: any GoalManagerClient may pause/resume whatever
   // navigation is currently active (e.g. an operator tool or a fleet-level
   // conflict monitor pausing a robot it doesn't own).
-  easynav_interfaces::msg::NavigationControl msg;
-  msg.type = easynav_interfaces::msg::NavigationControl::PAUSE;
+  crom::easynav_interfaces::msg::NavigationControl msg;
+  msg.type = crom::easynav_interfaces::msg::NavigationControl::PAUSE;
   msg.header = last_control_.header;
   msg.user_id = id_;
   msg.seq = last_control_.seq + 1;
@@ -294,8 +295,8 @@ GoalManagerClient::resume()
 {
   component_.debug("Sending navigation resume");
 
-  easynav_interfaces::msg::NavigationControl msg;
-  msg.type = easynav_interfaces::msg::NavigationControl::RESUME;
+  crom::easynav_interfaces::msg::NavigationControl msg;
+  msg.type = crom::easynav_interfaces::msg::NavigationControl::RESUME;
   msg.header = last_control_.header;
   msg.user_id = id_;
   msg.seq = last_control_.seq + 1;

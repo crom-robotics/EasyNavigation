@@ -18,7 +18,7 @@
 #ifndef EASYNAV_CONTROLLER__DUMMYCONTROLLER_HPP_
 #define EASYNAV_CONTROLLER__DUMMYCONTROLLER_HPP_
 
-#include "geometry_msgs/msg/twist_stamped.hpp"
+#include "crom/geometry_msgs/msg/twist_stamped.hpp"
 
 #include "easynav_core/ControllerMethodBase.hpp"
 
@@ -58,7 +58,7 @@ private:
   /**
    * @brief Current robot velocity command.
    */
-  geometry_msgs::msg::TwistStamped cmd_vel_;
+  crom::geometry_msgs::msg::TwistStamped cmd_vel_;
 
   double cycle_time_rt_ {0.0};
 };

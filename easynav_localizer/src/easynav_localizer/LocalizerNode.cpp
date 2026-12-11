@@ -17,7 +17,7 @@
 #include <optional>
 #include <sstream>
 
-#include "nav_msgs/msg/odometry.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
 
 #include "easynav_common/Time.hpp"
 #include "easynav_common/Transforms.hpp"
@@ -28,8 +28,8 @@ namespace easynav
 LocalizerNode::LocalizerNode(const NodeArguments & arguments)
 : crom::Component(make_component("localizer_node", arguments)),
   localizer_(*this, "easynav_core", "easynav::LocalizerMethodBase", "localizer_types"),
-  pose_rt_out_(connect_out<nav_msgs::msg::Odometry>("odometry/filtered")),
-  pose_out_(connect_out<nav_msgs::msg::Odometry>("odometry/filtered"))
+  pose_rt_out_(connect_out<crom::nav_msgs::msg::Odometry>("odometry/filtered")),
+  pose_out_(connect_out<crom::nav_msgs::msg::Odometry>("odometry/filtered"))
 {
 }
 
@@ -96,7 +96,7 @@ LocalizerNode::cycle(crom::Cycle & cycle)
 }
 
 void
-LocalizerNode::give(const nav_msgs::msg::Odometry & pose, bool realtime)
+LocalizerNode::give(const crom::nav_msgs::msg::Odometry & pose, bool realtime)
 {
   auto & out = realtime ? pose_rt_out_ : pose_out_;
   if (!LocalizerMethodBase::is_valid_pose(pose)) {

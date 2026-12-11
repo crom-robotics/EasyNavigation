@@ -22,9 +22,9 @@
 
 #include "crom/crom.hpp"
 
-#include "easynav_interfaces/msg/navigation_control.hpp"
-#include "geometry_msgs/msg/pose_stamped.hpp"
-#include "nav_msgs/msg/goals.hpp"
+#include "crom/easynav_interfaces/msg/navigation_control.hpp"
+#include "crom/geometry_msgs/msg/pose_stamped.hpp"
+#include "crom/nav_msgs/msg/goals.hpp"
 
 namespace easynav
 {
@@ -75,7 +75,7 @@ public:
    * @brief Send a single goal to the GoalManager.
    * @param goal PoseStamped representing the goal.
    */
-  void send_goal(const geometry_msgs::msg::PoseStamped & goal);
+  void send_goal(const crom::geometry_msgs::msg::PoseStamped & goal);
 
   /**
    * @brief Send a list of goals to the GoalManager.
@@ -83,7 +83,7 @@ public:
    * @throws crom::Error if they cannot be sent (e.g. more goals than a message holds):
    * nothing was asked then.
    */
-  void send_goals(const nav_msgs::msg::Goals & goals);
+  void send_goals(const crom::nav_msgs::msg::Goals & goals);
 
   /**
    * @brief Cancel the current goal.
@@ -134,38 +134,38 @@ public:
    * @brief Get the last control message sent or received.
    * @return Reference to the last control message.
    */
-  [[nodiscard]] const easynav_interfaces::msg::NavigationControl & get_last_control() const;
+  [[nodiscard]] const crom::easynav_interfaces::msg::NavigationControl & get_last_control() const;
 
   /**
    * @brief Get the most recent feedback received.
    * @return Reference to the last feedback message.
    */
-  [[nodiscard]] const easynav_interfaces::msg::NavigationControl & get_feedback() const;
+  [[nodiscard]] const crom::easynav_interfaces::msg::NavigationControl & get_feedback() const;
 
   /**
    * @brief Get the last result message received.
    * @return Reference to the last result message.
    */
-  [[nodiscard]] const easynav_interfaces::msg::NavigationControl & get_result() const;
+  [[nodiscard]] const crom::easynav_interfaces::msg::NavigationControl & get_result() const;
 
 private:
   /// @brief Component of the user (outlives the client).
   crom::Component & component_;
 
   /// @brief Control commands (events: it keeps its last messages for whoever drains).
-  crom::Out<easynav_interfaces::msg::NavigationControl> control_out_;
+  crom::Out<crom::easynav_interfaces::msg::NavigationControl> control_out_;
 
   /// @brief Control responses, feedback, and results.
-  crom::In<easynav_interfaces::msg::NavigationControl> control_in_;
+  crom::In<crom::easynav_interfaces::msg::NavigationControl> control_in_;
 
   /// @brief Last received control message.
-  easynav_interfaces::msg::NavigationControl last_control_;
+  crom::easynav_interfaces::msg::NavigationControl last_control_;
 
   /// @brief Last feedback message.
-  easynav_interfaces::msg::NavigationControl last_feedback_;
+  crom::easynav_interfaces::msg::NavigationControl last_feedback_;
 
   /// @brief Last result message.
-  easynav_interfaces::msg::NavigationControl last_result_;
+  crom::easynav_interfaces::msg::NavigationControl last_result_;
 
   /// @brief My ID.
   std::string id_;
@@ -177,7 +177,7 @@ private:
   bool paused_ {false};
 
   /// @brief Attends a control message that arrived.
-  void handle_control(const easynav_interfaces::msg::NavigationControl & msg);
+  void handle_control(const crom::easynav_interfaces::msg::NavigationControl & msg);
 };
 
 }  // namespace easynav

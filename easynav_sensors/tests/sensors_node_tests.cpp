@@ -23,11 +23,11 @@
 
 #include "gtest/gtest.h"
 
-#include "diagnostic_msgs/msg/diagnostic_array.hpp"
-#include "diagnostic_msgs/msg/diagnostic_status.hpp"
-#include "nav_msgs/msg/odometry.hpp"
-#include "sensor_msgs/msg/laser_scan.hpp"
-#include "sensor_msgs/msg/point_cloud2.hpp"
+#include "crom/diagnostic_msgs/msg/diagnostic_array.hpp"
+#include "crom/diagnostic_msgs/msg/diagnostic_status.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
+#include "crom/sensor_msgs/msg/laser_scan.hpp"
+#include "crom/sensor_msgs/msg/point_cloud2.hpp"
 
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
@@ -38,8 +38,8 @@
 #include "easynav_sensors/types/OdometryPerception.hpp"
 #include "easynav_sensors/types/PointPerception.hpp"
 
-using diagnostic_msgs::msg::DiagnosticArray;
-using diagnostic_msgs::msg::DiagnosticStatus;
+using crom::diagnostic_msgs::msg::DiagnosticArray;
+using crom::diagnostic_msgs::msg::DiagnosticStatus;
 using easynav::SensorsNode;
 using easynav::testing::in_cycles;
 using easynav::testing::in_rt_cycles;
@@ -51,9 +51,9 @@ namespace
 {
 
 // A scan of `rays` rays of one metre, taken at `stamp`.
-sensor_msgs::msg::LaserScan scan_at(crom::Time stamp, std::size_t rays = 8)
+crom::sensor_msgs::msg::LaserScan scan_at(crom::Time stamp, std::size_t rays = 8)
 {
-  sensor_msgs::msg::LaserScan scan;
+  crom::sensor_msgs::msg::LaserScan scan;
   scan.header.frame_id = "laser";
   scan.header.stamp = easynav::to_stamp(stamp);
   scan.angle_increment = 0.1f;
@@ -188,7 +188,7 @@ TEST_F(SensorsNodeTest, AScanIsReadInTheCycleAfterItArrives)
   SensorsNode node(with_laser().arguments());
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
-  auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
 
   // Nothing arrived: the perception is there, with nothing in it.
   cycle_rt(node);
@@ -227,7 +227,7 @@ TEST_F(SensorsNodeTest, DataOlderThanTheForgetTimeIsNotValidUntilNewDataArrives)
   SensorsNode node(with_laser().set("forget_time", 0.05).arguments());
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
-  auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
 
   scans.set(scan_at(driver_.now()));
   cycle_rt(node);
@@ -269,7 +269,7 @@ TEST_F(SensorsNodeTest, DataOfAnotherClockIsNotValidAndItIsSaidWhatToLookAt)
   SensorsNode node(with_laser().set("forget_time", 0.05).arguments());
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
-  auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
 
   // Stamped by a simulator that started five seconds ago, read on the system clock.
   scans.set(scan_at(crom::Time() + 5s));
@@ -300,7 +300,7 @@ TEST_F(SensorsNodeTest, OdometryIsKeptAsItIs)
     .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry").arguments());
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
-  auto odometry = driver_.connect_out<nav_msgs::msg::Odometry>("odom");
+  auto odometry = driver_.connect_out<crom::nav_msgs::msg::Odometry>("odom");
   const auto wheels = std::dynamic_pointer_cast<easynav::OdometryPerception>(
     node.get_perception("wheels"));
   ASSERT_NE(wheels, nullptr);
@@ -310,7 +310,7 @@ TEST_F(SensorsNodeTest, OdometryIsKeptAsItIs)
   EXPECT_FALSE(wheels->valid);
   EXPECT_DOUBLE_EQ(wheels->data.pose.pose.position.x, 0.0);
 
-  nav_msgs::msg::Odometry odom;
+  crom::nav_msgs::msg::Odometry odom;
   odom.header.frame_id = "odom";
   odom.header.stamp = easynav::to_stamp(driver_.now());
   odom.pose.pose.position.x = 1.25;
@@ -337,9 +337,9 @@ TEST_F(SensorsNodeTest, SensorsOfAGroupPublishOnTheTopicOfTheGroup)
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   easynav::PointPerceptionsReader front(driver_, "/perceptions/front");
   easynav::PointPerceptionsReader others(driver_);
-  auto scan1 = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
-  auto scan2 = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan2");
-  auto scan3 = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan3");
+  auto scan1 = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
+  auto scan2 = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan2");
+  auto scan3 = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan3");
   const crom::Time taken = driver_.now();
   scan1.set(scan_at(taken, 2));
   scan2.set(scan_at(taken, 3));
@@ -355,7 +355,7 @@ TEST_F(SensorsNodeTest, ThePointsOfEverySensorArePublishedWhileSomebodyLooks)
   SensorsNode node(with_laser().arguments());
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
-  auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
   auto told = driver_.tf_broadcaster();
   const crom::Time taken = driver_.now();
   // The laser is ahead of the robot.
@@ -366,7 +366,7 @@ TEST_F(SensorsNodeTest, ThePointsOfEverySensorArePublishedWhileSomebodyLooks)
   // Nobody looks: nothing is computed nor published.
   in_cycles(node, [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
   crom::Component viewer("viewer", "/", Parameters().arguments());
-  auto perceptions = viewer.connect<sensor_msgs::msg::PointCloud2>(
+  auto perceptions = viewer.connect<crom::sensor_msgs::msg::PointCloud2>(
     "sensors_node/perceptions", crom::Options::with_capacity(8 * 1024 * 1024));
   EXPECT_EQ(perceptions.get(), nullptr);
 
@@ -386,7 +386,7 @@ TEST_F(SensorsNodeTest, ThePointsOfEverySensorArePublishedWhileSomebodyLooks)
 TEST_F(SensorsNodeTest, EveryPathOfItsLifeCanBeRepeated)
 {
   SensorsNode node(with_laser().arguments());
-  auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
   for (int i = 0; i < 3; ++i) {
     ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure)) << "round " << i;
     ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate)) << "round " << i;
@@ -415,8 +415,8 @@ TEST_F(SensorsNodeTest, EachSensorPublishesItsPerceptionAndReadersKeepTheLatestO
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   crom::Component consumer("consumer", "/", Parameters().arguments());
   easynav::PointPerceptionsReader reader(consumer);
-  auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
-  auto scans2 = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan2");
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
+  auto scans2 = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan2");
 
   // Nothing yet: nothing published.
   cycle_rt(node);
@@ -466,9 +466,9 @@ TEST_F(SensorsNodeTest, AReaderLeavesOutThePerceptionsOfAWriterThatFellSilent)
   crom::Component consumer("consumer", "/", Parameters().arguments());
   easynav::PointPerceptionsReader reader(consumer, easynav::kPointPerceptionsTopic, 100ms);
   crom::Component silent("silent", "/", Parameters().arguments());
-  auto silent_out = silent.connect_out<sensor_msgs::msg::PointCloud2>(
+  auto silent_out = silent.connect_out<crom::sensor_msgs::msg::PointCloud2>(
     easynav::kPointPerceptionsTopic, crom::Options::with_capacity(1024 * 1024));
-  auto alive = driver_.connect_out<sensor_msgs::msg::PointCloud2>(
+  auto alive = driver_.connect_out<crom::sensor_msgs::msg::PointCloud2>(
     easynav::kPointPerceptionsTopic, crom::Options::with_capacity(1024 * 1024));
   const crom::Time start = driver_.now();
   auto cloud = easynav::points_to_rosmsg(pcl::PointCloud<pcl::PointXYZ>(3, 1));
@@ -508,7 +508,7 @@ TEST_F(SensorsNodeTest, AReaderLeavesOutPerceptionsOfAnotherClockAndSaysWhy)
 {
   crom::Component consumer("consumer", "/", Parameters().arguments());
   easynav::PointPerceptionsReader reader(consumer, easynav::kPointPerceptionsTopic, 100ms);
-  auto out = driver_.connect_out<sensor_msgs::msg::PointCloud2>(
+  auto out = driver_.connect_out<crom::sensor_msgs::msg::PointCloud2>(
     easynav::kPointPerceptionsTopic, crom::Options::with_capacity(1024 * 1024));
   auto cloud = easynav::points_to_rosmsg(pcl::PointCloud<pcl::PointXYZ>(3, 1));
   cloud.header.frame_id = "laser";
@@ -551,9 +551,9 @@ TEST_F(SensorsNodeTest, APerceptionThatGrowsOldGoesOutEmptyOnceAndBackWithNewDat
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   crom::Component consumer("consumer", "/", Parameters().arguments());
-  auto raw = consumer.connect<sensor_msgs::msg::PointCloud2>("/perceptions/points");
+  auto raw = consumer.connect<crom::sensor_msgs::msg::PointCloud2>("/perceptions/points");
   easynav::PointPerceptionsReader reader(consumer);
-  auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
 
   scans.set(scan_at(driver_.now()));
   cycle_rt(node);
@@ -594,12 +594,12 @@ TEST_F(SensorsNodeTest, WhileARequiredSensorHasNoRecentDataNoPerceptionIsPublish
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   crom::Component consumer("consumer", "/", Parameters().arguments());
-  auto raw = consumer.connect<sensor_msgs::msg::PointCloud2>("/perceptions/points");
-  auto required = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
-  auto other = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan2");
+  auto raw = consumer.connect<crom::sensor_msgs::msg::PointCloud2>("/perceptions/points");
+  auto required = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
+  auto other = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan2");
   const auto drain = [&] {
       std::size_t n = 0;
-      raw.drain([&](const sensor_msgs::msg::PointCloud2 &, const crom::SampleInfo &) {++n;});
+      raw.drain([&](const crom::sensor_msgs::msg::PointCloud2 &, const crom::SampleInfo &) {++n;});
       return n;
     };
 
@@ -648,7 +648,7 @@ TEST_F(SensorsNodeTest, ASensorOfAGroupPublishesOnTheTopicOfItsGroup)
   crom::Component consumer("consumer", "/", Parameters().arguments());
   easynav::PointPerceptionsReader ungrouped(consumer);
   easynav::PointPerceptionsReader low(consumer, "/perceptions/low");
-  auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
   scans.set(scan_at(driver_.now()));
   cycle_rt(node);
   EXPECT_TRUE(ungrouped.read().empty());
@@ -661,7 +661,7 @@ TEST_F(SensorsNodeTest, AReaderMadeLaterGetsWhatTheSensorsLastSaid)
   SensorsNode node(with_laser().arguments());
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
-  auto scans = driver_.connect_out<sensor_msgs::msg::LaserScan>("scan");
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
   scans.set(scan_at(driver_.now()));
   cycle_rt(node);
 

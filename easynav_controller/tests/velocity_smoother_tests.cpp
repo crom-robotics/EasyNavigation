@@ -14,7 +14,7 @@
 
 #include "gtest/gtest.h"
 
-#include "geometry_msgs/msg/twist.hpp"
+#include "crom/geometry_msgs/msg/twist.hpp"
 
 #include "easynav_controller/VelocitySmoother.hpp"
 
@@ -37,16 +37,16 @@ easynav::RobotLimits limits()
   return l;
 }
 
-geometry_msgs::msg::Twist sideways(double vy)
+crom::geometry_msgs::msg::Twist sideways(double vy)
 {
-  geometry_msgs::msg::Twist t;
+  crom::geometry_msgs::msg::Twist t;
   t.linear.y = vy;
   return t;
 }
 
-geometry_msgs::msg::Twist twist(double vx, double wz = 0.0)
+crom::geometry_msgs::msg::Twist twist(double vx, double wz = 0.0)
 {
-  geometry_msgs::msg::Twist t;
+  crom::geometry_msgs::msg::Twist t;
   t.linear.x = vx;
   t.angular.z = wz;
   return t;
@@ -162,9 +162,9 @@ TEST(VelocitySmootherTest, ZeroLateralLimitKeepsANonHolonomicRobotFromSlipping)
   EXPECT_DOUBLE_EQ(smoother.current().linear.x, 0.5);
 }
 
-geometry_msgs::msg::Twist vertical(double vz)
+crom::geometry_msgs::msg::Twist vertical(double vz)
 {
-  geometry_msgs::msg::Twist t;
+  crom::geometry_msgs::msg::Twist t;
   t.linear.z = vz;
   return t;
 }
@@ -230,7 +230,7 @@ TEST(VelocitySmootherTest, TurningRadiusBoundsTheTargetCurvature)
   smoother.set_limits(l);
   // The angular velocity the smoother settles at, from rest, for each target
   auto settled = [&smoother](double vx, double wz) {
-      smoother.reset(geometry_msgs::msg::Twist());
+      smoother.reset(crom::geometry_msgs::msg::Twist());
       for (int i = 0; i < 100; ++i) {
         smoother.step(twist(vx, wz), 0.1);
       }

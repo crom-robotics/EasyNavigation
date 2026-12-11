@@ -48,7 +48,7 @@ PlannerMethodBase::internal_update(crom::Cycle & cycle)
   }
 }
 
-std::optional<nav_msgs::msg::Path>
+std::optional<crom::nav_msgs::msg::Path>
 PlannerMethodBase::take_path()
 {
   auto path = std::move(path_);

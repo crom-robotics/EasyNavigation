@@ -32,7 +32,7 @@
 #include <string_view>
 #include <vector>
 
-#include "nav_msgs/msg/odometry.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
 
 #include "easynav_common/Time.hpp"
 #include "easynav_sensors/types/Perceptions.hpp"
@@ -43,7 +43,7 @@ namespace easynav
 /// \class OdometryPerception
 /// \brief Represents a single odometry perception from a sensor.
 ///
-/// Inherits from PerceptionBase and stores a nav_msgs::msg::Odometry message.
+/// Inherits from PerceptionBase and stores a crom::nav_msgs::msg::Odometry message.
 class OdometryPerception : public PerceptionBase
 {
 public:
@@ -61,12 +61,12 @@ public:
   OdometryPerception() = default;
 
   /// \brief Odometry data received from the sensor.
-  nav_msgs::msg::Odometry data;
+  crom::nav_msgs::msg::Odometry data;
 };
 
 /// \class OdometryPerceptionHandler
 /// \brief Handles the creation and updating of OdometryPerception instances from
-/// nav_msgs::msg::Odometry messages.
+/// crom::nav_msgs::msg::Odometry messages.
 ///
 /// This class provides methods to register subscriptions to odometry topics and update
 /// OdometryPerception objects.
@@ -91,7 +91,7 @@ private:
 
   /// \brief pointer to the subscription object
   // Read in the real-time cycle: no callbacks.
-  std::optional<crom::In<nav_msgs::msg::Odometry>> odom_in_;
+  std::optional<crom::In<crom::nav_msgs::msg::Odometry>> odom_in_;
 };
 
 /**

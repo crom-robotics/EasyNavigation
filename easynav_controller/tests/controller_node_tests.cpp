@@ -24,9 +24,9 @@
 
 #include "gtest/gtest.h"
 
-#include "geometry_msgs/msg/twist.hpp"
-#include "geometry_msgs/msg/twist_stamped.hpp"
-#include "nav_msgs/msg/odometry.hpp"
+#include "crom/geometry_msgs/msg/twist.hpp"
+#include "crom/geometry_msgs/msg/twist_stamped.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
 
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
@@ -34,17 +34,17 @@
 #include "easynav_common/testing/LogCapture.hpp"
 #include "easynav_controller/ControllerNode.hpp"
 #include "easynav_core/VelocityCommand.hpp"
-#include "easynav_interfaces/msg/navigation_state.hpp"
+#include "crom/easynav_interfaces/msg/navigation_state.hpp"
 
 using easynav::ControllerNode;
 using easynav::VelocitySource;
 using easynav::testing::in_rt_cycles;
 using easynav::testing::Parameters;
-using geometry_msgs::msg::Twist;
-using geometry_msgs::msg::TwistStamped;
+using crom::geometry_msgs::msg::Twist;
+using crom::geometry_msgs::msg::TwistStamped;
 using State = crom::State;
 using namespace std::chrono_literals;
-using easynav_interfaces::msg::NavigationState;
+using crom::easynav_interfaces::msg::NavigationState;
 
 namespace
 {
@@ -485,7 +485,7 @@ TEST_F(ControllerNodeTest, WithoutARecentRobotPoseTheControllerStageIsHeld)
   // 50 ms of pose at most, cycles of 1 ms.
   auto node = active(with_controller().set("pose_max_age", 0.05));
   EXPECT_EQ(node->pose_contract().max_age(), std::chrono::milliseconds(50));
-  auto pose = robot_.connect_out<nav_msgs::msg::Odometry>("/odometry/filtered");
+  auto pose = robot_.connect_out<crom::nav_msgs::msg::Odometry>("/odometry/filtered");
   // Both active, as the system leaves them before its sequences run.
   for (crom::Component * component : {&robot_, static_cast<crom::Component *>(node.get())}) {
     easynav::testing::in_cycles(*component, [](crom::Cycle &) {});
@@ -497,7 +497,7 @@ TEST_F(ControllerNodeTest, WithoutARecentRobotPoseTheControllerStageIsHeld)
       sequence.add(
         robot_, crom::Inputs(), [&](crom::Cycle & cycle) {
           if (gives(cycle.number())) {
-            nav_msgs::msg::Odometry odom;
+            crom::nav_msgs::msg::Odometry odom;
             odom.header.stamp = easynav::to_stamp(cycle.now());
             pose.set(odom);
           }
@@ -553,7 +553,7 @@ TEST_F(ControllerNodeTest, WhenItsStageIsHeldTheRobotIsBrakedAtOnce)
     with_controller().set("pose_max_age", 0.05).set("cmd_timeout", 10.0)
     .set("dummy.rt_freq", 1000.0).set("robot_limits.max_linear_acc", 1000.0)
     .set("robot_limits.max_linear_decel", 1000.0));
-  auto pose = robot_.connect_out<nav_msgs::msg::Odometry>("/odometry/filtered");
+  auto pose = robot_.connect_out<crom::nav_msgs::msg::Odometry>("/odometry/filtered");
   for (crom::Component * component : {&robot_, static_cast<crom::Component *>(node.get())}) {
     easynav::testing::in_cycles(*component, [](crom::Cycle &) {});
   }
@@ -564,7 +564,7 @@ TEST_F(ControllerNodeTest, WhenItsStageIsHeldTheRobotIsBrakedAtOnce)
   sequence.add(
     robot_, crom::Inputs(), [&](crom::Cycle & cycle) {
       if (cycle.number() <= 20) {
-        nav_msgs::msg::Odometry odom;
+        crom::nav_msgs::msg::Odometry odom;
         odom.header.stamp = easynav::to_stamp(cycle.now());
         pose.set(odom);
       }
