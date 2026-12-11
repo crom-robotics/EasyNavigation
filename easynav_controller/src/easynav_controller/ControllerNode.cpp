@@ -135,16 +135,13 @@ ControllerNode::on_configure()
     perceptions_max_age_ > 0.0 ?
     std::optional<std::chrono::nanoseconds>(from_seconds(perceptions_max_age_)) : std::nullopt);
 
-  {
-    std::lock_guard<std::mutex> lock(publish_mutex_);
-    vel_pub_.reset();
-    vel_pub_stamped_.reset();
-    if (use_cmd_vel_stamped_) {
-      vel_pub_stamped_.emplace(
-        connect_out<geometry_msgs::msg::TwistStamped>("cmd_vel_stamped"));
-    } else {
-      vel_pub_.emplace(connect_out<geometry_msgs::msg::Twist>("cmd_vel"));
-    }
+  vel_pub_.reset();
+  vel_pub_stamped_.reset();
+  if (use_cmd_vel_stamped_) {
+    vel_pub_stamped_.emplace(
+      connect_out<geometry_msgs::msg::TwistStamped>("cmd_vel_stamped"));
+  } else {
+    vel_pub_.emplace(connect_out<geometry_msgs::msg::Twist>("cmd_vel"));
   }
   takeover_in_.emplace(
     connect<geometry_msgs::msg::TwistStamped>(kTakeoverVelocityTopic, internal_input()));
@@ -192,7 +189,6 @@ bool
 ControllerNode::on_cleanup()
 {
   controller_.release();
-  std::lock_guard<std::mutex> lock(publish_mutex_);
   vel_pub_.reset();
   vel_pub_stamped_.reset();
   return true;
@@ -235,10 +231,6 @@ ControllerNode::get_loaded_controller() const
 void
 ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
 {
-  // Whoever is stopping the robot is the only one that commands it.
-  if (stopping_.load()) {
-    return;
-  }
   const std::int64_t now = cycle.now_ns();
 
   // What the recovery proposed since the last cycle, each once; and whether it is paused.
@@ -329,34 +321,25 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
   }
   cmd.header.stamp = to_stamp(now);
 
-  // Not while the robot is being stopped from elsewhere: then this cycle says nothing.
-  std::unique_lock<std::mutex> lock(publish_mutex_, std::try_to_lock);
-  if (lock.owns_lock() && !stopping_.load()) {
-    publish(cmd);
-  }
+  publish(cmd);
 }
 
 RobotLimits
 ControllerNode::get_robot_limits() const
 {
-  std::lock_guard<std::mutex> lock(robot_limits_mutex_);
   return robot_limits_;
 }
 
 bool
 ControllerNode::is_robot_limit_configured(const std::string & field) const
 {
-  std::lock_guard<std::mutex> lock(robot_limits_mutex_);
   return configured_limits_.count(field) > 0;
 }
 
 void
 ControllerNode::set_robot_limits(const RobotLimits & limits)
 {
-  {
-    std::lock_guard<std::mutex> lock(robot_limits_mutex_);
-    robot_limits_ = limits;
-  }
+  robot_limits_ = limits;
   smoother_.set_limits(limits);
 }
 
@@ -382,10 +365,7 @@ ControllerNode::read_parameters()
   pose_max_age_ = param("pose_max_age", 0.5).get();
   perceptions_max_age_ = param("perceptions_max_age", 0.0).get();
 
-  {
-    std::lock_guard<std::mutex> lock(robot_limits_mutex_);
-    configured_limits_ = std::move(configured);
-  }
+  configured_limits_ = std::move(configured);
   set_robot_limits(limits);
 }
 
@@ -404,11 +384,9 @@ ControllerNode::publish(const geometry_msgs::msg::TwistStamped & cmd)
 void
 ControllerNode::stop_robot()
 {
-  // From here on the real-time loop says nothing: the robot has one voice.
-  stopping_.store(true);
-  std::lock_guard<std::mutex> lock(publish_mutex_);
+  // Only in transitions: no step of the real-time loop runs meanwhile (CROM D-87), so the
+  // robot has one voice.
   if (!vel_pub_ && !vel_pub_stamped_) {
-    stopping_.store(false);
     return;  // Never configured: nothing was commanded.
   }
 
@@ -439,6 +417,5 @@ ControllerNode::stop_robot()
   mux_.reset();
   last_fresh_.reset();
   last_smoother_step_.reset();
-  stopping_.store(false);
 }
 }  // namespace easynav

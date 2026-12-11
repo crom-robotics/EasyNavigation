@@ -21,7 +21,6 @@
 #include <cstdint>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -85,8 +84,8 @@ protected:
   // Declared before the handlers so it is destroyed after them: their code lives in the
   // libraries this loader keeps open.
   std::unique_ptr<pluginlib::ClassLoader<PerceptionHandler>> handler_loader_;
+  // Changed only in transitions, when no step of any loop runs (CROM D-87): no lock.
   std::vector<std::shared_ptr<PerceptionHandler>> handler_list_;
-  std::mutex handler_list_mutex_;
 
 private:
   void release_handlers();
@@ -111,7 +110,6 @@ private:
   // what was published on each topic of perceptions, read in the main cycles.
   crom::Out<sensor_msgs::msg::PointCloud2> percept_pub_;
   std::vector<PointPerceptionsReader> fused_readers_;
-  std::mutex fused_readers_mutex_;
 
   // The perception of each sensor of points, on "perceptions/points" (or "/perceptions/<group>"),
   // one writer per sensor; by the index of its handler, none for the others. Published from the

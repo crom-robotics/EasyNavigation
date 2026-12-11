@@ -116,7 +116,6 @@ public:
       loaded.push_back(std::move(*item));
     }
 
-    std::lock_guard<std::mutex> lock(plugins_mutex_);
     plugins_ = std::move(loaded);
     return true;
   }
@@ -126,26 +125,20 @@ public:
    */
   void release()
   {
-    std::vector<Loaded> old;
-    {
-      std::lock_guard<std::mutex> lock(plugins_mutex_);
-      old = std::move(plugins_);
-      plugins_.clear();
-    }
+    std::vector<Loaded> old = std::move(plugins_);
+    plugins_.clear();
     release_items(old);
   }
 
   /// @brief First loaded plugin, or nullptr. Safe to call from any thread.
   std::shared_ptr<PluginT> get() const
   {
-    std::lock_guard<std::mutex> lock(plugins_mutex_);
     return plugins_.empty() ? nullptr : plugins_.front().instance;
   }
 
   /// @brief Copy of the loaded plugins. Safe to call from any thread.
   std::vector<std::shared_ptr<PluginT>> get_all() const
   {
-    std::lock_guard<std::mutex> lock(plugins_mutex_);
     std::vector<std::shared_ptr<PluginT>> ret;
     for (const auto & item : plugins_) {
       ret.push_back(item.instance);
@@ -173,7 +166,6 @@ public:
   /// @brief Aliases of the plugins that are really loaded.
   std::vector<std::string> loaded_types() const
   {
-    std::lock_guard<std::mutex> lock(plugins_mutex_);
     return aliases_of(plugins_);
   }
 
@@ -267,7 +259,8 @@ private:
   const std::string types_parameter_;
   const size_t max_plugins_;
 
-  mutable std::mutex plugins_mutex_;
+  // Loaded in configure and released in cleanup, when no step of any loop runs (CROM D-87):
+  // read by the steps without a lock.
   std::vector<Loaded> plugins_;
 };
 

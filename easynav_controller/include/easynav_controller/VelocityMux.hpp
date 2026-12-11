@@ -19,7 +19,6 @@
 #define EASYNAV_CONTROLLER__VELOCITYMUX_HPP_
 
 #include <array>
-#include <mutex>
 #include <optional>
 
 #include "geometry_msgs/msg/twist_stamped.hpp"
@@ -68,7 +67,8 @@ public:
   void reset();
 
 private:
-  std::mutex mutex_;
+  // Proposed and selected by the stages of the real-time loop, one after the other in one
+  // thread (CROM D-87): no lock.
   std::array<std::optional<geometry_msgs::msg::TwistStamped>, 3> pending_;
   geometry_msgs::msg::TwistStamped last_target_;
   Choice last_choice_ {Choice::NONE};

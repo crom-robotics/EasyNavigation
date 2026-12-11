@@ -139,7 +139,7 @@ RecoveryManagerNode::set_system_actions(std::weak_ptr<SystemActions> actions)
 std::shared_ptr<RecoveryManagerBase>
 RecoveryManagerNode::get_recovery_manager() const
 {
-  std::lock_guard<std::mutex> lock(manager_mutex_);
+  // Changed only in transitions, when no step of any loop runs (CROM D-87): no lock.
   return manager_;
 }
 
@@ -147,11 +147,8 @@ void
 RecoveryManagerNode::set_manager(std::shared_ptr<RecoveryManagerBase> manager)
 {
   bool released = false;
-  {
-    std::lock_guard<std::mutex> lock(manager_mutex_);
-    released = manager_ && !manager;
-    manager_ = std::move(manager);
-  }
+  released = manager_ && !manager;
+  manager_ = std::move(manager);
   // A recovery system that goes away cannot release a hold it left on the mission's progress.
   if (released) {
     if (auto actions = system_actions_.lock()) {

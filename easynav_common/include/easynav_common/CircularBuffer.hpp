@@ -16,19 +16,18 @@
 #define EASYNAV_COMMON__CIRCULARBUFFER_HPP_
 
 #include <vector>
-#include <mutex>
 #include <cstddef>
 #include <utility>
 
 namespace easynav
 {
 
-/// \brief Fixed-size circular buffer, thread-safe (mutex-based), copyable.
+/// \brief Fixed-size circular buffer, copyable.
 ///
 /// All storage is allocated in the constructor. Push and pop never allocate.
 /// Copying the buffer creates a new internal storage and copies the content.
-/// This class is safe for multiple producers and consumers, but access is
-/// serialized by a single mutex.
+/// Used by one step at a time: what EasyNav keeps between cycles of one stage of a CROM
+/// loop, which never runs in two threads at once. No lock.
 template<typename T>
 class CircularBuffer
 {
@@ -43,41 +42,8 @@ public:
   {
   }
 
-  /// \brief Copy constructor.
-  ///
-  /// Creates a new buffer with the same capacity and copies all elements and
-  /// index state. The internal mutex is not shared.
-  CircularBuffer(const CircularBuffer & other)
-  : buffer_(other.capacity_),
-    capacity_(other.capacity_),
-    head_(0),
-    tail_(0),
-    size_(0)
-  {
-    std::lock_guard<std::mutex> lock(other.mutex_);
-    buffer_ = other.buffer_;
-    head_ = other.head_;
-    tail_ = other.tail_;
-    size_ = other.size_;
-  }
-
-  /// \brief Copy assignment.
-  CircularBuffer & operator=(const CircularBuffer & other)
-  {
-    if (this == &other) {
-      return *this;
-    }
-
-    // Lock both mutexes in a deadlock-safe way.
-    std::scoped_lock<std::mutex, std::mutex> lock(mutex_, other.mutex_);
-
-    capacity_ = other.capacity_;
-    buffer_ = other.buffer_;
-    head_ = other.head_;
-    tail_ = other.tail_;
-    size_ = other.size_;
-    return *this;
-  }
+  CircularBuffer(const CircularBuffer &) = default;
+  CircularBuffer & operator=(const CircularBuffer &) = default;
 
   /// \brief Move operations are optional. For now we delete them to avoid
   /// surprising semantics.
@@ -93,28 +59,24 @@ public:
   /// \brief Current number of valid elements.
   std::size_t size() const noexcept
   {
-    std::lock_guard<std::mutex> lock(mutex_);
     return size_;
   }
 
   /// \brief True if the buffer is empty.
   bool empty() const noexcept
   {
-    std::lock_guard<std::mutex> lock(mutex_);
     return size_ == 0;
   }
 
   /// \brief True if the buffer is full.
   bool full() const noexcept
   {
-    std::lock_guard<std::mutex> lock(mutex_);
     return size_ == capacity_;
   }
 
   /// \brief Remove all elements, keeping the allocated storage.
   void clear() noexcept
   {
-    std::lock_guard<std::mutex> lock(mutex_);
     head_ = 0;
     tail_ = 0;
     size_ = 0;
@@ -123,7 +85,6 @@ public:
   /// \brief Push a new element (copy). Overwrites the oldest if the buffer is full.
   void push(const T & value)
   {
-    std::lock_guard<std::mutex> lock(mutex_);
     buffer_[head_] = value;
     advance_head_();
   }
@@ -131,7 +92,6 @@ public:
   /// \brief Push a new element (move). Overwrites the oldest if the buffer is full.
   void push(T && value)
   {
-    std::lock_guard<std::mutex> lock(mutex_);
     buffer_[head_] = std::move(value);
     advance_head_();
   }
@@ -142,7 +102,6 @@ public:
   /// \return False if the buffer is empty.
   bool pop(T & out)
   {
-    std::lock_guard<std::mutex> lock(mutex_);
     if (size_ == 0) {
       return false;
     }
@@ -159,7 +118,6 @@ public:
   /// \return False if the buffer is empty.
   bool latest(T & out) const
   {
-    std::lock_guard<std::mutex> lock(mutex_);
     if (size_ == 0) {
       return false;
     }
@@ -201,7 +159,6 @@ private:
     }
   }
 
-  mutable std::mutex mutex_;
   std::vector<T> buffer_;
   std::size_t capacity_;
   std::size_t head_;   // next position to write

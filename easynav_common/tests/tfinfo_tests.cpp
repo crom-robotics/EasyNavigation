@@ -13,7 +13,6 @@
 // limitations under the License.
 
 #include <string>
-#include <thread>
 
 #include "gtest/gtest.h"
 
@@ -49,22 +48,15 @@ TEST(TFInfoTest, ThePrefixGoesInFrontOfEveryFrame)
   EXPECT_EQ(easynav::get_tf_info().map_frame, "map");
 }
 
-TEST(TFInfoTest, ReadWhileItIsWritten)
+TEST(TFInfoTest, ReadInPlaceWithoutACopy)
 {
-  std::thread writer([] {
-      for (int i = 0; i < 2000; ++i) {
-        easynav::TFInfo info;
-        info.tf_prefix = i % 2 == 0 ? "a_long_prefix_that_does_not_fit_in_place" : "";
-        easynav::set_tf_info(info);
-      }
-    });
-  for (int i = 0; i < 2000; ++i) {
-    const auto info = easynav::get_tf_info();
-    // Whole names, of one configuration or the other.
-    const bool prefixed = info.map_frame == "a_long_prefix_that_does_not_fit_in_place/map";
-    EXPECT_TRUE(prefixed || info.map_frame == "map") << info.map_frame;
-    EXPECT_EQ(info.odom_frame, prefixed ? "a_long_prefix_that_does_not_fit_in_place/odom" : "odom");
-  }
-  writer.join();
+  // Written only in transitions, when no step of any loop runs (CROM D-87): read in place,
+  // also in real time, without a lock or a copy of the names.
+  const easynav::TFInfo & first = easynav::get_tf_info();
+  EXPECT_EQ(&first, &easynav::get_tf_info());
+  easynav::TFInfo info;
+  info.robot_frame = "base";
+  easynav::set_tf_info(info);
+  EXPECT_EQ(first.robot_frame, "base");
   easynav::set_tf_info(easynav::TFInfo());
 }

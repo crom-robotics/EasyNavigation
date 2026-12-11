@@ -15,7 +15,6 @@
 #ifndef EASYNAV_COMMON__TFINFO_HPP_
 #define EASYNAV_COMMON__TFINFO_HPP_
 
-#include <mutex>
 
 #include "easynav_common/Singleton.hpp"
 #include "easynav_common/types/TFInfo.hpp"
@@ -32,17 +31,13 @@ class TFInfoRegistry : public Singleton<TFInfoRegistry>
 public:
   TFInfoRegistry() = default;
 
-  /// @brief The names, by value: both loops read them while a reconfiguration may write.
-  TFInfo get() const
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return tf_info_;
-  }
+  /// @brief The names. Set only in transitions, when no step of any loop runs (CROM
+  /// D-87): read without a lock or a copy, also in real time.
+  const TFInfo & get() const {return tf_info_;}
 
   /// @brief Sets the names; `tf_prefix`, if any, goes in front of every frame.
   void set(const TFInfo & tf_info)
   {
-    std::lock_guard<std::mutex> lock(mutex_);
     tf_info_ = tf_info;
     if (!tf_info_.tf_prefix.empty()) {
       for (auto * frame : {&tf_info_.map_frame, &tf_info_.odom_frame, &tf_info_.robot_frame,
@@ -55,13 +50,12 @@ public:
 
 private:
   TFInfo tf_info_;
-  mutable std::mutex mutex_;
 
   SINGLETON_DEFINITIONS(TFInfoRegistry)
 };
 
 /// @brief The names of the frames EasyNav works with.
-inline TFInfo get_tf_info() {return TFInfoRegistry::getInstance()->get();}
+inline const TFInfo & get_tf_info() {return TFInfoRegistry::getInstance()->get();}
 
 /// @brief Sets the names of the frames EasyNav works with.
 inline void set_tf_info(const TFInfo & tf_info) {TFInfoRegistry::getInstance()->set(tf_info);}

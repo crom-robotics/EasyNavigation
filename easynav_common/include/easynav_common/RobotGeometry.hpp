@@ -18,7 +18,6 @@
 #ifndef EASYNAV_COMMON__ROBOTGEOMETRY_HPP_
 #define EASYNAV_COMMON__ROBOTGEOMETRY_HPP_
 
-#include <mutex>
 #include <set>
 #include <string>
 
@@ -42,24 +41,16 @@ class RobotGeometryRegistry : public Singleton<RobotGeometryRegistry>
 public:
   RobotGeometryRegistry() = default;
 
-  /// @brief The robot's geometry.
-  RobotGeometry get_geometry() const
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return geometry_;
-  }
+  /// @brief The robot's geometry. Set only in transitions, when no step of any loop runs
+  /// (CROM D-87): read without a lock.
+  RobotGeometry get_geometry() const {return geometry_;}
 
   /// @brief Whether "robot_geometry.<field>" was configured explicitly.
-  bool is_configured(const std::string & field) const
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return configured_.count(field) > 0;
-  }
+  bool is_configured(const std::string & field) const {return configured_.count(field) > 0;}
 
   /// @brief Sets the robot's geometry, and which fields were configured explicitly.
   void set_geometry(const RobotGeometry & geometry, const std::set<std::string> & configured = {})
   {
-    std::lock_guard<std::mutex> lock(mutex_);
     geometry_ = geometry;
     configured_ = configured;
   }
@@ -67,7 +58,6 @@ public:
 private:
   RobotGeometry geometry_;
   std::set<std::string> configured_;
-  mutable std::mutex mutex_;
 
   SINGLETON_DEFINITIONS(RobotGeometryRegistry)
 };

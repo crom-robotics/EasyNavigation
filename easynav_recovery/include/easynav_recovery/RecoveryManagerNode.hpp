@@ -19,7 +19,6 @@
 #define EASYNAV_RECOVERY__RECOVERYMANAGERNODE_HPP_
 
 #include <memory>
-#include <mutex>
 #include <optional>
 
 #include "pluginlib/class_loader.hpp"
@@ -89,7 +88,6 @@ private:
   // in the library this loader keeps open.
   std::unique_ptr<pluginlib::ClassLoader<RecoveryManagerBase>> loader_;
   std::shared_ptr<RecoveryManagerBase> manager_;
-  mutable std::mutex manager_mutex_;
   std::weak_ptr<SystemActions> system_actions_;
 };
 

@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <thread>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -195,28 +194,5 @@ TEST(VelocityMuxTest, ResetForgetsTheTargetAndWhatWasProposed)
   EXPECT_EQ(sel.cmd.twist, geometry_msgs::msg::Twist());
 }
 
-TEST(VelocityMuxTest, ProposalsFromAnotherThreadAreNeitherLostNorTorn)
-{
-  // Every proposal carries the same value in two fields: a torn one would differ.
-  VelocityMux mux;
-  constexpr int kProposals = 20000;
-  std::thread proposer([&]() {
-      for (int i = 1; i <= kProposals; ++i) {
-        auto c = cmd(i);
-        c.twist.angular.z = i;
-        mux.propose(VelocitySource::TAKEOVER, c);
-      }
-    });
-  double last = 0.0;
-  int fresh = 0;
-  while (last < kProposals) {
-    const auto sel = mux.select(false);
-    ASSERT_DOUBLE_EQ(sel.cmd.twist.linear.x, sel.cmd.twist.angular.z);
-    ASSERT_GE(sel.cmd.twist.linear.x, last) << "never an older one";
-    last = sel.cmd.twist.linear.x;
-    fresh += sel.fresh ? 1 : 0;
-  }
-  proposer.join();
-  EXPECT_GE(fresh, 1);
-  EXPECT_DOUBLE_EQ(last, kProposals) << "the latest one is never lost";
-}
+// No test of proposals from other threads: they come from the stages of the real-time loop,
+// one after the other in one thread (CROM D-87), and the mux has no lock.

@@ -16,6 +16,7 @@
 #ifndef EASYNAV_COMMON__SINGLETON_HPP_
 #define EASYNAV_COMMON__SINGLETON_HPP_
 
+#include <atomic>
 #include <mutex>
 #include <utility>
 
@@ -29,11 +30,15 @@ public:
   template<typename ... Args>
   static C * getInstance(Args &&... args)
   {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!instance_) {
-      instance_ = new C(std::forward<Args>(args)...);
+    // Made once, then read without a lock: it is read inside real-time steps.
+    if (C * made = instance_.load(std::memory_order_acquire)) {
+      return made;
     }
-    return instance_;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!instance_.load(std::memory_order_relaxed)) {
+      instance_.store(new C(std::forward<Args>(args)...), std::memory_order_release);
+    }
+    return instance_.load(std::memory_order_relaxed);
   }
 
   /// \brief Destroy the current instance, if any; the next getInstance()/get() call
@@ -50,8 +55,7 @@ public:
   static void removeInstance()
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    delete instance_;
-    instance_ = nullptr;
+    delete instance_.exchange(nullptr);
   }
 
   template<typename ... Args>
@@ -69,12 +73,13 @@ protected:
 
 private:
   // Never destroyed at exit: the plugin library that built it (its vtable) may be unloaded
-  static C * instance_;
+  static std::atomic<C *> instance_;
+  // Only to make or remove the instance.
   static std::mutex mutex_;
 };
 
 template<class C>
-C * Singleton<C>::instance_ = nullptr;
+std::atomic<C *> Singleton<C>::instance_{nullptr};
 
 template<class C>
 std::mutex Singleton<C>::mutex_;

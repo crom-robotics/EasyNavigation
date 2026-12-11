@@ -31,7 +31,6 @@
 #include <string>
 #include <vector>
 #include <optional>
-#include <mutex>
 #include <memory>
 #include <tuple>
 #include <utility>
@@ -103,43 +102,9 @@ public:
 
   PointPerception() = default;
 
-  PointPerception(const PointPerception & other)
-  {
-    std::lock_guard<std::mutex> lock(other.mutex_);
-    stamp = other.stamp;
-    frame_id = other.frame_id;
-    valid = other.valid;
-    new_data = other.new_data;
-
-    data = other.data;
-    pending_available_ = other.pending_available_;
-    pending_cloud_ = other.pending_cloud_;
-    pending_frame_ = other.pending_frame_;
-    pending_stamp_ = other.pending_stamp_;
-    buffer = other.buffer;
-  }
-
-  PointPerception & operator=(const PointPerception & other)
-  {
-    if (this == &other) {
-      return *this;
-    }
-
-    std::scoped_lock lock(mutex_, other.mutex_);
-    stamp = other.stamp;
-    frame_id = other.frame_id;
-    valid = other.valid;
-    new_data = other.new_data;
-
-    data = other.data;
-    pending_available_ = other.pending_available_;
-    pending_cloud_ = other.pending_cloud_;
-    pending_frame_ = other.pending_frame_;
-    pending_stamp_ = other.pending_stamp_;
-    buffer = other.buffer;
-
-    return *this;
-  }
+  // Used by the step of the sensors' real-time stage only (one thread at a time): no lock.
+  PointPerception(const PointPerception &) = default;
+  PointPerception & operator=(const PointPerception &) = default;
 
   /// \brief The 3D point cloud data associated with this perception.
   pcl::PointCloud<pcl::PointXYZ> data;
@@ -149,13 +114,12 @@ public:
   std::string pending_frame_;
   std::int64_t pending_stamp_ {0};
 
-  /// \brief Stores a pending cloud atomically for later integration.
+  /// \brief Stores a pending cloud for later integration.
   void set_pending_cloud(
     pcl::PointCloud<pcl::PointXYZ> && cloud,
     std::string && frame,
     std::int64_t stamp)
   {
-    std::lock_guard<std::mutex> lock(mutex_);
     pending_cloud_ = std::move(cloud);
     pending_frame_ = std::move(frame);
     pending_stamp_ = stamp;
@@ -163,11 +127,10 @@ public:
   }
 
 
-  /// \brief Atomically reads and clears \ref new_data.
+  /// \brief Reads and clears \ref new_data.
   /// \return The value of \ref new_data before it was cleared.
   bool consume_new_data()
   {
-    std::lock_guard<std::mutex> lock(mutex_);
     const bool had_new_data = new_data;
     new_data = false;
     return had_new_data;
@@ -182,7 +145,6 @@ public:
 
   void integrate_pending_perceptions(crom::Tf & tf)
   {
-    std::lock_guard<std::mutex> lock(mutex_);
     const std::string robot_frame = get_tf_info().robot_frame;
 
     // ------------------------------------------------------------------
@@ -317,7 +279,6 @@ public:
   }
 
 protected:
-  mutable std::mutex mutex_;
   CircularBuffer<PointPerceptionBufferType> buffer{10};
 };
 

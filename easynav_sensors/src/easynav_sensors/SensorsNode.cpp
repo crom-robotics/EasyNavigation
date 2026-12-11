@@ -73,10 +73,7 @@ SensorsNode::~SensorsNode()
 void
 SensorsNode::release_handlers()
 {
-  {
-    std::lock_guard<std::mutex> lock(handler_list_mutex_);
-    handler_list_.clear();
-  }
+  handler_list_.clear();
 }
 
 bool
@@ -159,7 +156,6 @@ SensorsNode::on_configure()
 
   // All of them, or none: a sensor that cannot be read leaves nothing half configured.
   {
-    std::lock_guard<std::mutex> lock(handler_list_mutex_);
     handler_list_ = std::move(handlers);
     // Preallocated: checked every RT cycle.
     data_states_.assign(handler_list_.size(), DataState::NO_DATA);
@@ -190,7 +186,6 @@ SensorsNode::on_configure()
     if (out) {topics.insert(out->topic());}
   }
   {
-    std::lock_guard<std::mutex> lock(fused_readers_mutex_);
     fused_readers_.clear();
     for (const auto & topic : topics) {
       fused_readers_.emplace_back(*this, topic);
@@ -203,7 +198,6 @@ SensorsNode::on_configure()
 std::shared_ptr<PerceptionBase>
 SensorsNode::get_perception(const std::string & sensor)
 {
-  std::lock_guard<std::mutex> lock(handler_list_mutex_);
   for (const auto & handler : handler_list_) {
     if (handler->get_sensor_name() == sensor) {return handler->get_perception();}
   }
@@ -214,7 +208,6 @@ bool
 SensorsNode::on_cleanup()
 {
   release_handlers();
-  std::lock_guard<std::mutex> lock(fused_readers_mutex_);
   fused_readers_.clear();
   return true;
 }
@@ -222,20 +215,14 @@ SensorsNode::on_cleanup()
 void
 SensorsNode::cycle_rt(crom::Cycle & cycle)
 {
-  // Copy the list so handlers stay alive for this call even if on_cleanup()
-  // clears handler_list_ right after we release the lock.
-  std::vector<std::shared_ptr<PerceptionHandler>> handlers;
-  {
-    std::lock_guard<std::mutex> lock(handler_list_mutex_);
-    handlers = handler_list_;
-  }
-
-  for (auto & handler : handlers) {
+  // The list only changes in transitions, never during a step (CROM D-87): used in place,
+  // without a lock or a copy.
+  for (auto & handler : handler_list_) {
     handler->cycle_rt(cycle);
   }
 
-  check_data_age(handlers, cycle.now_ns());
-  publish_perceptions(handlers);
+  check_data_age(handler_list_, cycle.now_ns());
+  publish_perceptions(handler_list_);
 }
 
 void
@@ -399,7 +386,6 @@ SensorsNode::cycle(crom::Cycle & cycle)
   // As published: copies of their own, and the empty ones of sensors grown old left out.
   PointPerceptions points_perceptions;
   {
-    std::lock_guard<std::mutex> lock(fused_readers_mutex_);
     for (auto & reader : fused_readers_) {
       for (const auto & perception : reader.read(cycle.now_ns())) {
         if (perception && !perception->data.empty()) {points_perceptions.push_back(perception);}

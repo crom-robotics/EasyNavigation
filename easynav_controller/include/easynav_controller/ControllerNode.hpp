@@ -18,9 +18,7 @@
 #ifndef EASYNAV_CONTROLLER__CONTROLLERNODE_HPP_
 #define EASYNAV_CONTROLLER__CONTROLLERNODE_HPP_
 
-#include <atomic>
 #include <cstdint>
-#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -150,8 +148,8 @@ private:
   void stop_robot();
 
   RobotLimits robot_limits_;
+  // Set only in transitions, when no step of any loop runs (CROM D-87): no lock.
   std::set<std::string> configured_limits_;
-  mutable std::mutex robot_limits_mutex_;
 
   bool use_cmd_vel_stamped_ {false};
   // Nobody proposing a command for this long stops the robot (s).
@@ -163,11 +161,9 @@ private:
   crom::In<sensor_msgs::msg::PointCloud2> perceptions_contract_;
 
   // One of the two, by "use_cmd_vel_stamped". Written by the real-time loop, and by
-  // whoever stops the robot while that loop keeps away (stopping_).
+  // stop_robot() in a transition, when no step of it runs (CROM D-87): one voice, no lock.
   std::optional<crom::Out<geometry_msgs::msg::TwistStamped>> vel_pub_stamped_;
   std::optional<crom::Out<geometry_msgs::msg::Twist>> vel_pub_;
-  std::mutex publish_mutex_;
-  std::atomic<bool> stopping_ {false};
 
   VelocityMux mux_;
   // What else proposes commands, and whether navigation is paused: read in the cycles that
