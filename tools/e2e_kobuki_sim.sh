@@ -46,7 +46,9 @@ done
 ENV="source /opt/ros/rolling/setup.bash && source $WS/install/setup.bash && \
 export ROS_DOMAIN_ID=$DOMAIN RMW_IMPLEMENTATION=rmw_zenoh_cpp \
 ZENOH_CONFIG_OVERRIDE='connect/endpoints=[\"tcp/127.0.0.1:$PORT\"];scouting/multicast/enabled=false' \
-CROM_ZENOH_ROUTER=tcp/127.0.0.1:$PORT${E2E_CROMD:+ CROM_CROMD=$E2E_CROMD}${E2E_ENV:+ $E2E_ENV}"
+CROM_ZENOH_ROUTER=tcp/127.0.0.1:$PORT CROM_SECURITY_DIR=$WORK/no-security\
+${E2E_CROMD:+ CROM_CROMD=$E2E_CROMD}${E2E_ENV:+ $E2E_ENV} && unset ZENOH_SESSION_CONFIG_URI ZENOH_ROUTER_CONFIG_URI"
+# The security of the user (crom security enable) is not that of this test: off.
 
 PGIDS=()
 start() {  # name, command
