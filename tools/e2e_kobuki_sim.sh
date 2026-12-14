@@ -79,7 +79,7 @@ echo "Gazebo is up"
 
 start easynav "$ENV && exec ros2 run easynav_system system_main --ros-args --params-file $PARAMS"
 RESULT=$(env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin bash -c \
-  "$ENV && timeout -s KILL 240 python3 $HERE/../deploy/kobuki_simulation/goal.py $GOAL_X $GOAL_Y 180" \
+  "$ENV && timeout -s KILL 240 python3 $HERE/goal.py $GOAL_X $GOAL_Y 180" \
   2>&1 | tee "$WORK/goal.log" | tail -1)
 echo "$RESULT"
 env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom ps" > "$WORK/crom_ps.txt" 2>&1
