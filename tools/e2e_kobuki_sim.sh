@@ -89,7 +89,13 @@ env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom 
 for topic in /scan_raw /odom /clock /cmd_vel /odometry/filtered /perceptions/points; do
   env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom topic info $topic"
 done > "$WORK/topics.txt" 2>&1
+# Who is linked to whom over loopback: a Zenoh peer link that never formed shows here.
+{ ps -u "$USER" -o pid=,args= | grep -E 'cromd|rmw_zenohd|bridge|system_main|gz sim' | grep -v grep
+  echo; ss -tlnp 2>/dev/null | grep -E '127\.0\.0\.1|\[::1\]'
+  echo; ss -tnp state established 2>/dev/null | grep -E '127\.0\.0\.1|\[::1\]'; } > "$WORK/links.txt" 2>&1
 case "$RESULT" in
   *"arrived=True"*) echo "EasyNav on CROM: the Kobuki reached the goal"; exit 0 ;;
-  *) echo "EasyNav on CROM: the goal was not reached (logs in $WORK)"; exit 1 ;;
+  *) FAIL="$WORK.fail.$(date +%Y%m%d-%H%M%S)"
+     cleanup; trap - EXIT; cp -r "$WORK" "$FAIL"
+     echo "EasyNav on CROM: the goal was not reached (logs in $FAIL)"; exit 1 ;;
 esac
