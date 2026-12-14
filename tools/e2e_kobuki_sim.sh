@@ -54,6 +54,8 @@ start() {  # name, command
   PGIDS+=("$(ps -o pgid= -p $! | tr -d ' ')")
 }
 cleanup() {
+  # What the daemon of the domain said, kept with the rest of the logs.
+  cp "/dev/shm/crom-$(id -u)-$DOMAIN/.cromd.log" "$WORK/cromd.log" 2>/dev/null
   for g in "${PGIDS[@]}"; do kill -INT -- -"$g" 2>/dev/null; done
   sleep 3
   for g in "${PGIDS[@]}"; do kill -KILL -- -"$g" 2>/dev/null; done
