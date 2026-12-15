@@ -62,9 +62,20 @@ cleanup() {
   sleep 3
   for g in "${PGIDS[@]}"; do kill -KILL -- -"$g" 2>/dev/null; done
   # The daemon of the domain lives in a session of its own.
+  local daemons=()
   for p in $(pgrep -u "$USER" -x cromd 2>/dev/null); do
-    tr '\0' '\n' < /proc/$p/environ 2>/dev/null | grep -qx "ROS_DOMAIN_ID=$DOMAIN" && kill "$p"
+    tr '\0' '\n' < /proc/$p/environ 2>/dev/null | grep -qx "ROS_DOMAIN_ID=$DOMAIN" && daemons+=("$p")
   done
+  [ ${#daemons[@]} -gt 0 ] && kill "${daemons[@]}" 2>/dev/null
+  # Gone before this ends: the next run must not find them (it refuses to mix).
+  for _ in $(seq 100); do
+    local left=0
+    for g in "${PGIDS[@]}"; do pgrep -g "$g" >/dev/null 2>&1 && left=1; done
+    for p in "${daemons[@]}"; do kill -0 "$p" 2>/dev/null && left=1; done
+    [ $left = 0 ] && return
+    sleep 0.1
+  done
+  [ ${#daemons[@]} -gt 0 ] && kill -KILL "${daemons[@]}" 2>/dev/null
 }
 trap cleanup EXIT
 
