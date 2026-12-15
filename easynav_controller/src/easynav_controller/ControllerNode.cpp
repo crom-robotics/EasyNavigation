@@ -209,6 +209,8 @@ ControllerNode::cycle_rt(crom::Cycle & cycle)
   // it is released meanwhile.
   auto controller_method = controller_.get();
   if (controller_method == nullptr) {return std::nullopt;}
+  // The time started again (a simulator, a recording): the last stamp is of another time.
+  if (cycle.time_reset()) {last_controller_stamp_.reset();}
   last_controller_step_ = cycle.now();
 
   // The command the plugin gave: proposed if it is a new one.
@@ -232,6 +234,13 @@ void
 ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
 {
   const crom::Time now = cycle.now();
+  // The time started again: what was timed by the time before (both cycles of the rt loop,
+  // one thread) is of another time.
+  if (cycle.time_reset()) {
+    last_fresh_.reset();
+    last_smoother_step_.reset();
+    last_controller_step_.reset();
+  }
 
   // What the recovery proposed since the last cycle, each once; and whether it is paused.
   bool paused = false;

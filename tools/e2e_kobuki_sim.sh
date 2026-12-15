@@ -22,7 +22,8 @@
 # (3, 1 by default) and follows the Kobuki until it arrives; stops everything it started.
 # Logs go to ~/.cache/easynav_e2e. E2E_CROMD=<path> runs another cromd (to find which one
 # broke something); E2E_ENV="VAR=value ..." adds variables (CROM_STATS_PERIOD=10: the
-# counters of the gateway in its log).
+# counters of the gateway in its log). E2E_LATE_CLOCK=<seconds> starts the simulator that
+# long after EasyNav: its time comes while the components already run.
 
 set -u
 WS=$(cd "${1:?the workspace}" && pwd)
@@ -83,16 +84,22 @@ start router "source /opt/ros/rolling/setup.bash && \
 ZENOH_CONFIG_OVERRIDE='listen/endpoints=[\"tcp/127.0.0.1:$PORT\"];scouting/multicast/enabled=false' \
 exec ros2 run rmw_zenoh_cpp rmw_zenohd"
 sleep 2
-start gazebo "$ENV && exec ros2 launch easynav_playground_kobuki_worlds gazebo_sim.launch.yaml gui:=false"
-for i in $(seq 1 90); do
-  env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 10 ros2 topic list --no-daemon" \
-    2>/dev/null | grep -qx /clock && break
-  [ "$i" = 90 ] && { echo "Gazebo did not start: $WORK/gazebo.log" >&2; exit 1; }
-  sleep 1
-done
-echo "Gazebo is up"
+start_gazebo() {
+  start gazebo "$ENV && exec ros2 launch easynav_playground_kobuki_worlds gazebo_sim.launch.yaml gui:=false"
+  for i in $(seq 1 90); do
+    env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 10 ros2 topic list --no-daemon" \
+      2>/dev/null | grep -qx /clock && break
+    [ "$i" = 90 ] && { echo "Gazebo did not start: $WORK/gazebo.log" >&2; exit 1; }
+    sleep 1
+  done
+  echo "Gazebo is up"
+}
+# With E2E_LATE_CLOCK=<seconds>, EasyNav first and the simulator that much later: the time
+# of the domain changes to the simulator's once the components run (D-101).
+if [ -z "${E2E_LATE_CLOCK:-}" ]; then start_gazebo; fi
 
 start easynav "$ENV && exec ros2 run easynav_system system_main --ros-args --params-file $PARAMS"
+if [ -n "${E2E_LATE_CLOCK:-}" ]; then sleep "$E2E_LATE_CLOCK"; start_gazebo; fi
 RESULT=$(env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin bash -c \
   "$ENV && timeout -s KILL 240 python3 $HERE/goal.py $GOAL_X $GOAL_Y 180" \
   2>&1 | tee "$WORK/goal.log" | tail -1)
@@ -106,9 +113,27 @@ done > "$WORK/topics.txt" 2>&1
 { ps -u "$USER" -o pid=,args= | grep -E 'cromd|rmw_zenohd|bridge|system_main|gz sim' | grep -v grep
   echo; ss -tlnp 2>/dev/null | grep -E '127\.0\.0\.1|\[::1\]'
   echo; ss -tnp state established 2>/dev/null | grep -E '127\.0\.0\.1|\[::1\]'; } > "$WORK/links.txt" 2>&1
+# A run that did not arrive, asked before anything stops: does the simulator publish for a
+# subscriber that arrives now (ROS 2 alone)? does CROM get it? and once cromd declares its
+# subscriptions again (restarted)?
+diagnose() {
+  local in_env="env -i HOME=$HOME USER=$USER PATH=/usr/bin:/bin bash -c"
+  { echo "== ROS 2 alone, a new subscriber of /scan_raw"
+    $in_env "$ENV && timeout -s KILL 10 ros2 topic echo --once --no-daemon /scan_raw --field header" 2>&1 | head -5
+    echo "== CROM, /scan_raw"
+    $in_env "$ENV && timeout -s KILL 10 crom topic hz /scan_raw --timeout 5" 2>&1 | tail -2
+    echo "== crom daemon restart"
+    $in_env "$ENV && timeout -s KILL 40 crom daemon restart" 2>&1
+    sleep 3
+    echo "== CROM, /scan_raw, after"
+    $in_env "$ENV && timeout -s KILL 10 crom topic hz /scan_raw --timeout 5" 2>&1 | tail -2
+    $in_env "$ENV && timeout -s KILL 20 crom topic info /scan_raw" 2>&1
+  } > "$WORK/diagnosis.txt" 2>&1
+}
 case "$RESULT" in
   *"arrived=True"*) echo "EasyNav on CROM: the Kobuki reached the goal"; exit 0 ;;
   *) FAIL="$WORK.fail.$(date +%Y%m%d-%H%M%S)"
+     diagnose
      cleanup; trap - EXIT; cp -r "$WORK" "$FAIL"
      echo "EasyNav on CROM: the goal was not reached (logs in $FAIL)"; exit 1 ;;
 esac

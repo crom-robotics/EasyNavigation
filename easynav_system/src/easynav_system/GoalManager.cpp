@@ -358,6 +358,8 @@ GoalManager::tell(const crom::easynav_interfaces::msg::NavigationControl & msg)
 void
 GoalManager::update(crom::Cycle & cycle)
 {
+  // The time started again (a simulator, a recording): the feedback is timed afresh.
+  if (cycle.time_reset()) {first_update_ = true;}
   attend(cycle);
   // Whatever this update decided, the planner and the controller see it in this cycle.
   publish_goals();

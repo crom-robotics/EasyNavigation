@@ -74,6 +74,8 @@ LocalizerNode::on_cleanup()
 void
 LocalizerNode::cycle_rt(crom::Cycle & cycle)
 {
+  // The time started again (a simulator, a recording): the last stamp is of another time.
+  if (cycle.time_reset()) {last_rt_stamp_.reset();}
   // get() returns a copy, so the plugin stays alive for this call even if
   // it is released meanwhile.
   auto localizer_method = localizer_.get();
@@ -87,6 +89,7 @@ LocalizerNode::cycle_rt(crom::Cycle & cycle)
 void
 LocalizerNode::cycle(crom::Cycle & cycle)
 {
+  if (cycle.time_reset()) {last_stamp_.reset();}
   auto localizer_method = localizer_.get();
   if (localizer_method == nullptr) {return;}
 
