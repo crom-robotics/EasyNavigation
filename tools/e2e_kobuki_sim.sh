@@ -23,7 +23,9 @@
 # Logs go to ~/.cache/easynav_e2e. E2E_CROMD=<path> runs another cromd (to find which one
 # broke something); E2E_ENV="VAR=value ..." adds variables (CROM_STATS_PERIOD=10: the
 # counters of the gateway in its log). E2E_LATE_CLOCK=<seconds> starts the simulator that
-# long after EasyNav: its time comes while the components already run.
+# long after EasyNav: its time comes while the components already run. E2E_LOCKSTEP=1:
+# cromd drives Gazebo in lockstep with the cycles (crom clock pin gazebo, D-62 (2)).
+# E2E_LOAD=<n>: n processes that keep a processor busy each, for a slow machine.
 
 set -u
 WS=$(cd "${1:?the workspace}" && pwd)
@@ -93,18 +95,38 @@ start_gazebo() {
     sleep 1
   done
   echo "Gazebo is up"
+  # Its control, bridged to ROS 2, for whoever drives it.
+  if [ -n "${E2E_LOCKSTEP:-}" ]; then
+    start control "$ENV && exec ros2 run ros_gz_bridge parameter_bridge \
+/world/default/control@ros_gz_interfaces/srv/ControlWorld --ros-args -r __node:=bridge_ros_gz_control"
+  fi
 }
+# A busy machine: each one takes a processor, for as long as the run lasts.
+for i in $(seq 1 "${E2E_LOAD:-0}"); do start "load$i" "while :; do :; done"; done
 # With E2E_LATE_CLOCK=<seconds>, EasyNav first and the simulator that much later: the time
 # of the domain changes to the simulator's once the components run (D-101).
 if [ -z "${E2E_LATE_CLOCK:-}" ]; then start_gazebo; fi
 
 start easynav "$ENV && exec ros2 run easynav_system system_main --ros-args --params-file $PARAMS"
+# The daemon of the domain comes with EasyNav: then it is told to drive the world.
+if [ -n "${E2E_LOCKSTEP:-}" ]; then
+  for i in $(seq 1 60); do
+    env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 10 crom clock pin gazebo default" \
+      > /dev/null 2>&1 && break
+    [ "$i" = 60 ] && { echo "no cromd to drive the world" >&2; exit 1; }
+    sleep 1
+  done
+  echo "cromd drives the world"
+  sleep 3
+  env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom clock" > "$WORK/crom_clock_start.txt" 2>&1
+fi
 if [ -n "${E2E_LATE_CLOCK:-}" ]; then sleep "$E2E_LATE_CLOCK"; start_gazebo; fi
 RESULT=$(env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin bash -c \
   "$ENV && timeout -s KILL 240 python3 $HERE/goal.py $GOAL_X $GOAL_Y 180" \
   2>&1 | tee "$WORK/goal.log" | tail -1)
 echo "$RESULT"
 env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom ps" > "$WORK/crom_ps.txt" 2>&1
+env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom clock" > "$WORK/crom_clock.txt" 2>&1
 # What CROM knows of the topics the robot depends on: a run that does not move says why.
 for topic in /scan_raw /odom /clock /cmd_vel /odometry/filtered /perceptions/points; do
   env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom topic info $topic"
