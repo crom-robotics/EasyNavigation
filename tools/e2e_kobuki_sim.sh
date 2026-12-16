@@ -95,11 +95,6 @@ start_gazebo() {
     sleep 1
   done
   echo "Gazebo is up"
-  # Its control, bridged to ROS 2, for whoever drives it.
-  if [ -n "${E2E_LOCKSTEP:-}" ]; then
-    start control "$ENV && exec ros2 run ros_gz_bridge parameter_bridge \
-/world/default/control@ros_gz_interfaces/srv/ControlWorld --ros-args -r __node:=bridge_ros_gz_control"
-  fi
 }
 # A busy machine: each one takes a processor, for as long as the run lasts.
 for i in $(seq 1 "${E2E_LOAD:-0}"); do start "load$i" "while :; do :; done"; done
