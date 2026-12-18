@@ -56,14 +56,17 @@ ${E2E_CROMD:+ CROM_CROMD=$E2E_CROMD}${E2E_ENV:+ $E2E_ENV} && unset ZENOH_SESSION
 PGIDS=()
 start() {  # name, command
   setsid env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin bash -c "$2" > "$WORK/$1.log" 2>&1 &
-  PGIDS+=("$(ps -o pgid= -p $! | tr -d ' ')")
+  # Its own group is its pid (setsid does not fork here). Not read with ps: read before the
+  # child calls setsid, it is the group of this script, which cleanup would then kill.
+  PGIDS+=("$!")
 }
+OWN_GROUP=$(ps -o pgid= -p $$ | tr -d ' ')
 cleanup() {
   # What the daemon of the domain said, kept with the rest of the logs.
   cp "/dev/shm/crom-$(id -u)-$DOMAIN/.cromd.log" "$WORK/cromd.log" 2>/dev/null
-  for g in "${PGIDS[@]}"; do kill -INT -- -"$g" 2>/dev/null; done
+  for g in "${PGIDS[@]}"; do [ "$g" != "$OWN_GROUP" ] && kill -INT -- -"$g" 2>/dev/null; done
   sleep 3
-  for g in "${PGIDS[@]}"; do kill -KILL -- -"$g" 2>/dev/null; done
+  for g in "${PGIDS[@]}"; do [ "$g" != "$OWN_GROUP" ] && kill -KILL -- -"$g" 2>/dev/null; done
   # The daemon of the domain lives in a session of its own.
   local daemons=()
   for p in $(pgrep -u "$USER" -x cromd 2>/dev/null); do
