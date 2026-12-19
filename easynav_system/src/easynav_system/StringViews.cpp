@@ -143,7 +143,7 @@ template<typename T>
 void
 StringViews::add(const std::string & topic)
 {
-  auto in = std::make_shared<crom::In<T>>(component_.connect<T>(topic));
+  auto in = std::make_shared<crom::In<T>>(component_.connect_in<T>(topic));
   crom::Options latched;
   latched.transient_local = true;
   views_.push_back(

@@ -90,9 +90,9 @@ protected:
   easynav::testing::Domain domain_;
   std::unique_ptr<easynav::PlannerNode> node_;
   crom::Component controller_ {"controller_node", "/", Parameters().arguments()};
-  crom::In<crom::nav_msgs::msg::Path> plan_ {controller_.connect<crom::nav_msgs::msg::Path>(
+  crom::In<crom::nav_msgs::msg::Path> plan_ {controller_.connect_in<crom::nav_msgs::msg::Path>(
       "/plan")};
-  crom::In<DiagnosticArray> diagnostics_ {controller_.connect<DiagnosticArray>("/diagnostics")};
+  crom::In<DiagnosticArray> diagnostics_ {controller_.connect_in<DiagnosticArray>("/diagnostics")};
   std::optional<DiagnosticStatus> last_diagnostic_;
   std::size_t reports_ {0};
 };

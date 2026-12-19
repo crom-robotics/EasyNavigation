@@ -104,7 +104,7 @@ protected:
   easynav::testing::Domain domain_;
   crom::Component robot_ {"robot", "/", Parameters().arguments()};
   // What the robot is sent.
-  crom::In<Twist> cmd_vel_ {robot_.connect<Twist>("cmd_vel")};
+  crom::In<Twist> cmd_vel_ {robot_.connect_in<Twist>("cmd_vel")};
 };
 
 TEST_F(ControllerNodeTest, ItIsTheComponentControllerNode)
@@ -434,7 +434,7 @@ TEST_F(ControllerNodeTest, DeactivatedOrShutDownTheRobotIsBrakedAndTheLastWordIs
       with_controller().set("robot_limits.max_linear_acc", 1000.0).arguments());
     ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
     ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
-    auto cmd_vel = robot.connect<Twist>("cmd_vel");
+    auto cmd_vel = robot.connect_in<Twist>("cmd_vel");
     in_rt_cycles(
       node, [&](crom::Cycle & cycle) {
         node.propose(VelocitySource::CONTROLLER, command(0.5));
@@ -460,7 +460,7 @@ TEST_F(ControllerNodeTest, DeactivatedOrShutDownTheRobotIsBrakedAndTheLastWordIs
 
 TEST_F(ControllerNodeTest, WithStampedCommandsTheTimeOfTheCycleGoesWithThem)
 {
-  auto stamped = robot_.connect<TwistStamped>("cmd_vel_stamped");
+  auto stamped = robot_.connect_in<TwistStamped>("cmd_vel_stamped");
   auto node = active(
     with_controller().set("use_cmd_vel_stamped", true).set("robot_limits.max_linear_acc", 1000.0));
   crom::Time now;

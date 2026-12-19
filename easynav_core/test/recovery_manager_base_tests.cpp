@@ -135,8 +135,8 @@ protected:
     return cmd ? std::optional<Twist>(*cmd) : std::nullopt;
   }
   crom::Component controller_ {"controller_node"};
-  crom::In<Twist> takeover_ {controller_.connect<Twist>(easynav::kTakeoverVelocityTopic)};
-  crom::In<Twist> override_ {controller_.connect<Twist>(easynav::kOverrideVelocityTopic)};
+  crom::In<Twist> takeover_ {controller_.connect_in<Twist>(easynav::kTakeoverVelocityTopic)};
+  crom::In<Twist> override_ {controller_.connect_in<Twist>(easynav::kOverrideVelocityTopic)};
 };
 
 TEST_F(RecoveryManagerBaseTest, NothingProposedByDefault)

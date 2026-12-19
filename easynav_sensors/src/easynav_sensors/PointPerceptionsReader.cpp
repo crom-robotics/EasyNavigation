@@ -29,7 +29,7 @@ namespace easynav
 PointPerceptionsReader::PointPerceptionsReader(
   crom::Component & component, const std::string & topic, crom::Duration max_age)
 : component_(component),
-  in_(component.connect<crom::sensor_msgs::msg::PointCloud2>(topic, internal_input())),
+  in_(component.connect_in<crom::sensor_msgs::msg::PointCloud2>(topic, internal_input())),
   max_age_(max_age)
 {
   if (max_age_ <= crom::Duration()) {

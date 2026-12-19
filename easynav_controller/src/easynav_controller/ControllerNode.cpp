@@ -81,9 +81,9 @@ bool is_finite(const crom::geometry_msgs::msg::Twist & t)
 
 ControllerNode::ControllerNode(const NodeArguments & arguments)
 : crom::Component(make_component("controller_node", arguments)),
-  pose_contract_(connect<crom::nav_msgs::msg::Odometry>("odometry/filtered", internal_input())),
+  pose_contract_(connect_in<crom::nav_msgs::msg::Odometry>("odometry/filtered", internal_input())),
   perceptions_contract_(
-    connect<crom::sensor_msgs::msg::PointCloud2>("perceptions/points", internal_input())),
+    connect_in<crom::sensor_msgs::msg::PointCloud2>("perceptions/points", internal_input())),
   controller_(*this, "easynav_core", "easynav::ControllerMethodBase", "controller_types")
 {
   read_parameters();
@@ -144,11 +144,12 @@ ControllerNode::on_configure()
     vel_pub_.emplace(connect_out<crom::geometry_msgs::msg::Twist>("cmd_vel"));
   }
   takeover_in_.emplace(
-    connect<crom::geometry_msgs::msg::TwistStamped>(kTakeoverVelocityTopic, internal_input()));
+    connect_in<crom::geometry_msgs::msg::TwistStamped>(kTakeoverVelocityTopic, internal_input()));
   override_in_.emplace(
-    connect<crom::geometry_msgs::msg::TwistStamped>(kOverrideVelocityTopic, internal_input()));
+    connect_in<crom::geometry_msgs::msg::TwistStamped>(kOverrideVelocityTopic, internal_input()));
   navigation_in_.emplace(
-    connect<crom::easynav_interfaces::msg::NavigationState>("navigation_state", internal_input()));
+    connect_in<crom::easynav_interfaces::msg::NavigationState>("navigation_state",
+      internal_input()));
 
   // The robot was left stopped (see stop_robot()).
   smoother_.reset();

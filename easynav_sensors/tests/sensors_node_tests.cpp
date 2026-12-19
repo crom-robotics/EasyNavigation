@@ -114,7 +114,7 @@ protected:
   SensorsNode * node_ {nullptr};
   // Whoever drives the sensors, in the test.
   crom::Component driver_ {"driver", "/", Parameters().arguments()};
-  crom::In<DiagnosticArray> diagnostics_ {driver_.connect<DiagnosticArray>("/diagnostics")};
+  crom::In<DiagnosticArray> diagnostics_ {driver_.connect_in<DiagnosticArray>("/diagnostics")};
   std::optional<DiagnosticStatus> last_diagnostic_;
 };
 
@@ -366,7 +366,7 @@ TEST_F(SensorsNodeTest, ThePointsOfEverySensorArePublishedWhileSomebodyLooks)
   // Nobody looks: nothing is computed nor published.
   in_cycles(node, [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
   crom::Component viewer("viewer", "/", Parameters().arguments());
-  auto perceptions = viewer.connect<crom::sensor_msgs::msg::PointCloud2>(
+  auto perceptions = viewer.connect_in<crom::sensor_msgs::msg::PointCloud2>(
     "sensors_node/perceptions", crom::Options::with_capacity(8 * 1024 * 1024));
   EXPECT_EQ(perceptions.get(), nullptr);
 
@@ -551,7 +551,7 @@ TEST_F(SensorsNodeTest, APerceptionThatGrowsOldGoesOutEmptyOnceAndBackWithNewDat
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   crom::Component consumer("consumer", "/", Parameters().arguments());
-  auto raw = consumer.connect<crom::sensor_msgs::msg::PointCloud2>("/perceptions/points");
+  auto raw = consumer.connect_in<crom::sensor_msgs::msg::PointCloud2>("/perceptions/points");
   easynav::PointPerceptionsReader reader(consumer);
   auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
 
@@ -594,7 +594,7 @@ TEST_F(SensorsNodeTest, WhileARequiredSensorHasNoRecentDataNoPerceptionIsPublish
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   crom::Component consumer("consumer", "/", Parameters().arguments());
-  auto raw = consumer.connect<crom::sensor_msgs::msg::PointCloud2>("/perceptions/points");
+  auto raw = consumer.connect_in<crom::sensor_msgs::msg::PointCloud2>("/perceptions/points");
   auto required = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
   auto other = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan2");
   const auto drain = [&] {

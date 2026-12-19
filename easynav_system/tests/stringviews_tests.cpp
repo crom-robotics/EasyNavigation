@@ -114,7 +114,7 @@ TEST_F(StringViewsTest, AViewIsWrittenOnlyForWhoReadsItAndWhenThereIsSomethingNe
   // Nobody reads its view: nothing is written.
   plan.set(path_of(3));
   update();
-  auto view = outside.connect<crom::std_msgs::msg::String>("/robot1/plan/stringview");
+  auto view = outside.connect_in<crom::std_msgs::msg::String>("/robot1/plan/stringview");
   EXPECT_EQ(view.get(), nullptr);
   // A reader that comes gets the text of what there is, in the namespace of the system.
   update();
@@ -132,7 +132,7 @@ TEST_F(StringViewsTest, AViewIsWrittenOnlyForWhoReadsItAndWhenThereIsSomethingNe
   // Latched: whoever comes later finds the last text without waiting for a change.
   crom::Options latched;
   latched.transient_local = true;
-  auto late = outside.connect<crom::std_msgs::msg::String>("/robot1/plan/stringview", latched);
+  auto late = outside.connect_in<crom::std_msgs::msg::String>("/robot1/plan/stringview", latched);
   ASSERT_NE(late.get(), nullptr);
   EXPECT_EQ(late.get()->data, view.get()->data);
 }
@@ -154,7 +154,7 @@ TEST_F(StringViewsTest, ThePointsViewSaysWhatEachSensorHasNow)
   cloud.header.frame_id = "back";
   back.set(cloud);
 
-  auto view = lasers.connect<crom::std_msgs::msg::String>("/perceptions/points/stringview");
+  auto view = lasers.connect_in<crom::std_msgs::msg::String>("/perceptions/points/stringview");
   easynav::testing::in_cycles(system, [&](crom::Cycle & c) {views.update(c);});
   ASSERT_NE(view.get(), nullptr);
   const auto & text = view.get()->data;

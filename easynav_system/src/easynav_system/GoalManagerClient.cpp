@@ -44,7 +44,7 @@ GoalManagerClient::GoalManagerClient(crom::Component & component)
 : component_(component),
   control_out_(component.connect_out<crom::easynav_interfaces::msg::NavigationControl>(
       "easynav_control", event_options())),
-  control_in_(component.connect<crom::easynav_interfaces::msg::NavigationControl>(
+  control_in_(component.connect_in<crom::easynav_interfaces::msg::NavigationControl>(
     "easynav_control")),
   id_(component.name() + "_goal_manager_client")
 {

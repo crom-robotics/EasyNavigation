@@ -61,10 +61,10 @@ void PointPerceptionHandler::on_initialize()
               "Sensor [" + get_sensor_name() + "]: 'capacity' must be more than zero");
     }
     cloud_in_.emplace(
-      get_component().connect<crom::sensor_msgs::msg::PointCloud2>(
+      get_component().connect_in<crom::sensor_msgs::msg::PointCloud2>(
         topic, crom::Options::with_capacity(static_cast<std::size_t>(capacity)).as_fixed()));
   } else if (msg_type == "sensor_msgs/msg/LaserScan") {
-    scan_in_.emplace(get_component().connect<crom::sensor_msgs::msg::LaserScan>(topic));
+    scan_in_.emplace(get_component().connect_in<crom::sensor_msgs::msg::LaserScan>(topic));
   } else {
     throw std::runtime_error(
             "Unsupported message type for PointPerceptionHandler [" + msg_type + "]");

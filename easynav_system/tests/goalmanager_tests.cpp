@@ -271,9 +271,9 @@ protected:
   crom::Component tool_node_ {"tool_node", "/", Parameters().arguments()};
   crom::Out<PoseStamped> pose_pub_ {tool_node_.connect_out<PoseStamped>("goal_pose", events())};
   crom::Out<Control> control_pub_ {tool_node_.connect_out<Control>("easynav_control", events())};
-  crom::In<Control> control_sub_ {tool_node_.connect<Control>("easynav_control")};
-  crom::In<Info> info_sub_ {tool_node_.connect<Info>("easynav_manager_info")};
-  crom::In<NavigationState> navigation_sub_ {tool_node_.connect<NavigationState>(
+  crom::In<Control> control_sub_ {tool_node_.connect_in<Control>("easynav_control")};
+  crom::In<Info> info_sub_ {tool_node_.connect_in<Info>("easynav_manager_info")};
+  crom::In<NavigationState> navigation_sub_ {tool_node_.connect_in<NavigationState>(
       "/navigation_state")};
   // What the localizer gives: the robot's pose on "/odometry/filtered".
   crom::Component localizer_node_ {"localizer_node", "/", Parameters().arguments()};
@@ -367,7 +367,7 @@ TEST_F(GoalManagerTestCase, initpose_topic_with_preempt)
 TEST_F(GoalManagerTestCase, the_goals_are_on_goals_when_they_change_and_only_then)
 {
   crom::Component planner("planner_node", "/", Parameters().arguments());
-  auto goals_in = planner.connect<crom::nav_msgs::msg::Goals>("/goals");
+  auto goals_in = planner.connect_in<crom::nav_msgs::msg::Goals>("/goals");
   // Published when the manager is made: no goals.
   ASSERT_NE(goals_in.get(), nullptr);
   EXPECT_TRUE(goals_in.get()->goals.empty());
@@ -427,7 +427,7 @@ TEST(GoalManagerTolerances, the_tolerances_of_its_parameters_are_on_the_navigati
     Parameters().set("position_tolerance", 0.3).set("height_tolerance", 0.4)
     .set("angle_tolerance", 0.5).arguments());
   crom::Component controller("controller_node", "/", Parameters().arguments());
-  auto told = controller.connect<NavigationState>("/navigation_state");
+  auto told = controller.connect_in<NavigationState>("/navigation_state");
   GoalManager manager(system);
   ASSERT_NE(told.get(), nullptr);
   EXPECT_EQ(told.get()->state, NavigationState::IDLE);
@@ -469,7 +469,7 @@ TEST_F(GoalManagerTestCase, simple_nav_node)
 
   // Navigation 4 : Cancel Navigation from Client
   crom::Component planner("planner_node", "/", easynav::testing::Parameters().arguments());
-  auto goals_in = planner.connect<crom::nav_msgs::msg::Goals>("/goals");
+  auto goals_in = planner.connect_in<crom::nav_msgs::msg::Goals>("/goals");
   goal = goal_ahead();
   gm_client.send_goal(goal);
   spin();

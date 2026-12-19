@@ -39,7 +39,7 @@ void OdometryPerceptionHandler::on_initialize()
   }
 
   // Read in the real-time cycle: nothing happens when a message arrives.
-  odom_in_.emplace(get_component().connect<crom::nav_msgs::msg::Odometry>(topic));
+  odom_in_.emplace(get_component().connect_in<crom::nav_msgs::msg::Odometry>(topic));
 }
 
 void OdometryPerceptionHandler::cycle_rt(

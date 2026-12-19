@@ -56,7 +56,7 @@ TEST_F(PlannerNodeTest, WithoutPlannersItConfiguresAndDoesNothing)
   EXPECT_EQ(node.state(), State::Inactive);
   EXPECT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   crom::Component controller("controller_node", "/", Parameters().arguments());
-  auto plan = controller.connect<crom::nav_msgs::msg::Path>("/plan");
+  auto plan = controller.connect_in<crom::nav_msgs::msg::Path>("/plan");
   in_cycles(node, [&](crom::Cycle & cycle) {node.cycle(cycle);}, 3);
   EXPECT_EQ(plan.get(), nullptr);
 }

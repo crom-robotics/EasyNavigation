@@ -99,7 +99,7 @@ TEST_F(SystemNodeTest, TheViewsForPeopleGoAtTheirRateOrNotAtAll)
   {
     SystemNode system(without);
     crom::Component outside("outside", "/", Parameters().arguments());
-    auto view = outside.connect<crom::std_msgs::msg::String>("/navigation_state/stringview");
+    auto view = outside.connect_in<crom::std_msgs::msg::String>("/navigation_state/stringview");
     const auto result = system.run(10);
     ASSERT_TRUE(result.ok) << result.reason;
     EXPECT_EQ(result.slow.stages.size(), 4u);
@@ -110,7 +110,7 @@ TEST_F(SystemNodeTest, TheViewsForPeopleGoAtTheirRateOrNotAtAll)
   {
     SystemNode system(arguments());
     crom::Component outside("outside", "/", Parameters().arguments());
-    auto view = outside.connect<crom::std_msgs::msg::String>("/navigation_state/stringview");
+    auto view = outside.connect_in<crom::std_msgs::msg::String>("/navigation_state/stringview");
     std::atomic<bool> running{true};
     std::string seen;
     std::thread reader([&] {
@@ -153,8 +153,9 @@ TEST_F(SystemNodeTest, LaunchedInANamespaceAllOfItGoesThere)
   }
   crom::Component outside("outside", "/", Parameters().arguments());
   auto mine =
-    outside.connect<crom::easynav_interfaces::msg::NavigationState>("/robot1/navigation_state");
-  auto root = outside.connect<crom::easynav_interfaces::msg::NavigationState>("/navigation_state");
+    outside.connect_in<crom::easynav_interfaces::msg::NavigationState>("/robot1/navigation_state");
+  auto root =
+    outside.connect_in<crom::easynav_interfaces::msg::NavigationState>("/navigation_state");
   const auto result = system.run(5);
   ASSERT_TRUE(result.ok) << result.reason;
   EXPECT_NE(mine.get(), nullptr) << "its state, in its namespace";
@@ -433,7 +434,7 @@ TEST_F(SystemNodeTest, WhenItEndsTheRobotIsLeftStopped)
     .set("robot_limits.max_linear_decel", 1.0));
   SystemNode system(with_limits);
   crom::Component robot("robot", "/", Parameters().arguments());
-  auto cmd_vel = robot.connect<crom::geometry_msgs::msg::Twist>("cmd_vel");
+  auto cmd_vel = robot.connect_in<crom::geometry_msgs::msg::Twist>("cmd_vel");
   auto takeover = robot.connect_out<crom::geometry_msgs::msg::TwistStamped>(
     easynav::kTakeoverVelocityTopic);
   std::atomic<double> top {0.0};
@@ -484,7 +485,8 @@ TEST_F(SystemNodeTest, AnAbortAskedFromAnotherLoopEndsTheMissionInTheGoalsLoop)
   SystemNode system(arguments());
   crom::Component outside("outside", "/", Parameters().arguments());
   auto goal = outside.connect_out<crom::geometry_msgs::msg::PoseStamped>("/goal_pose");
-  auto state = outside.connect<crom::easynav_interfaces::msg::NavigationState>("/navigation_state");
+  auto state =
+    outside.connect_in<crom::easynav_interfaces::msg::NavigationState>("/navigation_state");
   using Nav = crom::easynav_interfaces::msg::NavigationState;
   const auto wait_for = [&](std::uint8_t wanted) {
       const auto deadline = std::chrono::steady_clock::now() + 10s;
