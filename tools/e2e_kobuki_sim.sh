@@ -142,6 +142,14 @@ diagnose() {
     $in_env "$ENV && timeout -s KILL 10 ros2 topic echo --once --no-daemon /scan_raw --field header" 2>&1 | head -5
     echo "== CROM, /scan_raw"
     $in_env "$ENV && timeout -s KILL 10 crom topic hz /scan_raw --timeout 5" 2>&1 | tail -2
+    # A robot that stops short: does the controller still command (CROM), does it reach
+    # ROS 2 (the gateway), and what does the navigation say of itself?
+    echo "== CROM, /cmd_vel"
+    $in_env "$ENV && timeout -s KILL 10 crom topic hz /cmd_vel --timeout 5" 2>&1 | tail -2
+    echo "== ROS 2, /cmd_vel"
+    $in_env "$ENV && timeout -s KILL 10 ros2 topic echo --once --no-daemon /cmd_vel" 2>&1 | head -8
+    echo "== CROM, /navigation_state"
+    $in_env "$ENV && timeout -s KILL 10 crom topic echo /navigation_state --once" 2>&1 | head -30
     echo "== crom daemon restart"
     $in_env "$ENV && timeout -s KILL 40 crom daemon restart" 2>&1
     sleep 3
