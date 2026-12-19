@@ -346,7 +346,7 @@ TEST_F(SystemNodeTest, ItRunsItsThreeLoopsWithEveryStageAtItsRate)
   // And when it ends, EasyNav is over.
   EXPECT_EQ(system.state(), State::Finalized);
   EXPECT_EQ(system.controller_node().state(), State::Finalized);
-  EXPECT_FALSE(crom::shutdown_requested()) << "what it asked of its loops is not left behind";
+  EXPECT_TRUE(crom::ok()) << "what it asked of its loops is not left behind";
 }
 
 TEST_F(SystemNodeTest, TheControllerComputesOnlyWhileTheRobotPoseIsRecent)
@@ -400,7 +400,7 @@ TEST_F(SystemNodeTest, IfItCannotBeConfiguredItEndsAndSaysSo)
   for (const auto & stage : result.rt.stages) {
     EXPECT_EQ(stage.steps, 0u);
   }
-  EXPECT_FALSE(crom::shutdown_requested());
+  EXPECT_TRUE(crom::ok());
 }
 
 TEST_F(SystemNodeTest, AShutdownRequestedByTheRecoverySystemEndsItWithItsReason)
