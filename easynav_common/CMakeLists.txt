@@ -19,7 +19,7 @@ target_include_directories(${PROJECT_NAME} INTERFACE
   $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
 )
 target_link_libraries(${PROJECT_NAME} INTERFACE
-  crom_cpp::crom_cpp
+  crom::crom
   crom::builtin_interfaces
   crom::geometry_msgs
   ament_index_cpp::ament_index_cpp

@@ -40,7 +40,7 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
   easynav_planner::easynav_planner
   easynav_recovery::easynav_recovery
   easynav_sensors::easynav_sensors
-  crom_cpp::crom_cpp
+  crom::crom
   crom::easynav_interfaces
   crom::geometry_msgs
   crom::nav_msgs

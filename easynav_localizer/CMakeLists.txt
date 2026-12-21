@@ -24,7 +24,7 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
   easynav_common::easynav_common
   easynav_core::easynav_core
   pluginlib::pluginlib
-  crom_cpp::crom_cpp
+  crom::crom
   crom::nav_msgs
   crom::geometry_msgs
 )
