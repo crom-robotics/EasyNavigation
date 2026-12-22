@@ -19,6 +19,7 @@
 #define EASYNAV_CORE__PLUGINSWITCHER_HPP_
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -161,6 +162,26 @@ public:
       highest = std::max(highest, component_.param(alias + "." + which, 10.0).get());
     }
     return highest > 0.0 ? highest : fallback;
+  }
+
+  /**
+   * @brief The most often the plugins of this node run when something makes them run
+   * besides their rate (new data of a sensor): the highest "<alias>.<which>" (Hz) of the
+   * configured ones, 0 if none says (no limit but the loop that runs them). Read from the
+   * parameters, as frequency().
+   */
+  double most(const std::string & which) const
+  {
+    const std::vector<std::string> types =
+      component_.param(types_parameter_, std::vector<std::string>{}).get();
+    double highest = 0.0;
+    for (const auto & alias : types) {
+      const double value = component_.param(alias + "." + which, 0.0).get();
+      // A wrong value is given as it is: who asks tells it.
+      if (!std::isfinite(value) || value < 0.0) {return value;}
+      highest = std::max(highest, value);
+    }
+    return highest;
   }
 
   /// @brief Aliases of the plugins that are really loaded.

@@ -24,6 +24,7 @@
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
 #include "crom/nav_msgs/msg/goals.hpp"
 
+#include "easynav_common/InternalTopics.hpp"
 #include "easynav_common/Cycles.hpp"
 #include "easynav_common/RobotGeometry.hpp"
 #include "easynav_common/TFInfo.hpp"
@@ -276,6 +277,23 @@ SystemNode::check_stage_rates()
     };
   check("localizer_node", "rt_freq", localizer_node_->get_rt_frequency(), true);
   check("controller_node", "rt_freq", controller_node_->get_rt_frequency(), true);
+  // The most often a plugin runs for new data: no less than its own rate, no more than its
+  // loop (0: no limit but the loop).
+  auto check_most = [&](const char * node, double most, double rate) {
+      if (most == 0.0) {return;}
+      if (!std::isfinite(most) || most < rate || most > rt_freq_) {
+        error(
+          "Invalid parameter: %s runs its plugin at most rt_max_freq = %.1f Hz: it must be "
+          "between its rt_freq = %.1f Hz and rt_freq = %.1f Hz of the loop that runs it (0: no "
+          "limit)", node, most, rate, rt_freq_);
+        valid = false;
+      }
+    };
+  check_most(
+    "localizer_node", localizer_node_->get_rt_max_frequency(), localizer_node_->get_rt_frequency());
+  check_most(
+    "controller_node", controller_node_->get_rt_max_frequency(),
+    controller_node_->get_rt_frequency());
   check("localizer_node", "freq", localizer_node_->get_frequency(), false);
   check("maps_manager_node", "freq", maps_manager_node_->get_frequency(), false);
   check("planner_node", "freq", planner_node_->get_frequency(), false);
@@ -293,6 +311,16 @@ SystemNode::supervise(crom::Cycle & cycle)
   }
 }
 
+bool
+SystemNode::slower(double rate, double loop_rate)
+{
+  // Rates that are none are told elsewhere (check_stage_rates()): here they listen to nothing.
+  if (!std::isfinite(rate) || !std::isfinite(loop_rate) || rate <= 0.0 || loop_rate <= 0.0) {
+    return false;
+  }
+  return crom::Schedule::hz(rate).period() > crom::Schedule::hz(loop_rate).period();
+}
+
 void
 SystemNode::add_rt_stages(crom::Loop & loop)
 {
@@ -301,21 +329,61 @@ SystemNode::add_rt_stages(crom::Loop & loop)
   auto & controller = *controller_node_;
   auto & recovery = *recovery_node_;
 
-  loop.add(
-    sensors, crom::Inputs(), [&](crom::Cycle & cycle) {
-      sensors.cycle_rt(cycle);
+  // The localizer and the controller run at their rates and, besides, at once when there is
+  // something new to work on (CROM D-144): the sensors raise "perceptions" when one has new
+  // data, and the localizer "pose" whenever it runs. A stage whose rate is already that of
+  // the loop runs in every cycle and needs neither.
+  const bool localizer_listens = slower(localizer.get_rt_frequency(), rt_freq_);
+  const bool controller_listens = slower(controller.get_rt_frequency(), rt_freq_);
+  std::optional<crom::Trigger> perceptions;
+  std::optional<crom::Trigger> pose;
+  if (localizer_listens || controller_listens) {
+    perceptions = loop.trigger("perceptions");
+  }
+  if (controller_listens) {
+    pose = loop.trigger("pose");
+  }
+
+  auto & sensors_stage = loop.add(
+    sensors, crom::Inputs(), [&sensors, perceptions](crom::Cycle & cycle) {
+      if (sensors.cycle_rt(cycle) && perceptions) {
+        perceptions->raise();
+      }
     }).cycle(kRealTimeCycle);
-  loop.add(
-    localizer, crom::Inputs(), [&](crom::Cycle & cycle) {
+  if (perceptions) {
+    sensors_stage.raises(*perceptions);
+  }
+
+  auto & localizer_stage = loop.add(
+    localizer, crom::Inputs(), [&localizer, pose](crom::Cycle & cycle) {
       localizer.cycle_rt(cycle);
+      if (pose) {
+        pose->raise();
+      }
     }).cycle(kRealTimeCycle).hz(localizer.get_rt_frequency());
+  if (pose) {
+    localizer_stage.raises(*pose);
+  }
+  if (localizer_listens) {
+    localizer_stage.on(*perceptions);
+    if (localizer.get_rt_max_frequency() > 0.0) {
+      localizer_stage.at_most(localizer.get_rt_max_frequency());
+    }
+  }
+
   // It computes only with a recent robot pose, and recent perceptions if asked for: its
   // freshness contracts.
-  loop.add(
+  auto & controller_stage = loop.add(
     controller, crom::Inputs(controller.pose_contract(), controller.perceptions_contract()),
     [&](crom::Cycle & cycle) {
       controller.cycle_rt(cycle);
     }).cycle(kRealTimeCycle).hz(controller.get_rt_frequency());
+  if (controller_listens) {
+    controller_stage.on(*perceptions).on(*pose);
+    if (controller.get_rt_max_frequency() > 0.0) {
+      controller_stage.at_most(controller.get_rt_max_frequency());
+    }
+  }
   // The recovery system may take over or override the command before it is published: in
   // every cycle, so that an emergency command is never later than one of them.
   loop.add(
@@ -361,10 +429,28 @@ SystemNode::add_slow_stages(crom::Loop & loop)
     *maps_manager_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
       maps_manager_node_->cycle(cycle);
     }).hz(maps_manager_node_->get_frequency());
-  loop.add(
+  // The planner plans at its rate and, besides, at once when the goals change: a small
+  // stage before it looks at "goals" and says so (CROM D-144).
+  const bool planner_listens = slower(planner_node_->get_frequency(), slow_freq_);
+  std::optional<crom::Trigger> new_goals;
+  if (planner_listens) {
+    new_goals = loop.trigger("goals");
+    goals_watch_.emplace(connect_in<crom::nav_msgs::msg::Goals>("goals", internal_input()));
+    loop.add(
+      *this, crom::Inputs(*goals_watch_), [this, new_goals](crom::Cycle &) {
+        if (goals_watch_->updated()) {
+          (void)goals_watch_->get();
+          new_goals->raise();
+        }
+      }).cycle(kGoalsWatchCycle).raises(*new_goals);
+  }
+  auto & planner_stage = loop.add(
     *planner_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
       planner_node_->cycle(cycle);
     }).hz(planner_node_->get_frequency());
+  if (planner_listens) {
+    planner_stage.on(*new_goals);
+  }
   // Last: the recovery system diagnoses what the cycle above just produced.
   loop.add(
     *recovery_node_, crom::Inputs(), [&](crom::Cycle & cycle) {

@@ -128,6 +128,7 @@ public:
   {
     component_ = &component;
     sensor_name_ = sensor_name;
+    triggers_ = parameter("trigger", true);
     on_initialize();
   }
 
@@ -142,9 +143,18 @@ public:
   /// perception (get_perception()).
   ///
   /// @param cycle The cycle it runs in.
-  virtual void cycle_rt([[maybe_unused]] crom::Cycle & cycle)
+  /// @return Whether its perception has new data since the cycle before: what makes the
+  /// localizer and the controller run at once instead of waiting for their rate (unless
+  /// "<sensor>.trigger" is false: see triggers()).
+  virtual bool cycle_rt([[maybe_unused]] crom::Cycle & cycle)
   {
+    return false;
   }
+
+  /// \brief Whether new data of this sensor makes the localizer and the controller run at
+  /// once ("<sensor>.trigger", true by default). False for a sensor so fast that it would
+  /// drag them to its rate, or whose data does not matter to them.
+  [[nodiscard]] bool triggers() const {return triggers_;}
 
   /// \brief Returns the sensor name provided during \ref initialize.
   const std::string & get_sensor_name() const {return sensor_name_;}
@@ -170,6 +180,7 @@ protected:
   }
 
   crom::Component * component_ {nullptr};
+  bool triggers_ {true};
 
   /// \brief Name of the sensor (used as YAML parameter namespace prefix).
   std::string sensor_name_;

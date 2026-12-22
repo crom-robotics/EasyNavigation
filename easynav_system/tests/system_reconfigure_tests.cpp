@@ -278,6 +278,7 @@ TEST_F(SystemReconfigureTest, TheRatesOfTheStagesAreThoseOfTheNewConfiguration)
   const auto result = system.run(100);
   EXPECT_TRUE(result.ok) << result.reason;
   EXPECT_DOUBLE_EQ(system.planner_node().get_frequency(), 100.0);
+  // At the rate of its loop the planner listens to nothing: no stage watches the goals.
   ASSERT_EQ(result.slow.stages.size(), 5u);
   EXPECT_GT(result.slow.stages[2].steps, 40u) << "at 10 Hz it would be about ten";
 }

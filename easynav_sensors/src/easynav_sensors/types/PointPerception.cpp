@@ -72,7 +72,7 @@ void PointPerceptionHandler::on_initialize()
   tf_.emplace(get_component().tf(kRealTimeCycle));
 }
 
-void PointPerceptionHandler::cycle_rt(
+bool PointPerceptionHandler::cycle_rt(
   [[maybe_unused]] crom::Cycle & cycle)
 {
   // What arrived since the last cycle, if anything: the latest one.
@@ -107,7 +107,8 @@ void PointPerceptionHandler::cycle_rt(
   }
   // Also without a new message: one that waited for its transform may have it now.
   perception_data_->integrate_pending_perceptions(*tf_);
-  perception_data_->consume_new_data();
+  // New for who uses it: a message that waits for its transform is not, yet.
+  return perception_data_->consume_new_data();
 }
 
 void

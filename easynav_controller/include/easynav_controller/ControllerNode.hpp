@@ -82,6 +82,11 @@ public:
   /// parameters before the plugin is loaded: it is the rate of its stage.
   [[nodiscard]] double get_rt_frequency() const {return controller_.frequency("rt_freq");}
 
+  /// @brief The most often its real-time update runs when new sensor data or a new robot
+  /// pose makes it run besides its rate: "<plugin>.rt_max_freq" (Hz); 0: as often as the
+  /// real-time loop.
+  [[nodiscard]] double get_rt_max_frequency() const {return controller_.most("rt_max_freq");}
+
   /// @brief One real-time cycle of the controller: it computes, and its command is proposed.
   /// @return The command proposed in this cycle: none if the controller gave none, or the
   /// one it gave is not new (same stamp as the last one).

@@ -58,9 +58,10 @@ void OdometryPerceptionHandler::on_initialize()
   }
 }
 
-void OdometryPerceptionHandler::cycle_rt(
+bool OdometryPerceptionHandler::cycle_rt(
   [[maybe_unused]] crom::Cycle & cycle)
 {
+  bool arrived = false;
   // What arrived since the last cycle, if anything: the latest one.
   if (odom_in_->updated()) {
     if (const auto * msg = odom_in_->get()) {
@@ -71,9 +72,11 @@ void OdometryPerceptionHandler::cycle_rt(
       if (odom_out_) {
         odom_out_->set(*msg);
       }
+      arrived = true;
     }
   }
   perception_data_->new_data = false;
+  return arrived;
 }
 
 crom::Time get_latest_odometry_perceptions_stamp(const OdometryPerceptions & perceptions)

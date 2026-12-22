@@ -38,6 +38,7 @@
 #include "easynav_sensors/SensorsNode.hpp"
 #include "easynav_system/GoalManager.hpp"
 #include "easynav_system/StringViews.hpp"
+#include "crom/nav_msgs/msg/goals.hpp"
 #include "crom/std_msgs/msg/string.hpp"
 
 namespace easynav
@@ -64,7 +65,7 @@ namespace easynav
  *       /sensors_node:rt         every cycle     the sensors are read
  *       /localizer_node:rt       <loc>.rt_freq   where the robot is
  *       /controller_node:rt      <ctrl>.rt_freq  the command is computed
- *       /recovery_node:rt        <rec>.rt_freq   the recovery system has its say
+ *       /recovery_node:rt        every cycle     the recovery system has its say
  *       /controller_node:cmd_vel every cycle     the command is selected, smoothed, sent
  *
  *     the rest, "freq" times per second:
@@ -77,8 +78,12 @@ namespace easynav
  *       /recovery_node           <rec>.freq      the recovery system looks at it all
  *
  * A stage works on what the stages before it published in this very cycle (for inputs
- * and transforms, the picture of when its step began). Nothing runs because a
- * message arrived: every stage runs when the schedule says.
+ * and transforms, the picture of when its step began). Every stage runs when the schedule
+ * says, and three of them also at once when there is something new to work on (triggers
+ * of CROM, in the same cycle and in order, never a callback): the localizer when a sensor
+ * has new data ("<sensor>.trigger", true by default), the controller then and whenever
+ * the localizer ran, and the planner when the goals change. "<plugin>.rt_max_freq" is the
+ * most often the localizer or the controller run that way (0: as often as the loop).
  *
  * It is also what the recovery system asks things of (SystemActions).
  */
@@ -92,6 +97,8 @@ public:
   /// drive the life cycle of EasyNav: see run()).
   static constexpr char kSuperviseCycle[] = "supervise";
 
+  /// @brief The name of the cycles of this node that tell the planner the goals changed.
+  static constexpr char kGoalsWatchCycle[] = "goals_watch";
   /// @brief The name of the cycles of this node that write the text of what EasyNav knows,
   /// "<topic>/stringview", "stringview_freq" times per second (0: never).
   static constexpr char kViewsCycle[] = "views";
@@ -192,6 +199,9 @@ private:
   // real-time one at rt_freq, the main one at freq (supervision, sensors, goals) and the
   // slow one at slow_freq (the plugins whose work takes long).
   void add_rt_stages(crom::Loop & loop);
+  // Whether a stage at `rate` has a rate of its own in a loop at `loop_rate`: only then
+  // can something make it run besides its rate.
+  static bool slower(double rate, double loop_rate);
   void add_main_stages(crom::Loop & loop);
   void add_slow_stages(crom::Loop & loop);
 
@@ -210,6 +220,8 @@ private:
   // The text of each topic, for people; from configure to cleanup.
   std::unique_ptr<StringViews> views_;
 
+  // The goals, looked at in the slow loop to make the planner plan at once when they change.
+  std::optional<crom::In<crom::nav_msgs::msg::Goals>> goals_watch_;
   // What the recovery system asks things of: this node, for as long as it lives.
   std::shared_ptr<SystemActions> actions_;
 

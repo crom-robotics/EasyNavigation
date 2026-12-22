@@ -55,6 +55,10 @@ public:
   /// parameters before the plugin is loaded: it is the rate of its real-time stage.
   [[nodiscard]] double get_rt_frequency() const {return localizer_.frequency("rt_freq");}
 
+  /// @brief The most often its real-time update runs when new sensor data makes it run
+  /// besides its rate: "<plugin>.rt_max_freq" (Hz); 0: as often as the real-time loop.
+  [[nodiscard]] double get_rt_max_frequency() const {return localizer_.most("rt_max_freq");}
+
   /// @brief How often its other update runs: "<localizer>.freq" (Hz).
   [[nodiscard]] double get_frequency() const {return localizer_.frequency("freq");}
 

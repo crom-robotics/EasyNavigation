@@ -17,6 +17,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -27,9 +28,11 @@
 #include "crom/geometry_msgs/msg/pose_stamped.hpp"
 #include "crom/geometry_msgs/msg/twist.hpp"
 #include "crom/nav_msgs/msg/odometry.hpp"
+#include "crom/sensor_msgs/msg/laser_scan.hpp"
 
 #include "easynav_common/RobotGeometry.hpp"
 #include "easynav_common/TFInfo.hpp"
+#include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
 #include "easynav_core/VelocityCommand.hpp"
@@ -102,7 +105,8 @@ TEST_F(SystemNodeTest, TheViewsForPeopleGoAtTheirRateOrNotAtAll)
     auto view = outside.connect_in<crom::std_msgs::msg::String>("/navigation_state/stringview");
     const auto result = system.run(10);
     ASSERT_TRUE(result.ok) << result.reason;
-    EXPECT_EQ(result.slow.stages.size(), 4u);
+    // Localizer, maps, the watch of the goals, planner and recovery.
+    EXPECT_EQ(result.slow.stages.size(), 5u);
     EXPECT_EQ(view.get(), nullptr);
   }
   // By default: the state of the navigation, as text, for whoever reads it (and looks at it
@@ -319,16 +323,18 @@ TEST_F(SystemNodeTest, ItRunsItsThreeLoopsWithEveryStageAtItsRate)
 
   // The slow loop ran next to it for the same second: localizer, maps, planner, recovery,
   // and the text of each topic for people (views, 5 Hz by default).
-  ASSERT_EQ(result.slow.stages.size(), 5u);
+  // (and the one that tells the planner the goals changed, in every cycle of the loop)
+  ASSERT_EQ(result.slow.stages.size(), 6u);
   const auto & slow = result.slow.stages;
   const double slow_seconds = static_cast<double>(result.slow.whole.steps) / 100.0;
   EXPECT_GT(slow_seconds, 0.6);
   EXPECT_LT(slow_seconds, 1.4);
   EXPECT_NEAR(static_cast<double>(slow[0].steps), 50.0 * slow_seconds, 4.0);
   EXPECT_NEAR(static_cast<double>(slow[1].steps), 20.0 * slow_seconds, 3.0);
-  EXPECT_NEAR(static_cast<double>(slow[2].steps), 10.0 * slow_seconds, 3.0);
+  EXPECT_EQ(slow[2].steps, result.slow.whole.steps) << "the watch of the goals";
   EXPECT_NEAR(static_cast<double>(slow[3].steps), 10.0 * slow_seconds, 3.0);
-  EXPECT_NEAR(static_cast<double>(slow[4].steps), 5.0 * slow_seconds, 2.0);
+  EXPECT_NEAR(static_cast<double>(slow[4].steps), 10.0 * slow_seconds, 3.0);
+  EXPECT_NEAR(static_cast<double>(slow[5].steps), 5.0 * slow_seconds, 2.0);
 
   // The real-time loop ran next to it for the same second: sensors, localizer, controller,
   // recovery, command.
@@ -339,9 +345,10 @@ TEST_F(SystemNodeTest, ItRunsItsThreeLoopsWithEveryStageAtItsRate)
   const double seconds = static_cast<double>(rt[0].steps) / 100.0;
   EXPECT_NEAR(static_cast<double>(rt[1].steps), 50.0 * seconds, 5.0);
   // The dummy localizer gives no pose: the controller never computes (its freshness
-  // contract), and every one of its cycles is held.
+  // contract), and every one of its cycles is held. It runs behind the localizer, whose
+  // cycles make it run besides its 25 Hz.
   EXPECT_EQ(rt[2].steps, 0u);
-  EXPECT_NEAR(static_cast<double>(rt[2].held), 25.0 * seconds, 5.0);
+  EXPECT_NEAR(static_cast<double>(rt[2].held), 50.0 * seconds, 5.0);
   // The recovery system and the command, in every cycle of the loop: nothing to configure.
   EXPECT_NEAR(static_cast<double>(rt[3].steps), static_cast<double>(rt[0].steps), 2.0);
   EXPECT_NEAR(static_cast<double>(rt[4].steps), static_cast<double>(rt[0].steps), 2.0);
@@ -351,6 +358,152 @@ TEST_F(SystemNodeTest, ItRunsItsThreeLoopsWithEveryStageAtItsRate)
   EXPECT_EQ(system.state(), State::Finalized);
   EXPECT_EQ(system.controller_node().state(), State::Finalized);
   EXPECT_TRUE(crom::ok()) << "what it asked of its loops is not left behind";
+}
+
+// The steps of the real-time stages of the localizer and the controller, at 5 Hz each in a
+// loop at 100 Hz, in a run of about a second in which a laser publishes every 20 ms (or
+// never, with `scans` false), with these parameters of single nodes besides.
+static std::pair<std::uint64_t, std::uint64_t> triggered_steps(
+  const std::vector<std::string> & of_nodes, bool scans = true)
+{
+  const std::vector<std::string> one {"dummy"};
+  auto all = Parameters().set("rt_freq", 100.0).set("freq", 100.0).set("slow_freq", 100.0)
+    .set("use_real_time", false).set("controller_types", one).set("localizer_types", one)
+    .set("planner_types", one).set("map_types", one)
+    .set("sensors", std::vector<std::string>{"laser"}).arguments();
+  std::vector<std::string> each {
+    "controller_node:dummy.plugin:=easynav_controller/DummyController",
+    "localizer_node:dummy.plugin:=easynav_localizer/DummyLocalizer",
+    "planner_node:dummy.plugin:=easynav_planner/DummyPlanner",
+    "maps_manager_node:dummy.plugin:=easynav_maps_manager/DummyMapsManager",
+    "localizer_node:dummy.rt_freq:=5.0", "controller_node:dummy.rt_freq:=5.0",
+    "sensors_node:laser.topic:=scan", "sensors_node:laser.type:=sensor_msgs/msg/LaserScan"};
+  each.insert(each.end(), of_nodes.begin(), of_nodes.end());
+  for (const auto & parameter : each) {
+    all.push_back("-p");
+    all.push_back(parameter);
+  }
+  SystemNode system(all);
+  crom::Component driver("driver", "/", Parameters().arguments());
+  auto scan_out = driver.connect_out<crom::sensor_msgs::msg::LaserScan>("/scan");
+  std::atomic<bool> done{false};
+  std::thread laser([&] {
+      crom::sensor_msgs::msg::LaserScan scan;
+      scan.header.frame_id = "base_link";
+      scan.angle_increment = 0.1F;
+      scan.range_max = 10.0F;
+      scan.ranges = {1.0F, 1.0F, 1.0F};
+      while (!done) {
+        if (scans) {
+          scan.header.stamp = easynav::to_stamp(driver.now());
+          scan.ranges[0] += 0.001F;  // Another scan: another perception.
+          scan_out.set(scan);
+        }
+        std::this_thread::sleep_for(20ms);
+      }
+    });
+  const auto result = system.run(100);
+  done = true;
+  laser.join();
+  EXPECT_TRUE(result.ok) << result.reason;
+  // sensors, localizer, controller, recovery, command. The controller has no pose to work
+  // with (the dummy localizer gives none): its cycles are held, and counted as such.
+  EXPECT_EQ(result.rt.stages.size(), 5u);
+  return {result.rt.stages[1].steps, result.rt.stages[2].steps + result.rt.stages[2].held};
+}
+
+TEST_F(SystemNodeTest, TheLocalizerAndTheControllerRunAtOnceWhenASensorHasNewData)
+{
+  // By their rates alone: about five cycles each in a second.
+  const auto [quiet_localizer, quiet_controller] = triggered_steps({}, false);
+  EXPECT_LE(quiet_localizer, 8u);
+  EXPECT_LE(quiet_controller, 8u);
+  // With a laser every 20 ms: about fifty, one per scan.
+  const auto [localizer, controller] = triggered_steps({});
+  EXPECT_GE(localizer, 25u) << "it ran for the scans, not only at 5 Hz";
+  EXPECT_LE(localizer, 70u);
+  // The controller, for the scans and whenever the localizer ran.
+  EXPECT_GE(controller, 25u);
+}
+
+TEST_F(SystemNodeTest, ThePlannerPlansAtOnceWhenTheGoalsChange)
+{
+  // The planner once per second, in a slow loop at 100 Hz: in a run of a second it plans
+  // once or twice by its rate, and once more for each mission that starts.
+  const auto planner_steps = [](int goals) {
+      auto slow_planner = arguments();
+      slow_planner.insert(slow_planner.end(), {"-p", "planner_node:dummy.freq:=1.0"});
+      SystemNode system(slow_planner);
+      crom::Component outside("outside", "/", Parameters().arguments());
+      auto goal = outside.connect_out<crom::geometry_msgs::msg::PoseStamped>("/goal_pose");
+      std::thread client([&] {
+          const auto deadline = std::chrono::steady_clock::now() + 10s;
+          while (system.state() != State::Active && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(2ms);
+          }
+          for (int i = 0; i < goals; ++i) {
+            std::this_thread::sleep_for(150ms);
+            crom::geometry_msgs::msg::PoseStamped pose;
+            pose.header.frame_id = "map";
+            pose.pose.position.x = 1.0 + i;
+            pose.pose.orientation.w = 1.0;
+            goal.set(pose);
+          }
+        });
+      const auto result = system.run(100);
+      client.join();
+      EXPECT_TRUE(result.ok) << result.reason;
+      // Localizer, maps, the watch of the goals, planner, recovery, views.
+      EXPECT_EQ(result.slow.stages.size(), 6u);
+      return result.slow.stages[3].steps;
+    };
+  const auto quiet = planner_steps(0);
+  EXPECT_LE(quiet, 2u);
+  const auto busy = planner_steps(3);
+  EXPECT_GE(busy, quiet + 2) << "it planned for the new goals without waiting for its second";
+}
+
+TEST_F(SystemNodeTest, ASensorThatDoesNotTriggerLeavesThemAtTheirRates)
+{
+  const auto [localizer, controller] = triggered_steps({"sensors_node:laser.trigger:=false"});
+  EXPECT_LE(localizer, 8u);
+  EXPECT_LE(controller, 8u);
+}
+
+TEST_F(SystemNodeTest, APluginRunsForNewDataAtMostAsOftenAsItSays)
+{
+  // Fifty scans per second, the localizer at most ten times: it never follows the sensor
+  // to its rate. The controller, with no limit of its own, runs when the localizer does.
+  const auto [localizer, controller] = triggered_steps({"localizer_node:dummy.rt_max_freq:=10.0"});
+  EXPECT_GE(localizer, 7u);
+  EXPECT_LE(localizer, 14u);
+  EXPECT_GE(controller, 25u) << "the scans still make it run";
+  const auto [limited_localizer, limited_controller] = triggered_steps(
+    {"localizer_node:dummy.rt_max_freq:=10.0", "controller_node:dummy.rt_max_freq:=10.0"});
+  EXPECT_LE(limited_localizer, 14u);
+  EXPECT_GE(limited_controller, 7u);
+  EXPECT_LE(limited_controller, 14u);
+}
+
+TEST_F(SystemNodeTest, ALimitBelowItsRateOrAboveItsLoopIsToldAndNothingRuns)
+{
+  for (const std::string wrong : {"localizer_node:dummy.rt_max_freq:=20.0",
+      "controller_node:dummy.rt_max_freq:=500.0", "localizer_node:dummy.rt_max_freq:=-1.0"})
+  {
+    auto bad = arguments();
+    for (const std::string & parameter : {std::string("localizer_node:dummy.rt_freq:=50.0"),
+        std::string("controller_node:dummy.rt_freq:=50.0"), wrong})
+    {
+      bad.push_back("-p");
+      bad.push_back(parameter);
+    }
+    SystemNode system(bad);
+    easynav::testing::LogCapture log;
+    const auto result = system.run(5);
+    EXPECT_FALSE(result.ok) << wrong;
+    EXPECT_EQ(result.reason, "Invalid parameters") << wrong;
+    EXPECT_EQ(log.count({"at most rt_max_freq"}, "ERROR"), 1u) << wrong;
+  }
 }
 
 TEST_F(SystemNodeTest, TheControllerComputesOnlyWhileTheRobotPoseIsRecent)

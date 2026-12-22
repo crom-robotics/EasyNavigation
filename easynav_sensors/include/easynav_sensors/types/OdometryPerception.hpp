@@ -93,7 +93,7 @@ public:
 
   /// @brief Run one real-time sensor processing cycle: the latest odometry that arrived
   /// becomes its perception.
-  void cycle_rt(crom::Cycle & cycle) override;
+  bool cycle_rt(crom::Cycle & cycle) override;
 
   /// \brief The perception this handler keeps up to date.
   std::shared_ptr<PerceptionBase> get_perception() const override {return perception_data_;}

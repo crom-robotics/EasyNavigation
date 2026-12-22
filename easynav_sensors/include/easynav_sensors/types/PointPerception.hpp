@@ -296,7 +296,7 @@ public:
   static constexpr std::size_t kCloudCapacity = 16 * 1024 * 1024;
 
   void on_initialize() override;
-  void cycle_rt(crom::Cycle & cycle) override;
+  bool cycle_rt(crom::Cycle & cycle) override;
 
   std::shared_ptr<PerceptionBase> get_perception() const override {return perception_data_;}
 

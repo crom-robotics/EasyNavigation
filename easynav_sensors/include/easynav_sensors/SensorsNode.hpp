@@ -69,7 +69,9 @@ public:
   ~SensorsNode();
 
   /// @brief One real-time cycle: every sensor is read, and how old its data is is checked.
-  void cycle_rt(crom::Cycle & cycle);
+  /// @return Whether a sensor has new data in this cycle (of those with "<sensor>.trigger",
+  /// all by default): what the localizer and the controller run at once for.
+  bool cycle_rt(crom::Cycle & cycle);
 
   /// @brief One cycle that is not real-time: the points of all the sensors together, for
   /// whoever looks.

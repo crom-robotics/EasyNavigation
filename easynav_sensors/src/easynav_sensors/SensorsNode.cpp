@@ -211,13 +211,15 @@ SensorsNode::on_cleanup()
   return true;
 }
 
-void
+bool
 SensorsNode::cycle_rt(crom::Cycle & cycle)
 {
   // The list only changes in transitions, never during a step (CROM D-87): used in place,
   // without a lock or a copy.
+  bool news = false;
   for (auto & handler : handler_list_) {
-    handler->cycle_rt(cycle);
+    const bool arrived = handler->cycle_rt(cycle);
+    news = news || (arrived && handler->triggers());
   }
 
   check_data_age(handler_list_, cycle.now());
@@ -226,6 +228,7 @@ SensorsNode::cycle_rt(crom::Cycle & cycle)
     diagnostics_->publish(cycle.now());
   }
   publish_perceptions(handler_list_);
+  return news;
 }
 
 void
