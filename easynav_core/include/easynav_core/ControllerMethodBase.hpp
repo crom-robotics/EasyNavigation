@@ -23,6 +23,7 @@
 
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
 
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/MethodBase.hpp"
 #include "easynav_core/RobotLimits.hpp"
 
@@ -40,15 +41,9 @@ public:
   ControllerMethodBase() = default;
   virtual ~ControllerMethodBase() = default;
 
-  /**
-   * @brief Runs the control method: what the controller node calls in every cycle of the
-   * plugin. A method that throws does not bring EasyNav down: the robot is stopped instead of
-   * being sent the last command again.
-   */
-  /// @return The command it gave (set_command()); a stop if update_rt() failed; nothing if
-  /// it gave none.
-  std::optional<crom::geometry_msgs::msg::TwistStamped> internal_update_rt(
-    crom::Cycle & cycle);
+  /// @brief Runs update_rt() in `cycle`: called by the node, in its real-time stage. If
+  /// the plugin fails, the command left in the navigation state ("cmd_vel") is a stop.
+  void internal_update_rt(crom::Cycle & cycle, NavState & nav_state);
 
   /// @brief Who owns the robot limits: the controller node. Null: the defaults.
   void set_robot_limits_provider(RobotLimitsProvider * provider) {limits_provider_ = provider;}
@@ -61,10 +56,6 @@ public:
   RobotLimits get_robot_limits(const LegacyRobotLimitNames & legacy = {});
 
 protected:
-  /// @brief The velocity command of this update: what the node proposes to its mux. Only from
-  /// update_rt().
-  void set_command(const crom::geometry_msgs::msg::TwistStamped & cmd) {command_ = cmd;}
-
   /**
    * @brief Reads a deprecated parameter of this plugin, if it was given, and warns.
    * @param name Its name, relative to the plugin.
@@ -75,18 +66,14 @@ protected:
   bool get_deprecated_parameter(
     const std::string & name, const std::string & replacement, double & value);
 
-  /**
-   * @brief The control law: gives the command of this cycle with set_command().
-   * @param cycle The cycle it runs in: its time, and its trace.
-   */
-  virtual void update_rt(
-    [[maybe_unused]] crom::Cycle & cycle) {}
+  /// @brief Computes the command with what the navigation state has (path, pose,
+  /// perceptions) and leaves it there as "cmd_vel" (geometry_msgs/TwistStamped).
+  virtual void update_rt([[maybe_unused]] NavState & nav_state) {}
 
 private:
   bool read_deprecated_parameter(const std::string & name, double & value);
 
   RobotLimitsProvider * limits_provider_ {nullptr};
-  std::optional<crom::geometry_msgs::msg::TwistStamped> command_;
 };
 
 }  // namespace easynav

@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <chrono>
 #include <exception>
-#include <utility>
 
+#include "easynav_common/Cycles.hpp"
 #include "easynav_core/PlannerMethodBase.hpp"
 
 namespace easynav
@@ -23,37 +24,26 @@ namespace easynav
 using namespace std::chrono_literals;
 
 void
-PlannerMethodBase::internal_update(crom::Cycle & cycle)
+PlannerMethodBase::internal_update(crom::Cycle & cycle, NavState & nav_state)
 {
-  // A path is only for the update that gave it.
-  path_.reset();
+  const CycleInProgress in_progress(cycle);
   try {
     auto traced = cycle.span(update_span());
-    update(cycle);
+    update(nav_state);
   } catch (const std::exception & e) {
-    // A faulty plugin must not bring down EasyNav; what it gave in this update is dropped.
-    path_.reset();
+    // A faulty plugin must not bring down EasyNav.
     static crom::Throttle rarely(1s);
     if (rarely()) {
       get_component().error(
         "Exception in update() of planner [%s]: %s", get_plugin_name().c_str(), e.what());
     }
   } catch (...) {
-    path_.reset();
     static crom::Throttle rarely(1s);
     if (rarely()) {
       get_component().error(
         "Unknown exception in update() of planner [%s]", get_plugin_name().c_str());
     }
   }
-}
-
-std::optional<crom::nav_msgs::msg::Path>
-PlannerMethodBase::take_path()
-{
-  auto path = std::move(path_);
-  path_.reset();
-  return path;
 }
 
 }  // namespace easynav

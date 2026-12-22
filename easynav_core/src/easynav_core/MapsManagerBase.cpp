@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <chrono>
 #include <exception>
 
+#include "easynav_common/Cycles.hpp"
 #include "easynav_core/MapsManagerBase.hpp"
 
 namespace easynav
@@ -22,11 +24,12 @@ namespace easynav
 using namespace std::chrono_literals;
 
 void
-MapsManagerBase::internal_update(crom::Cycle & cycle)
+MapsManagerBase::internal_update(crom::Cycle & cycle, NavState & nav_state)
 {
+  const CycleInProgress in_progress(cycle);
   try {
     auto traced = cycle.span(update_span());
-    update(cycle);
+    update(nav_state);
   } catch (const std::exception & e) {
     // A faulty plugin must not bring down EasyNav.
     static crom::Throttle rarely(1s);

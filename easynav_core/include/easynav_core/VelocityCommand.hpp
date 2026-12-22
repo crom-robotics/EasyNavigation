@@ -18,6 +18,13 @@
 #ifndef EASYNAV_CORE__VELOCITYCOMMAND_HPP_
 #define EASYNAV_CORE__VELOCITYCOMMAND_HPP_
 
+#include <cstdint>
+#include <optional>
+
+#include "crom/geometry_msgs/msg/twist_stamped.hpp"
+
+#include "easynav_common/types/NavState.hpp"
+
 namespace easynav
 {
 
@@ -29,16 +36,43 @@ enum class VelocitySource
   OVERRIDE,    ///< Emergency override of everything else (published as is, not smoothed).
 };
 
-/// @brief Where a command that takes over the robot's motion is proposed
-/// (geometry_msgs/TwistStamped): each message is taken once.
-constexpr char kTakeoverVelocityTopic[] = "cmd_vel_takeover";
-/// @brief What the controller plugin commands, before the recovery system and the smoother
-/// have their say: only written while somebody reads it (a person, the TUI).
-constexpr char kControllerVelocityTopic[] = "cmd_vel_controller";
+/// @brief NavState key (bool): while true, the command is zero, braking within the limits,
+/// whoever proposes (e.g. in safety mode, with a robot pose too old).
+inline constexpr char kInhibitMotionKey[] = "inhibit_motion";
 
-/// @brief Where an emergency override is proposed (geometry_msgs/TwistStamped): each
-/// message is taken once, published as is.
-constexpr char kOverrideVelocityTopic[] = "cmd_vel_override";
+/// @brief What a source last proposed, in its key of the navigation state, and which
+/// proposal of it this is: a number that grows with every one.
+struct VelocityProposal
+{
+  std::uint64_t number {0};
+  crom::geometry_msgs::msg::TwistStamped cmd;
+};
+
+/**
+ * Every source proposes its command in its own key of the navigation state
+ * ("cmd_vel.proposal.controller", ".takeover", ".override"), once per real-time cycle it
+ * produces one. The controller node takes them, picks by priority, smooths and publishes: a
+ * proposal is taken once, and what was taken is said in "<key>.taken" (the number of the
+ * last one), so nobody writes in the key of another.
+ */
+namespace velocity_command
+{
+
+/// @brief Proposes `cmd` as the command of `source`.
+void propose(
+  NavState & nav_state, VelocitySource source,
+  const crom::geometry_msgs::msg::TwistStamped & cmd);
+
+/// @brief The command `source` proposed and nobody took yet, if any, without taking it.
+std::optional<crom::geometry_msgs::msg::TwistStamped> peek(
+  const NavState & nav_state, VelocitySource source);
+
+/// @brief The command `source` proposed and nobody took yet, if any, taking it. Only for
+/// the node that publishes the command: the controller node.
+std::optional<crom::geometry_msgs::msg::TwistStamped> take(
+  NavState & nav_state, VelocitySource source);
+
+}  // namespace velocity_command
 
 }  // namespace easynav
 

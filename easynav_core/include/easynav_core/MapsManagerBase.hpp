@@ -13,11 +13,12 @@
 // limitations under the License.
 
 /// \file
-/// \brief Abstract base class for map management methods in Easy Navigation.
+/// \brief Abstract base class for map managers in Easy Navigation.
 
 #ifndef EASYNAV_CORE__MAPSMANAGERBASE_HPP_
 #define EASYNAV_CORE__MAPSMANAGERBASE_HPP_
 
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/MethodBase.hpp"
 
 namespace easynav
@@ -25,8 +26,8 @@ namespace easynav
 
 /**
  * @class MapsManagerBase
- * @brief Base class for map management methods: they keep and publish the maps the other
- * components use (e.g. "map" and "global_costmap/costmap_raw"), at "<plugin>.freq".
+ * @brief Base class for map managers: they keep the maps and leave them in the navigation
+ * state ("map" and others of their own).
  */
 class MapsManagerBase : public MethodBase
 {
@@ -34,14 +35,12 @@ public:
   MapsManagerBase() = default;
   virtual ~MapsManagerBase() = default;
 
-  /// @brief Runs the method: what its node calls in every cycle of the plugin. A method
-  /// that throws does not bring EasyNav down.
-  void internal_update(crom::Cycle & cycle);
+  /// @brief Runs update() in `cycle`: called by the node, in its stage.
+  void internal_update(crom::Cycle & cycle, NavState & nav_state);
 
 protected:
-  /// @brief The work of the method.
-  /// @param cycle The cycle it runs in: its time, and its trace.
-  virtual void update(crom::Cycle & cycle) = 0;
+  /// @brief Updates the maps with what the navigation state has: perceptions, pose.
+  virtual void update(NavState & nav_state) = 0;
 };
 
 }  // namespace easynav

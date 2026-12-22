@@ -79,12 +79,6 @@ MethodBase::topic(const std::string & name) const
   return get_component().name() + "/" + plugin_name_ + "/" + name;
 }
 
-TextView
-MethodBase::text_view(const std::string & name) const
-{
-  return TextView(get_component(), topic(name));
-}
-
 crom::Tf &
 MethodBase::get_tf()
 {

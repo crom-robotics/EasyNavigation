@@ -19,6 +19,7 @@
 
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
+#include "easynav_common/Cycles.hpp"
 #include "easynav_core/ControllerMethodBase.hpp"
 
 namespace easynav
@@ -93,14 +94,14 @@ ControllerMethodBase::read_deprecated_parameter(const std::string & name, double
   return true;
 }
 
-std::optional<crom::geometry_msgs::msg::TwistStamped>
-ControllerMethodBase::internal_update_rt(crom::Cycle & cycle)
+void
+ControllerMethodBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_state)
 {
-  command_.reset();
   bool failed = false;
+  const CycleInProgress in_progress(cycle);
   try {
     auto traced = cycle.span(update_rt_span());
-    update_rt(cycle);
+    update_rt(nav_state);
   } catch (const std::exception & e) {
     // A faulty plugin must not bring down EasyNav.
     static crom::Throttle rarely(1s);
@@ -117,15 +118,13 @@ ControllerMethodBase::internal_update_rt(crom::Cycle & cycle)
     }
     failed = true;
   }
-
   if (failed) {
-    // No valid command: stop the robot rather than resend the last one.
+    // No valid command: stop the robot rather than leave the last one.
     crom::geometry_msgs::msg::TwistStamped zero_speed;
     zero_speed.header.stamp = to_stamp(cycle.now());
     zero_speed.header.frame_id = get_tf_info().robot_frame;
-    return zero_speed;
+    nav_state.set("cmd_vel", zero_speed);
   }
-  return command_;
 }
 
 }  // namespace easynav

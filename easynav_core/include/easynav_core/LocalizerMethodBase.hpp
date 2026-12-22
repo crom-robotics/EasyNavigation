@@ -19,12 +19,11 @@
 #define EASYNAV_CORE__LOCALIZERMETHODBASE_HPP_
 
 #include <mutex>
-#include <optional>
-#include <string>
 
 #include "crom/geometry_msgs/msg/pose_with_covariance_stamped.hpp"
 #include "crom/nav_msgs/msg/odometry.hpp"
 
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/MethodBase.hpp"
 
 namespace easynav
@@ -32,10 +31,8 @@ namespace easynav
 
 /**
  * @class LocalizerMethodBase
- * @brief Base class for localization methods: they give the pose of the robot (a
- * nav_msgs/Odometry in the map frame, set_pose()), which their node publishes on
- * "odometry/filtered", with a real-time update at "<plugin>.rt_freq" and another at
- * "<plugin>.freq".
+ * @brief Base class for localization methods: they estimate the pose of the robot and leave
+ * it in the navigation state as "robot_pose" (nav_msgs/Odometry, in the map frame).
  */
 class LocalizerMethodBase : public MethodBase
 {
@@ -43,48 +40,35 @@ public:
   LocalizerMethodBase() = default;
   virtual ~LocalizerMethodBase() = default;
 
-  /// @brief Runs the real-time update: what the localizer node calls in every real-time
-  /// cycle of the plugin. A method that throws does not bring EasyNav down.
-  /// @return The pose of the robot it gave (set_pose()), if it gave one.
-  std::optional<crom::nav_msgs::msg::Odometry> internal_update_rt(
-    crom::Cycle & cycle);
+  /// @brief Runs update_rt() in `cycle`: called by the node, in its real-time stage.
+  void internal_update_rt(crom::Cycle & cycle, NavState & nav_state);
 
-  /// @brief Runs the update that is not real-time, in every cycle of the plugin for it.
-  /// @return The pose of the robot it gave (set_pose()), if it gave one.
-  std::optional<crom::nav_msgs::msg::Odometry> internal_update(crom::Cycle & cycle);
+  /// @brief Runs update() in `cycle`: called by the node, in its stage that is not real-time.
+  void internal_update(crom::Cycle & cycle, NavState & nav_state);
 
-  /// @brief Also opens what it reads the last known pose from: here, never in a cycle.
-  void initialize(crom::Component & component, const std::string & plugin_name) override;
-
-  /// @brief Whether a pose can be published as the robot's: finite, with a rotation, and in
-  /// the map frame.
+  /// @brief Whether `pose` can be the pose of the robot: finite, a real orientation, in the
+  /// map frame.
   [[nodiscard]] static bool is_valid_pose(const crom::nav_msgs::msg::Odometry & pose);
 
 protected:
-  /// @brief The pose of the robot in the map, with its velocity: what the node publishes on
-  /// "odometry/filtered" after this update. Only from update_rt() or update(), each its own.
-  void set_pose(const crom::nav_msgs::msg::Odometry & pose);
+  /// @brief The real-time part of the localization: prediction with odometry, typically.
+  virtual void update_rt(NavState & nav_state) = 0;
 
-  /// @brief The real-time part of the localization (e.g. prediction from odometry).
-  virtual void update_rt(crom::Cycle & cycle) = 0;
-
-  /// @brief The part that is not real-time (e.g. correction against the map).
-  virtual void update(crom::Cycle & cycle) = 0;
+  /// @brief The part that is not real-time: correction with the sensors, typically.
+  virtual void update(NavState & nav_state) = 0;
 
   /**
-   * @brief Hook called once, before the first update, with the pose EasyNav last knew the
-   * robot at (the last on "odometry/filtered"), if there is a valid one: a localizer that
-   * starts again (after a reconfiguration) can go on from there.
+   * @brief The last pose the navigation state had before this localizer started (after a
+   * reconfiguration, say): where to start from instead of its configured initial pose.
+   * Called once, before its first update, only if there is a valid one.
    */
   virtual void on_last_known_pose(
     [[maybe_unused]] const crom::geometry_msgs::msg::PoseWithCovarianceStamped & pose) {}
 
 private:
-  // The last pose published on "odometry/filtered", given once to on_last_known_pose().
-  void check_last_known_pose();
+  void check_last_known_pose(const NavState & nav_state);
 
   std::once_flag last_known_pose_once_;
-  std::optional<crom::In<crom::nav_msgs::msg::Odometry>> last_pose_in_;  // "odometry/filtered"
 };
 
 }  // namespace easynav

@@ -24,7 +24,7 @@
 
 #include "crom/crom.hpp"
 
-#include "easynav_common/TextView.hpp"
+#include "easynav_common/Cycles.hpp"
 #include "easynav_common/types/RobotGeometry.hpp"
 
 namespace easynav
@@ -42,8 +42,8 @@ namespace easynav
  * "<plugin>.freq" for the other (Hz). Those are the rates of the stages its node runs it in:
  * CROM keeps them without drift and counts every cycle, held, late or skipped (`crom ps`
  * shows each plugin with its rate; `crom trace` when each one ran). A plugin does not decide
- * when it runs, and its update is given the cycle it runs in: the time of that cycle is the
- * time of the whole update.
+ * when it runs. Its update is given the navigation state, as always; the cycle it runs in is
+ * cycle(): the time of that cycle is the time of the whole update.
  */
 class MethodBase
 {
@@ -85,14 +85,9 @@ public:
   /// @brief The name of a topic of this plugin: "<node>/<plugin>/<name>".
   [[nodiscard]] std::string topic(const std::string & name) const;
 
-  /**
-   * @brief A line of this plugin for people, on "<node>/<plugin>/<name>/stringview": what a
-   * printer of the NavState was. The TUI and `ros2 easynav nav_state` show it with the rest.
-   *
-   * Kept by the plugin and shown from its update that is not real-time
-   * (`view.show([&](bool) {...})`): the text is only made while somebody reads it.
-   */
-  [[nodiscard]] TextView text_view(const std::string & name) const;
+  /// @brief The cycle of CROM the update in progress runs in: `cycle().now()` is the time
+  /// of the whole update. Only inside update() and update_rt().
+  [[nodiscard]] static crom::Cycle & cycle() {return current_cycle();}
 
   /// @brief The transforms as the cycles that are not real-time see them. For update().
   [[nodiscard]] crom::Tf & get_tf();

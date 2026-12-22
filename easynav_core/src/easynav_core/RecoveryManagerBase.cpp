@@ -22,6 +22,7 @@
 
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
+#include "easynav_common/Cycles.hpp"
 #include "easynav_core/RecoveryManagerBase.hpp"
 #include "easynav_core/VelocityCommand.hpp"
 
@@ -31,21 +32,12 @@ namespace easynav
 using namespace std::chrono_literals;
 
 void
-RecoveryManagerBase::initialize(crom::Component & component, const std::string & plugin_name)
+RecoveryManagerBase::internal_update(crom::Cycle & cycle, NavState & nav_state)
 {
-  takeover_out_.emplace(
-    component.connect_out<crom::geometry_msgs::msg::TwistStamped>(kTakeoverVelocityTopic));
-  override_out_.emplace(
-    component.connect_out<crom::geometry_msgs::msg::TwistStamped>(kOverrideVelocityTopic));
-  MethodBase::initialize(component, plugin_name);
-}
-
-void
-RecoveryManagerBase::internal_update(crom::Cycle & cycle)
-{
+  const CycleInProgress in_progress(cycle);
   try {
     auto traced = cycle.span(update_span());
-    update(cycle);
+    update(nav_state);
   } catch (const std::exception & e) {
     static crom::Throttle rarely(1s);
     if (rarely()) {
@@ -57,11 +49,12 @@ RecoveryManagerBase::internal_update(crom::Cycle & cycle)
 }
 
 bool
-RecoveryManagerBase::internal_update_rt(crom::Cycle & cycle)
+RecoveryManagerBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_state)
 {
+  const CycleInProgress in_progress(cycle);
   try {
     auto traced = cycle.span(update_rt_span());
-    return update_rt(cycle);
+    return update_rt(nav_state);
   } catch (const std::exception & e) {
     static crom::Throttle rarely(1s);
     if (rarely()) {
@@ -72,23 +65,23 @@ RecoveryManagerBase::internal_update_rt(crom::Cycle & cycle)
     crom::geometry_msgs::msg::TwistStamped stop;
     stop.header.stamp = to_stamp(cycle.now());
     stop.header.frame_id = get_tf_info().robot_frame;
-    override_velocity(stop);
+    override_velocity(nav_state, stop);
     return true;
   }
 }
 
 void
-RecoveryManagerBase::command_velocity(const crom::geometry_msgs::msg::TwistStamped & cmd)
+RecoveryManagerBase::command_velocity(
+  NavState & nav_state, const crom::geometry_msgs::msg::TwistStamped & cmd)
 {
-  if (!takeover_out_) {throw std::runtime_error("the recovery manager was not initialized");}
-  takeover_out_->set(cmd);
+  velocity_command::propose(nav_state, VelocitySource::TAKEOVER, cmd);
 }
 
 void
-RecoveryManagerBase::override_velocity(const crom::geometry_msgs::msg::TwistStamped & cmd)
+RecoveryManagerBase::override_velocity(
+  NavState & nav_state, const crom::geometry_msgs::msg::TwistStamped & cmd)
 {
-  if (!override_out_) {throw std::runtime_error("the recovery manager was not initialized");}
-  override_out_->set(cmd);
+  velocity_command::propose(nav_state, VelocitySource::OVERRIDE, cmd);
 }
 
 void
