@@ -19,10 +19,23 @@
 #define EASYNAV_CORE__SYSTEMACTIONS_HPP_
 
 #include <string>
+#include <vector>
+
+#include "crom/crom.hpp"
 
 
 namespace easynav
 {
+
+/// @brief A parameter of a node of EasyNav to change (see SystemActions::request_reconfigure()):
+/// `{"controller_node", {"robot_limits.max_linear_vel", 0.1}}`.
+struct ParameterChange
+{
+  /// The name of the node: "system_node", "controller_node", "planner_node"...
+  std::string node;
+  /// The parameter and its new value, of any type a parameter has.
+  crom::ParamSetting setting;
+};
 
 /**
  * @class SystemActions
@@ -64,6 +77,42 @@ public:
    * @param reason Human-readable cause, reported on termination.
    */
   virtual void request_shutdown(const std::string & reason) = 0;
+
+  /**
+   * @brief Asks EasyNav to change parameters and reconfigure to apply them.
+   *
+   * Applied once the cycles in progress end, not during the call: EasyNav goes active ->
+   * inactive -> unconfigured, sets the parameters, and goes back to active. The mission
+   * goes on, and the robot only stops during the transitions. The recovery system is
+   * reloaded too (a new instance): what it must remember is in
+   * get_reconfigured_parameters(). If the new values do not apply, the previous ones are
+   * restored. A newer request replaces a pending one. Only from the update of the recovery
+   * system that is not real-time.
+   *
+   * @param changes Parameters to change.
+   * @param reason Human-readable cause, logged.
+   * @return false if rejected: a node that is not of EasyNav (a system that cannot
+   * reconfigure rejects every request).
+   */
+  virtual bool request_reconfigure(
+    [[maybe_unused]] const std::vector<ParameterChange> & changes,
+    [[maybe_unused]] const std::string & reason) {return false;}
+
+  /**
+   * @brief Asks EasyNav to restore every parameter changed by request_reconfigure() to its
+   * value before the first change, and reconfigure to apply them. Nothing to do if none
+   * changed.
+   * @param reason Human-readable cause, logged.
+   * @return false if rejected.
+   */
+  virtual bool request_restore_parameters([[maybe_unused]] const std::string & reason)
+  {
+    return false;
+  }
+
+  /// @brief The parameters changed by request_reconfigure() and not restored yet, as
+  /// "<node>/<parameter>".
+  [[nodiscard]] virtual std::vector<std::string> get_reconfigured_parameters() const {return {};}
 };
 
 }  // namespace easynav

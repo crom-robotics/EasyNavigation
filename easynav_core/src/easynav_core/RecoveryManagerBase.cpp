@@ -127,4 +127,38 @@ RecoveryManagerBase::request_shutdown(const std::string & reason)
   }
 }
 
+bool
+RecoveryManagerBase::request_reconfigure(
+  const std::vector<ParameterChange> & changes, const std::string & reason)
+{
+  if (auto actions = system_actions_.lock()) {
+    return actions->request_reconfigure(changes, reason);
+  }
+  get_component().warn(
+    "Recovery manager [%s] cannot reconfigure EasyNav (%s): no system",
+    get_plugin_name().c_str(), reason.c_str());
+  return false;
+}
+
+bool
+RecoveryManagerBase::request_restore_parameters(const std::string & reason)
+{
+  if (auto actions = system_actions_.lock()) {
+    return actions->request_restore_parameters(reason);
+  }
+  get_component().warn(
+    "Recovery manager [%s] cannot restore the parameters of EasyNav (%s): no system",
+    get_plugin_name().c_str(), reason.c_str());
+  return false;
+}
+
+std::vector<std::string>
+RecoveryManagerBase::get_reconfigured_parameters() const
+{
+  if (auto actions = system_actions_.lock()) {
+    return actions->get_reconfigured_parameters();
+  }
+  return {};
+}
+
 }  // namespace easynav

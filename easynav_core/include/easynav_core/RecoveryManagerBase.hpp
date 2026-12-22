@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
 
@@ -50,7 +51,8 @@ namespace easynav
  * - command_velocity(): take over the robot's motion (preferred over the controller's command,
  *   smoothed within the robot limits).
  * - override_velocity(): emergency override (highest priority, published as is).
- * - abort_mission(), hold_mission_progress() and request_shutdown(): see SystemActions.
+ * - abort_mission(), hold_mission_progress(), request_shutdown(), request_reconfigure() and
+ *   request_restore_parameters(): see SystemActions.
  * - Anything it publishes for others to read (e.g. on "diagnostics").
  */
 class RecoveryManagerBase : public MethodBase
@@ -108,6 +110,22 @@ protected:
 
   /// @brief Asks EasyNav to terminate (see SystemActions::request_shutdown()).
   void request_shutdown(const std::string & reason);
+
+  /// @brief Asks EasyNav to change parameters and reconfigure (see
+  /// SystemActions::request_reconfigure()). Only from update().
+  /// @return false if rejected, or without a system.
+  bool request_reconfigure(
+    const std::vector<ParameterChange> & changes,
+    const std::string & reason);
+
+  /// @brief Asks EasyNav to restore the parameters it changed (see
+  /// SystemActions::request_restore_parameters()). Only from update().
+  /// @return false if rejected, or without a system.
+  bool request_restore_parameters(const std::string & reason);
+
+  /// @brief The parameters changed and not restored yet, as "<node>/<parameter>" (see
+  /// SystemActions::get_reconfigured_parameters()). Only from update().
+  [[nodiscard]] std::vector<std::string> get_reconfigured_parameters() const;
 
 private:
   std::weak_ptr<SystemActions> system_actions_;

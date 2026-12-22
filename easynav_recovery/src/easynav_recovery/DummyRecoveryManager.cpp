@@ -21,10 +21,34 @@ namespace easynav
 {
 
 void
+DummyRecoveryManager::on_initialize()
+{
+  reconfigure_after_ = parameter("reconfigure_after", 0);
+  restore_after_ = parameter("restore_after", 0);
+  reconfigure_node_ = parameter("reconfigure_node", "");
+  reconfigure_parameter_ = parameter("reconfigure_parameter", "");
+  reconfigure_value_ = parameter("reconfigure_value", 0.0);
+  asked_ = false;
+}
+
+void
 DummyRecoveryManager::update(
   [[maybe_unused]] crom::Cycle & cycle)
 {
-  update_count_++;
+  const auto updates = static_cast<std::int64_t>(++update_count_);
+  if (asked_) {
+    return;
+  }
+  const bool changed = !get_reconfigured_parameters().empty();
+  if (!changed && reconfigure_after_ > 0 && updates >= reconfigure_after_) {
+    asked_ = true;
+    request_reconfigure(
+      {{reconfigure_node_, {reconfigure_parameter_, reconfigure_value_}}},
+      "the dummy recovery manager was told to");
+  } else if (changed && restore_after_ > 0 && updates >= restore_after_) {
+    asked_ = true;
+    request_restore_parameters("the dummy recovery manager was told to");
+  }
 }
 
 bool

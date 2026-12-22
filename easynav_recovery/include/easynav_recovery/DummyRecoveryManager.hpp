@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <string>
 
 #include "easynav_core/RecoveryManagerBase.hpp"
 
@@ -34,12 +35,22 @@ namespace easynav
  * no recovery unless one is configured. It serves as an example of the minimum a
  * RecoveryManagerBase implementation needs, and counts its calls so tests can check what the
  * host forwards to it.
+ *
+ * It can be told to ask for one thing, to show how and for the tests of the system:
+ * "recovery_manager.reconfigure_after" (0: never) is the number of updates after which, if
+ * no parameter is changed yet, it asks EasyNav to set the number
+ * "recovery_manager.reconfigure_value" on "recovery_manager.reconfigure_parameter" of the
+ * node "recovery_manager.reconfigure_node"; "recovery_manager.restore_after" (0: never),
+ * the number of updates after which it asks for what was changed to be restored. Each is
+ * asked once: a reconfiguration makes the recovery manager again.
  */
 class DummyRecoveryManager : public easynav::RecoveryManagerBase
 {
 public:
   DummyRecoveryManager() = default;
   ~DummyRecoveryManager() = default;
+
+  void on_initialize() override;
 
   /// @brief Called when EasyNav is activated.
   void on_activate() override {active_ = true;}
@@ -67,6 +78,13 @@ private:
   std::atomic<bool> active_ {false};
   std::atomic<uint64_t> update_count_ {0};
   std::atomic<uint64_t> update_rt_count_ {0};
+
+  std::int64_t reconfigure_after_ {0};
+  std::int64_t restore_after_ {0};
+  std::string reconfigure_node_;
+  std::string reconfigure_parameter_;
+  double reconfigure_value_ {0.0};
+  bool asked_ {false};
 };
 
 }  // namespace easynav

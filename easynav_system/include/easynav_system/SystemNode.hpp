@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -151,6 +152,20 @@ public:
   /// run() ends with it.
   void request_shutdown(const std::string & reason) override;
 
+  /// @brief Asks for parameters to be changed and EasyNav reconfigured (SystemActions):
+  /// applied by run() once the cycles in progress end.
+  bool request_reconfigure(
+    const std::vector<ParameterChange> & changes, const std::string & reason) override;
+
+  /// @brief Asks for the parameters changed to be restored (SystemActions).
+  bool request_restore_parameters(const std::string & reason) override;
+
+  /// @brief The parameters changed and not restored yet (SystemActions).
+  [[nodiscard]] std::vector<std::string> get_reconfigured_parameters() const override;
+
+  /// @brief Whether a reconfiguration was asked for and not applied yet.
+  [[nodiscard]] bool is_reconfigure_pending() const {return pending_reconfigure_.has_value();}
+
   ControllerNode & controller_node() {return *controller_node_;}
   LocalizerNode & localizer_node() {return *localizer_node_;}
   MapsManagerNode & maps_manager_node() {return *maps_manager_node_;}
@@ -212,13 +227,44 @@ private:
   // the goals stage, which applies it in its own loop: the mission is only touched from
   // there. A mailbox of CROM: sending never waits, not even in real time, and nothing is
   // lost in silence (D-87).
-  crom::Mailbox<crom::std_msgs::msg::String> aborts_{"aborts", 8, crom::std_msgs::msg::String{},
-    512};
-  crom::MailboxSender<crom::std_msgs::msg::String> abort_sender_{aborts_.sender()};
-  crom::MailboxReceiver<crom::std_msgs::msg::String> abort_receiver_{aborts_.receiver()};
+  // Made again for each run of the loops (make_abort_mailbox()): its receiver is of the
+  // loop it was given to.
+  std::optional<crom::Mailbox<crom::std_msgs::msg::String>> aborts_;
+  std::optional<crom::MailboxSender<crom::std_msgs::msg::String>> abort_sender_;
+  std::optional<crom::MailboxReceiver<crom::std_msgs::msg::String>> abort_receiver_;
+  void make_abort_mailbox();
 
   // In the goals stage: the abort asked meanwhile, if any.
   void apply_abort_request();
+
+  // ---- Reconfiguration asked by the recovery system.
+  struct ReconfigureRequest
+  {
+    std::vector<ParameterChange> changes;
+    bool restore {false};
+    std::string reason;
+  };
+  // One run of the three loops, from active to whatever ends it.
+  void run_loops(
+    std::optional<std::uint64_t> max_cycles, bool realtime, Result & result,
+    std::string & failure);
+  // With no cycle running: applies the request, or leaves everything as it was.
+  // Whether EasyNav is active again.
+  bool apply_reconfigure(ReconfigureRequest request);
+  // From wherever it is to unconfigured, the parameters, and up to active again.
+  bool restart_with(const std::vector<ParameterChange> & changes);
+  // The component of a node of EasyNav by its name, or nullptr.
+  crom::Component * find_node(const std::string & name);
+  // Sets a parameter; what it was before. Throws if the node refuses the value.
+  static crom::ParamSetting set_parameter(
+    crom::Component & node,
+    const crom::ParamSetting & setting);
+
+  // Written by the stage of the recovery system (the slow loop) and read by that same
+  // stage, which ends the run; then by run(), once no loop runs. No two threads at once.
+  std::optional<ReconfigureRequest> pending_reconfigure_;
+  // What each parameter was before its first change: "node/parameter" -> its value then.
+  std::map<std::string, ParameterChange> original_parameters_;
 };
 
 }  // namespace easynav

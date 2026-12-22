@@ -57,6 +57,8 @@ SystemNode::SystemNode(const NodeArguments & arguments)
   follow(*recovery_node_);
   follow(*controller_node_);
 
+  make_abort_mailbox();
+
   // What the recovery system may ask of EasyNav is asked of this node, while it lives.
   actions_ = std::shared_ptr<SystemActions>(this, [](SystemActions *) {});
   recovery_node_->set_system_actions(actions_);
@@ -340,7 +342,7 @@ SystemNode::add_main_stages(crom::Loop & loop)
     });
   // The receiver of the aborts is this stage's: the mission is touched only here.
   loop.add(
-    *this, crom::Inputs(abort_receiver_), [&](crom::Cycle & cycle) {
+    *this, crom::Inputs(*abort_receiver_), [&](crom::Cycle & cycle) {
       apply_abort_request();
       if (goal_manager_) {
         goal_manager_->update(cycle);
@@ -367,6 +369,11 @@ SystemNode::add_slow_stages(crom::Loop & loop)
   loop.add(
     *recovery_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
       recovery_node_->cycle(cycle);
+      // It asked for a reconfiguration: the run ends in order, and run() applies it with
+      // no cycle in progress.
+      if (pending_reconfigure_ && !shutdown_requested_) {
+        cycle.stop();
+      }
     }).hz(recovery_node_->get_frequency());
   // For people, after everything: what each topic says, as text.
   if (stringview_freq_ > 0.0) {
@@ -414,42 +421,32 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
     return result;
   }
 
-  // Three loops, each in a thread CROM makes; nobody here writes a thread (D-87). When one
-  // ends, the others end with it.
-  auto rt_schedule = crom::Schedule::hz(rt_freq_);
-  if (realtime) {
-    rt_schedule.realtime(crom::Realtime::IfPermitted);
-  }
-  // A stage held for want of fresh data is never silent: which input, and since when.
-  rt_schedule.on_stale(crom::Miss::Warn, 15);
-  crom::Loop rt("rt", rt_schedule);
-  add_rt_stages(rt);
-  auto main_schedule = crom::Schedule::hz(freq_);
-  if (max_cycles) {
-    main_schedule.max_cycles(*max_cycles);
-  }
-  crom::Loop main("main", main_schedule);
-  add_main_stages(main);
-  // The slow work in a loop of its own: it never delays the others.
-  crom::Loop slow("slow", crom::Schedule::hz(slow_freq_));
-  add_slow_stages(slow);
-
+  // The loops run until something ends them. What ends them may be a reconfiguration
+  // asked by the recovery system: it is applied here, with no cycle in progress, and the
+  // loops run again, with the rates of the new configuration.
   std::string failure;
-  try {
-    // This thread drives the life cycle, asked from outside from here on (`crom lifecycle
-    // set`): no step of any loop is in progress while a transition is made, and a loop in
-    // real time never waits for one.
-    const auto reports = crom::run(
-      *this, {}, {&rt, &main, &slow}, crom::State::Active,
-      [this](crom::Transition transition) {return on_transition(transition);});
-    result.rt = reports.loops[0];
-    result.nort = reports.loops[1];
-    result.slow = reports.loops[2];
-  } catch (const std::exception & e) {
-    failure = e.what();
-  } catch (...) {
-    failure = "unknown exception";
+  std::uint64_t cycles_done = 0;
+  while (true) {
+    std::optional<std::uint64_t> cycles_left;
+    if (max_cycles) {
+      cycles_left = *max_cycles > cycles_done ? *max_cycles - cycles_done : 0;
+      if (*cycles_left == 0) {break;}
+    }
+    run_loops(cycles_left, realtime, result, failure);
+    cycles_done += result.nort.whole.steps;
+    if (!failure.empty() || is_shutdown_requested() || !pending_reconfigure_ ||
+      state() != crom::State::Active)
+    {
+      break;
+    }
+    ReconfigureRequest request = std::move(*pending_reconfigure_);
+    pending_reconfigure_.reset();
+    if (!apply_reconfigure(std::move(request))) {
+      break;  // Neither the new values nor the previous ones: a shutdown was requested.
+    }
   }
+  // A request nobody will apply is not left for a later run.
+  pending_reconfigure_.reset();
 
   // However the loops ended, the robot is left stopped: the controller brakes it when it
   // is shut down.
@@ -472,6 +469,61 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
   return result;
 }
 
+void
+SystemNode::make_abort_mailbox()
+{
+  // The receiver first, then its mailbox: a new one with the same name.
+  abort_receiver_.reset();
+  abort_sender_.reset();
+  aborts_.reset();
+  aborts_.emplace("aborts", 8, crom::std_msgs::msg::String{}, 512);
+  abort_sender_.emplace(aborts_->sender());
+  abort_receiver_.emplace(aborts_->receiver());
+}
+
+void
+SystemNode::run_loops(
+  std::optional<std::uint64_t> max_cycles, bool realtime, Result & result, std::string & failure)
+{
+  // Loops made again are other loops: what was given to the ones before is theirs.
+  make_abort_mailbox();
+  // Three loops, each in a thread CROM makes; nobody here writes a thread (D-87). When one
+  // ends, the others end with it.
+  auto rt_schedule = crom::Schedule::hz(rt_freq_);
+  if (realtime) {
+    rt_schedule.realtime(crom::Realtime::IfPermitted);
+  }
+  // A stage held for want of fresh data is never silent: which input, and since when.
+  rt_schedule.on_stale(crom::Miss::Warn, 15);
+  crom::Loop rt("rt", rt_schedule);
+  add_rt_stages(rt);
+  auto main_schedule = crom::Schedule::hz(freq_);
+  if (max_cycles) {
+    main_schedule.max_cycles(*max_cycles);
+  }
+  crom::Loop main("main", main_schedule);
+  add_main_stages(main);
+  // The slow work in a loop of its own: it never delays the others.
+  crom::Loop slow("slow", crom::Schedule::hz(slow_freq_));
+  add_slow_stages(slow);
+
+  try {
+    // This thread drives the life cycle, asked from outside from here on (`crom lifecycle
+    // set`): no step of any loop is in progress while a transition is made, and a loop in
+    // real time never waits for one.
+    const auto reports = crom::run(
+      *this, {}, {&rt, &main, &slow}, crom::State::Active,
+      [this](crom::Transition transition) {return on_transition(transition);});
+    result.rt = reports.loops[0];
+    result.nort = reports.loops[1];
+    result.slow = reports.loops[2];
+  } catch (const std::exception & e) {
+    failure = e.what();
+  } catch (...) {
+    failure = "unknown exception";
+  }
+}
+
 std::string
 SystemNode::get_shutdown_reason() const
 {
@@ -486,7 +538,7 @@ SystemNode::abort_mission(const std::string & reason)
   // stage, the only one that touches the mission. Never waits.
   crom::std_msgs::msg::String message;
   message.data = reason;
-  if (!abort_sender_.send(message)) {
+  if (!abort_sender_ || !abort_sender_->send(message)) {
     error("Mission abort not delivered (too many at once): %s", reason.c_str());
   }
 }
@@ -496,7 +548,7 @@ SystemNode::apply_abort_request()
 {
   // The first reason is the one told; the others arrived for the same mission.
   std::optional<std::string> reason;
-  abort_receiver_.drain(
+  abort_receiver_->drain(
     [&](const crom::std_msgs::msg::String & message) {
       if (!reason) {
         reason = message.data;
@@ -526,5 +578,172 @@ SystemNode::request_shutdown(const std::string & reason)
   shutdown_reason_ = reason;
   shutdown_requested_ = true;
   fatal("Shutdown requested: %s", reason.c_str());
+}
+
+bool
+SystemNode::request_reconfigure(
+  const std::vector<ParameterChange> & changes, const std::string & reason)
+{
+  // What cannot be is refused at once, and EasyNav goes on undisturbed.
+  for (const auto & change : changes) {
+    if (find_node(change.node) == nullptr) {
+      error(
+        "Reconfiguration rejected (%s): no node [%s] in EasyNav, for its parameter [%s]",
+        reason.c_str(), change.node.c_str(), change.setting.name().c_str());
+      return false;
+    }
+  }
+  // A newer request replaces a pending one.
+  pending_reconfigure_ = ReconfigureRequest{changes, false, reason};
+  return true;
+}
+
+bool
+SystemNode::request_restore_parameters(const std::string & reason)
+{
+  pending_reconfigure_ = ReconfigureRequest{{}, true, reason};
+  return true;
+}
+
+std::vector<std::string>
+SystemNode::get_reconfigured_parameters() const
+{
+  std::vector<std::string> changed;
+  for (const auto & [key, original] : original_parameters_) {
+    changed.push_back(key);
+  }
+  return changed;
+}
+
+crom::Component *
+SystemNode::find_node(const std::string & name)
+{
+  for (crom::Component * node : std::initializer_list<crom::Component *>{this,
+      controller_node_.get(), localizer_node_.get(), maps_manager_node_.get(),
+      planner_node_.get(), sensors_node_.get(), recovery_node_.get()})
+  {
+    if (node != nullptr && node->name() == name) {
+      return node;
+    }
+  }
+  return nullptr;
+}
+
+crom::ParamSetting
+SystemNode::set_parameter(crom::Component & node, const crom::ParamSetting & setting)
+{
+  // Declared as the node declares it (a value of that type), or CROM refuses it.
+  return std::visit(
+    [&](const auto & value) {
+      auto parameter = node.param(setting.name(), value);
+      crom::ParamSetting previous(setting.name(), parameter.get());
+      parameter.set(value);
+      return previous;
+    }, setting.value());
+}
+
+bool
+SystemNode::apply_reconfigure(ReconfigureRequest request)
+{
+  std::vector<ParameterChange> changes = std::move(request.changes);
+  if (request.restore) {
+    changes.clear();
+    for (const auto & [key, original] : original_parameters_) {
+      changes.push_back(original);
+    }
+  }
+  if (changes.empty()) {
+    return true;  // Nothing to change: EasyNav goes on as it is.
+  }
+
+  for (const auto & change : changes) {
+    if (find_node(change.node) == nullptr) {
+      error(
+        "Reconfiguration rejected (%s): no node [%s] in EasyNav, for its parameter [%s]",
+        request.reason.c_str(), change.node.c_str(), change.setting.name().c_str());
+      return true;
+    }
+  }
+
+  warn("Reconfiguring EasyNav: %s", request.reason.c_str());
+  // Down first: the values are set with nothing configured, and what they were is kept.
+  if (state() == crom::State::Active) {
+    make_transition(*this, crom::Transition::Deactivate);
+  }
+  if (state() == crom::State::Inactive) {
+    make_transition(*this, crom::Transition::Cleanup);
+  }
+  if (state() != crom::State::Unconfigured) {
+    request_shutdown("unable to reconfigure (" + request.reason + "): EasyNav did not go down");
+    return false;
+  }
+
+  std::vector<ParameterChange> previous;
+  bool all_set = true;
+  for (const auto & change : changes) {
+    try {
+      previous.push_back({change.node, set_parameter(*find_node(change.node), change.setting)});
+    } catch (const std::exception & e) {
+      error(
+        "Unable to set [%s/%s]: %s", change.node.c_str(), change.setting.name().c_str(),
+        e.what());
+      all_set = false;
+    }
+  }
+
+  if (!all_set || !restart_with({})) {
+    error("Reconfiguration failed, restoring the previous values");
+    if (!restart_with(previous)) {
+      request_shutdown("unable to reconfigure (" + request.reason + ") or restore");
+      return false;
+    }
+    return true;
+  }
+
+  if (request.restore) {
+    original_parameters_.clear();
+  } else {
+    // Only the value before the first change is the original one.
+    for (const auto & value : previous) {
+      original_parameters_.emplace(value.node + "/" + value.setting.name(), value);
+    }
+  }
+  return true;
+}
+
+bool
+SystemNode::restart_with(const std::vector<ParameterChange> & changes)
+{
+  if (state() == crom::State::Active) {
+    make_transition(*this, crom::Transition::Deactivate);
+  }
+  if (state() == crom::State::Inactive) {
+    make_transition(*this, crom::Transition::Cleanup);
+  }
+  if (state() != crom::State::Unconfigured) {
+    return false;
+  }
+
+  bool all_set = true;
+  for (const auto & change : changes) {
+    try {
+      set_parameter(*find_node(change.node), change.setting);
+    } catch (const std::exception & e) {
+      error(
+        "Unable to set [%s/%s]: %s", change.node.c_str(), change.setting.name().c_str(),
+        e.what());
+      all_set = false;
+    }
+  }
+
+  // Up again, all of EasyNav or nothing; its rates are checked as when it starts.
+  try {
+    return all_set && check_system_parameters() &&
+           make_transition(*this, crom::Transition::Configure) && check_stage_rates() &&
+           make_transition(*this, crom::Transition::Activate);
+  } catch (const std::exception & e) {
+    error("EasyNav could not be configured again: %s", e.what());
+    return false;
+  }
 }
 }  // namespace easynav
