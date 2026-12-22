@@ -28,6 +28,8 @@
 #include <vector>
 
 
+#include "easynav_common/NodeNavState.hpp"
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_controller/ControllerNode.hpp"
 #include "easynav_core/Transitions.hpp"
 #include "easynav_core/SystemActions.hpp"
@@ -37,7 +39,6 @@
 #include "easynav_recovery/RecoveryManagerNode.hpp"
 #include "easynav_sensors/SensorsNode.hpp"
 #include "easynav_system/GoalManager.hpp"
-#include "easynav_system/StringViews.hpp"
 #include "crom/nav_msgs/msg/goals.hpp"
 #include "crom/std_msgs/msg/string.hpp"
 
@@ -47,7 +48,7 @@ namespace easynav
 /**
  * @class SystemNode
  * @brief EasyNav as a whole: the component "system_node", the six nodes it puts together,
- * and the two loops that run them.
+ * the navigation state they share and the three loops that run them.
  *
  * **One life cycle.** EasyNav is configured, activated, deactivated and shut down as one:
  * every node is a CROM component, this one leads the group (`crom lifecycle set
@@ -56,34 +57,46 @@ namespace easynav
  * planner, recovery and controller, all or none; going down in reverse order (the
  * controller first, which leaves the robot stopped), once no step of EasyNav is running.
  *
- * **Two loops, with the schedule in sight.** run() builds two sequences of stages, each
- * stage a kind of cycles of one of the components, at its own rate. CROM keeps the rates
- * without drift, counts every cycle that ran, was late or was skipped, and traces when each
- * stage ran: `crom ps` and `crom trace` show the schedule EasyNav really keeps.
+ * **One navigation state.** What the nodes and their plugins share is in the navigation
+ * state (NavState), by key: the pose of the robot, the maps, the goals, the path, the
+ * command. Each key is a shared state of CROM: reading it never waits and never copies, and
+ * a step works on the values there were when it began, whatever another loop writes
+ * meanwhile. It is told as text on "easynav_navstate" while somebody reads it. Topics are
+ * for what comes from outside and goes outside: sensors, goals, the command, what a person
+ * looks at.
  *
- *     real time, in its thread, "rt_freq" times per second ("use_real_time"):
- *       /sensors_node:rt         every cycle     the sensors are read
- *       /localizer_node:rt       <loc>.rt_freq   where the robot is
- *       /controller_node:rt      <ctrl>.rt_freq  the command is computed
+ * **Three loops, with the schedule in sight.** run() builds three loops of stages, each
+ * loop in a thread CROM makes, each stage a kind of cycles of one of the components at its
+ * own rate. CROM keeps the rates without drift, counts every cycle that ran, was late or
+ * was skipped, and traces when each stage ran: `crom ps` and `crom trace` show the
+ * schedule EasyNav really keeps.
+ *
+ *     rt, in real time ("use_real_time"), "rt_freq" times per second:
+ *       /sensors_node:rt         every cycle     the sensors are read     raises "perceptions"
+ *       /localizer_node:rt       <loc>.rt_freq   where the robot is       on it; raises "pose"
+ *       /controller_node:rt      <ctrl>.rt_freq  the command is computed  on both
  *       /recovery_node:rt        every cycle     the recovery system has its say
  *       /controller_node:cmd_vel every cycle     the command is selected, smoothed, sent
  *
- *     the rest, "freq" times per second:
- *       /system_node             every cycle     life cycle, supervision
- *       /sensors_node            every cycle     groups of sensors, points for whoever looks
+ *     main, "freq" times per second:
+ *       /system_node:supervise   every cycle     supervision
+ *       /sensors_node            every cycle     points for whoever looks
+ *       /system_node:goals       every cycle     goals: requests, progress, arrival
+ *
+ *     slow, "slow_freq" times per second (work that takes long never delays the others):
  *       /localizer_node          <loc>.freq      localization that is not real-time
  *       /maps_manager_node       <map>.freq      the maps
- *       /system_node:goals       every cycle     goals: requests, progress, arrival
- *       /planner_node            <plan>.freq     the path to the goals
+ *       /system_node:goals_watch every cycle     new goals?               raises "goals"
+ *       /planner_node            <plan>.freq     the path to the goals    on it
  *       /recovery_node           <rec>.freq      the recovery system looks at it all
+ *       /system_node:nav_state   nav_state_freq  the navigation state as text
  *
- * A stage works on what the stages before it published in this very cycle (for inputs
- * and transforms, the picture of when its step began). Every stage runs when the schedule
- * says, and three of them also at once when there is something new to work on (triggers
- * of CROM, in the same cycle and in order, never a callback): the localizer when a sensor
- * has new data ("<sensor>.trigger", true by default), the controller then and whenever
- * the localizer ran, and the planner when the goals change. "<plugin>.rt_max_freq" is the
- * most often the localizer or the controller run that way (0: as often as the loop).
+ * Every stage runs when the schedule says, and three of them also at once when there is
+ * something new to work on (triggers of CROM: in the same cycle and in order, never a
+ * callback): the localizer when a sensor has new data ("<sensor>.trigger", true by
+ * default), the controller then and whenever the localizer ran, and the planner when the
+ * goals change. "<plugin>.rt_max_freq" is the most often the localizer or the controller
+ * run that way (0: as often as the loop).
  *
  * It is also what the recovery system asks things of (SystemActions).
  */
@@ -99,9 +112,14 @@ public:
 
   /// @brief The name of the cycles of this node that tell the planner the goals changed.
   static constexpr char kGoalsWatchCycle[] = "goals_watch";
-  /// @brief The name of the cycles of this node that write the text of what EasyNav knows,
-  /// "<topic>/stringview", "stringview_freq" times per second (0: never).
-  static constexpr char kViewsCycle[] = "views";
+
+  /// @brief The name of the cycles of this node that tell the navigation state as text, on
+  /// kNavStateTopic, "nav_state_freq" times per second (0: never), while somebody reads it.
+  static constexpr char kNavStateCycle[] = "nav_state";
+
+  /// @brief Where the navigation state is told as text (std_msgs/String): every key with
+  /// its value, as its printer shows it. What the TUI and `ros2 easynav nav_state` read.
+  static constexpr char kNavStateTopic[] = "easynav_navstate";
 
   /// @brief How a run of EasyNav ended.
   struct Result
@@ -173,6 +191,10 @@ public:
   /// @brief Whether a reconfiguration was asked for and not applied yet.
   [[nodiscard]] bool is_reconfigure_pending() const {return pending_reconfigure_.has_value();}
 
+  /// @brief The navigation state of EasyNav: the one every node works on. To look at it
+  /// from outside the nodes (a test, a tool), make a view of your own: `nav_state().view(..)`.
+  [[nodiscard]] NavState & nav_state() {return state_;}
+
   ControllerNode & controller_node() {return *controller_node_;}
   LocalizerNode & localizer_node() {return *localizer_node_;}
   MapsManagerNode & maps_manager_node() {return *maps_manager_node_;}
@@ -198,14 +220,21 @@ private:
   // The stages of the three loops, each run by CROM in a thread of its own (D-87): the
   // real-time one at rt_freq, the main one at freq (supervision, sensors, goals) and the
   // slow one at slow_freq (the plugins whose work takes long).
-  void add_rt_stages(crom::Loop & loop);
-  // Whether a stage at `rate` has a rate of its own in a loop at `loop_rate`: only then
-  // can something make it run besides its rate.
-  static bool slower(double rate, double loop_rate);
-  void add_main_stages(crom::Loop & loop);
-  void add_slow_stages(crom::Loop & loop);
+  void add_rt_stages(crom::Loop & rt);
+  void add_main_stages(crom::Loop & main);
+  void add_slow_stages(crom::Loop & slow);
 
-  // Declared first: the nodes below are destroyed before it.
+  // The navigation state as text, for whoever reads it.
+  void tell_nav_state();
+
+  // The navigation state: one for the whole of EasyNav, given to every node. It outlives a
+  // reconfiguration, so the last pose, the mission and the maps do too.
+  NavState state_;
+  // The views of this node: of its goals stage (main loop), and of the two stages it has in
+  // the slow loop, which watch the goals and tell the state as text.
+  NodeNavState nav_state_ {"system_node"};
+  NavState watched_ {state_.view("system_node")};
+  NavState told_ {state_.view("system_node")};
 
   std::unique_ptr<ControllerNode> controller_node_;
   std::unique_ptr<LocalizerNode> localizer_node_;
@@ -217,18 +246,17 @@ private:
   // Kept across cleanup and configure: the mission is not lost.
   std::unique_ptr<GoalManager> goal_manager_;
 
-  // The text of each topic, for people; from configure to cleanup.
-  std::unique_ptr<StringViews> views_;
-
-  // The goals, looked at in the slow loop to make the planner plan at once when they change.
-  std::optional<crom::In<crom::nav_msgs::msg::Goals>> goals_watch_;
+  // How many times the goals had been set when the slow loop last looked: a change makes
+  // the planner plan at once.
+  std::uint64_t goals_seen_ {0};
+  std::optional<crom::Out<crom::std_msgs::msg::String>> nav_state_out_;
   // What the recovery system asks things of: this node, for as long as it lives.
   std::shared_ptr<SystemActions> actions_;
 
   double rt_freq_ {200.0};
   double freq_ {200.0};
   double slow_freq_ {10.0};
-  double stringview_freq_ {5.0};
+  double nav_state_freq_ {5.0};
 
   // Set by request_shutdown(): the loops end, and the reason is told.
   std::atomic<bool> shutdown_requested_ {false};

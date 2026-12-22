@@ -24,11 +24,11 @@
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
 #include "crom/nav_msgs/msg/goals.hpp"
 
-#include "easynav_common/InternalTopics.hpp"
 #include "easynav_common/Cycles.hpp"
 #include "easynav_common/RobotGeometry.hpp"
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
+#include "easynav_sensors/types/PointPerception.hpp"
 #include "easynav_system/SystemNode.hpp"
 
 namespace easynav
@@ -45,6 +45,39 @@ SystemNode::SystemNode(const NodeArguments & arguments)
   planner_node_ = std::make_unique<PlannerNode>(arguments);
   sensors_node_ = std::make_unique<SensorsNode>(arguments);
   recovery_node_ = std::make_unique<RecoveryManagerNode>(arguments);
+
+  // One navigation state for all of them: what each leaves there, the others find.
+  nav_state_.use(state_);
+  sensors_node_->use_nav_state(state_);
+  localizer_node_->use_nav_state(state_);
+  maps_manager_node_->use_nav_state(state_);
+  planner_node_->use_nav_state(state_);
+  controller_node_->use_nav_state(state_);
+  recovery_node_->use_nav_state(state_);
+
+  // The controller computes only with recent perceptions: when the latest valid one is of.
+  controller_node_->set_perceptions_stamp(
+    [points = std::make_shared<PointPerceptionsReader>()](const NavState & nav_state)
+    -> std::optional<crom::Time> {
+      std::optional<crom::Time> latest;
+      for (const auto & perception : points->read(nav_state)) {
+        if (perception->valid && (!latest || perception->stamp > *latest)) {
+          latest = perception->stamp;
+        }
+      }
+      return latest;
+    });
+
+  NavState::register_printer<crom::nav_msgs::msg::Goals>(
+    [](const crom::nav_msgs::msg::Goals & goals) {
+      std::ostringstream text;
+      text << "{ " << to_time(goals.header.stamp).seconds() << " } Goals " <<
+        goals.goals.size() << " with :\n";
+      for (const auto & goal : goals.goals) {
+        text << "\t--> (" << goal.pose.position.x << ", " << goal.pose.position.y << ")\n";
+      }
+      return text.str();
+    });
 
   // EasyNav has one life cycle: this node's, which the others follow with their code for
   // it. Going up in this order, going down in reverse: the controller stops the robot first.
@@ -83,12 +116,7 @@ bool
 SystemNode::on_transition(crom::Transition transition)
 {
   if (transition == crom::Transition::Configure) {
-    return configure_or_undo([this] {return on_configure();}, [this] {views_.reset();});
-  }
-  if (transition == crom::Transition::Cleanup || transition == crom::Transition::Shutdown ||
-    transition == crom::Transition::Error)
-  {
-    views_.reset();
+    return on_configure();
   }
   // The other nodes do their part; the goal manager is kept (see on_configure()).
   return true;
@@ -121,29 +149,15 @@ SystemNode::on_configure()
   // Before the other nodes: their code for configure reads it.
   configure_robot_geometry();
 
-  if (stringview_freq_ > 0.0) {
-    // The points of the sensors: a topic for each group of them.
-    std::set<std::string> perceptions;
-    const std::vector<std::string> sensors =
-      sensors_node_->param("sensors", std::vector<std::string>{}).get();
-    for (const auto & sensor : sensors) {
-      perceptions.insert(
-        SensorsNode::perception_topic(
-          sensors_node_->param(sensor + ".group", std::string()).get()));
-    }
-    if (perceptions.empty()) {
-      perceptions.insert(kPointPerceptionsTopic);
-    }
-    views_ = std::make_unique<StringViews>(
-      *this, controller_node_->param("use_cmd_vel_stamped", false).get(),
-      std::vector<std::string>(perceptions.begin(), perceptions.end()));
+  if (nav_state_freq_ > 0.0 && !nav_state_out_) {
+    nav_state_out_.emplace(connect_out<crom::std_msgs::msg::String>(kNavStateTopic));
   }
 
   // Kept across cleanup and configure: a reconfiguration does not lose the mission.
   if (!goal_manager_) {
-    goal_manager_ = std::make_unique<GoalManager>(*this);
+    goal_manager_ = std::make_unique<GoalManager>(nav_state_.main(), *this);
   } else {
-    goal_manager_->read_parameters();
+    goal_manager_->read_parameters(nav_state_.main());
   }
   return true;
 }
@@ -210,8 +224,8 @@ SystemNode::check_system_parameters()
   check("freq", freq_, freq_ > 0.0, "> 0");
   slow_freq_ = param("slow_freq", 10.0).get();
   check("slow_freq", slow_freq_, slow_freq_ > 0.0, "> 0");
-  stringview_freq_ = param("stringview_freq", 5.0).get();
-  check("stringview_freq", stringview_freq_, stringview_freq_ >= 0.0, ">= 0, 0: none");
+  nav_state_freq_ = param("nav_state_freq", 5.0).get();
+  check("nav_state_freq", nav_state_freq_, nav_state_freq_ >= 0.0, ">= 0, 0: never");
 
   const RobotGeometry defaults;
   const double radius = param("robot_geometry.radius", defaults.radius).get();
@@ -298,7 +312,7 @@ SystemNode::check_stage_rates()
   check("maps_manager_node", "freq", maps_manager_node_->get_frequency(), false);
   check("planner_node", "freq", planner_node_->get_frequency(), false);
   check("recovery_node", "freq", recovery_node_->get_frequency(), false);
-  check("system_node", "stringview_freq", stringview_freq_, false);
+  check("system_node", "nav_state_freq", nav_state_freq_, false);
   return valid;
 }
 
@@ -311,165 +325,135 @@ SystemNode::supervise(crom::Cycle & cycle)
   }
 }
 
-bool
-SystemNode::slower(double rate, double loop_rate)
-{
-  // Rates that are none are told elsewhere (check_stage_rates()): here they listen to nothing.
-  if (!std::isfinite(rate) || !std::isfinite(loop_rate) || rate <= 0.0 || loop_rate <= 0.0) {
-    return false;
-  }
-  return crom::Schedule::hz(rate).period() > crom::Schedule::hz(loop_rate).period();
-}
-
 void
-SystemNode::add_rt_stages(crom::Loop & loop)
+SystemNode::add_rt_stages(crom::Loop & rt)
 {
   auto & sensors = *sensors_node_;
   auto & localizer = *localizer_node_;
   auto & controller = *controller_node_;
   auto & recovery = *recovery_node_;
+  // A plugin that gives no limit runs for new data as often as the loop.
+  const auto most = [this](double rate) {return rate > 0.0 ? rate : rt_freq_;};
 
-  // The localizer and the controller run at their rates and, besides, at once when there is
-  // something new to work on (CROM D-144): the sensors raise "perceptions" when one has new
-  // data, and the localizer "pose" whenever it runs. A stage whose rate is already that of
-  // the loop runs in every cycle and needs neither.
-  const bool localizer_listens = slower(localizer.get_rt_frequency(), rt_freq_);
-  const bool controller_listens = slower(controller.get_rt_frequency(), rt_freq_);
-  std::optional<crom::Trigger> perceptions;
-  std::optional<crom::Trigger> pose;
-  if (localizer_listens || controller_listens) {
-    perceptions = loop.trigger("perceptions");
-  }
-  if (controller_listens) {
-    pose = loop.trigger("pose");
-  }
+  // Every stage has its rate. Besides it, new data makes what follows run at once, in the
+  // same cycle: the sensors say "perceptions", the localizer says "pose".
+  const crom::Trigger perceptions = rt.trigger("perceptions");
+  const crom::Trigger pose = rt.trigger("pose");
 
-  auto & sensors_stage = loop.add(
-    sensors, crom::Inputs(), [&sensors, perceptions](crom::Cycle & cycle) {
-      if (sensors.cycle_rt(cycle) && perceptions) {
-        perceptions->raise();
+  rt.add(
+    sensors, [&sensors, perceptions](crom::Cycle & cycle) {
+      if (sensors.cycle_rt(cycle)) {
+        perceptions.raise();
       }
-    }).cycle(kRealTimeCycle);
-  if (perceptions) {
-    sensors_stage.raises(*perceptions);
-  }
+    })
+  .cycle(kRealTimeCycle)
+  .raises(perceptions);
 
-  auto & localizer_stage = loop.add(
-    localizer, crom::Inputs(), [&localizer, pose](crom::Cycle & cycle) {
+  rt.add(
+    localizer, [&localizer, pose](crom::Cycle & cycle) {
       localizer.cycle_rt(cycle);
-      if (pose) {
-        pose->raise();
-      }
-    }).cycle(kRealTimeCycle).hz(localizer.get_rt_frequency());
-  if (pose) {
-    localizer_stage.raises(*pose);
-  }
-  if (localizer_listens) {
-    localizer_stage.on(*perceptions);
-    if (localizer.get_rt_max_frequency() > 0.0) {
-      localizer_stage.at_most(localizer.get_rt_max_frequency());
-    }
-  }
+      pose.raise();
+    })
+  .cycle(kRealTimeCycle)
+  .hz(localizer.get_rt_frequency())
+  .on(perceptions).at_most(most(localizer.get_rt_max_frequency()))
+  .raises(pose);
 
-  // It computes only with a recent robot pose, and recent perceptions if asked for: its
-  // freshness contracts.
-  auto & controller_stage = loop.add(
-    controller, crom::Inputs(controller.pose_contract(), controller.perceptions_contract()),
-    [&](crom::Cycle & cycle) {
-      controller.cycle_rt(cycle);
-    }).cycle(kRealTimeCycle).hz(controller.get_rt_frequency());
-  if (controller_listens) {
-    controller_stage.on(*perceptions).on(*pose);
-    if (controller.get_rt_max_frequency() > 0.0) {
-      controller_stage.at_most(controller.get_rt_max_frequency());
-    }
-  }
+  rt.add(controller, [&controller](crom::Cycle & cycle) {controller.cycle_rt(cycle);})
+  .cycle(kRealTimeCycle)
+  .hz(controller.get_rt_frequency())
+  .on(perceptions).on(pose).at_most(most(controller.get_rt_max_frequency()));
+
   // The recovery system may take over or override the command before it is published: in
   // every cycle, so that an emergency command is never later than one of them.
-  loop.add(
-    recovery, crom::Inputs(), [&](crom::Cycle & cycle) {
-      recovery.cycle_rt(cycle);
-    }).cycle(kRealTimeCycle);
-  // Selected, smoothed within the robot limits, and published.
-  loop.add(
-    controller, crom::Inputs(), [&](crom::Cycle & cycle) {
-      controller.publish_cmd_vel_rt(cycle);
-    }).cycle(ControllerNode::kCommandCycle);
+  rt.add(recovery, [&recovery](crom::Cycle & cycle) {recovery.cycle_rt(cycle);})
+  .cycle(kRealTimeCycle);
+
+  // Selected by priority, smoothed within the robot limits, and published.
+  rt.add(controller, [&controller](crom::Cycle & cycle) {controller.publish_cmd_vel_rt(cycle);})
+  .cycle(ControllerNode::kCommandCycle);
 }
 
 void
-SystemNode::add_main_stages(crom::Loop & loop)
+SystemNode::add_main_stages(crom::Loop & main)
 {
-  loop.add(
-    *this, crom::Inputs(), [&](crom::Cycle & cycle) {
-      supervise(cycle);
-    }).cycle(kSuperviseCycle);
-  loop.add(
-    *sensors_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
-      sensors_node_->cycle(cycle);
-    });
+  main.add(*this, [this](crom::Cycle & cycle) {supervise(cycle);})
+  .cycle(kSuperviseCycle);
+
+  main.add(*sensors_node_, [this](crom::Cycle & cycle) {sensors_node_->cycle(cycle);});
+
   // The receiver of the aborts is this stage's: the mission is touched only here.
-  loop.add(
-    *this, crom::Inputs(*abort_receiver_), [&](crom::Cycle & cycle) {
+  main.add(
+    *this, crom::Inputs(*abort_receiver_), [this](crom::Cycle & cycle) {
       apply_abort_request();
       if (goal_manager_) {
-        goal_manager_->update(cycle);
+        goal_manager_->update(cycle, nav_state_.begin());
       }
-    }).cycle(kGoalsCycle);
+    })
+  .cycle(kGoalsCycle);
 }
 
 void
-SystemNode::add_slow_stages(crom::Loop & loop)
+SystemNode::add_slow_stages(crom::Loop & slow)
 {
-  loop.add(
-    *localizer_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
-      localizer_node_->cycle(cycle);
-    }).hz(localizer_node_->get_frequency());
-  loop.add(
-    *maps_manager_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
-      maps_manager_node_->cycle(cycle);
-    }).hz(maps_manager_node_->get_frequency());
-  // The planner plans at its rate and, besides, at once when the goals change: a small
-  // stage before it looks at "goals" and says so (CROM D-144).
-  const bool planner_listens = slower(planner_node_->get_frequency(), slow_freq_);
-  std::optional<crom::Trigger> new_goals;
-  if (planner_listens) {
-    new_goals = loop.trigger("goals");
-    goals_watch_.emplace(connect_in<crom::nav_msgs::msg::Goals>("goals", internal_input()));
-    loop.add(
-      *this, crom::Inputs(*goals_watch_), [this, new_goals](crom::Cycle &) {
-        if (goals_watch_->updated()) {
-          (void)goals_watch_->get();
-          new_goals->raise();
-        }
-      }).cycle(kGoalsWatchCycle).raises(*new_goals);
-  }
-  auto & planner_stage = loop.add(
-    *planner_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
-      planner_node_->cycle(cycle);
-    }).hz(planner_node_->get_frequency());
-  if (planner_listens) {
-    planner_stage.on(*new_goals);
-  }
+  auto & localizer = *localizer_node_;
+  auto & maps = *maps_manager_node_;
+  auto & planner = *planner_node_;
+  auto & recovery = *recovery_node_;
+
+  slow.add(localizer, [&localizer](crom::Cycle & cycle) {localizer.cycle(cycle);})
+  .hz(localizer.get_frequency());
+
+  slow.add(maps, [&maps](crom::Cycle & cycle) {maps.cycle(cycle);})
+  .hz(maps.get_frequency());
+
+  // New goals make the planner plan at once, besides its rate.
+  const crom::Trigger goals = slow.trigger("goals");
+  slow.add(
+    *this, [this, goals](crom::Cycle &) {
+      if (const auto changes = watched_.changes("goals"); changes != goals_seen_) {
+        goals_seen_ = changes;
+        goals.raise();
+      }
+    })
+  .cycle(kGoalsWatchCycle)
+  .raises(goals);
+
+  slow.add(planner, [&planner](crom::Cycle & cycle) {planner.cycle(cycle);})
+  .hz(planner.get_frequency())
+  .on(goals);
+
   // Last: the recovery system diagnoses what the cycle above just produced.
-  loop.add(
-    *recovery_node_, crom::Inputs(), [&](crom::Cycle & cycle) {
-      recovery_node_->cycle(cycle);
+  slow.add(
+    recovery, [this, &recovery](crom::Cycle & cycle) {
+      recovery.cycle(cycle);
       // It asked for a reconfiguration: the run ends in order, and run() applies it with
       // no cycle in progress.
       if (pending_reconfigure_ && !shutdown_requested_) {
         cycle.stop();
       }
-    }).hz(recovery_node_->get_frequency());
-  // For people, after everything: what each topic says, as text.
-  if (stringview_freq_ > 0.0) {
-    loop.add(
-      *this, crom::Inputs(), [&](crom::Cycle & cycle) {
-        if (views_) {
-          views_->update(cycle);
-        }
-      }).cycle(kViewsCycle).hz(stringview_freq_);
+    })
+  .hz(recovery.get_frequency());
+
+  // For people, after everything: the navigation state as text.
+  if (nav_state_freq_ > 0.0) {
+    slow.add(*this, [this](crom::Cycle &) {tell_nav_state();})
+    .cycle(kNavStateCycle)
+    .hz(nav_state_freq_);
   }
+}
+
+void
+SystemNode::tell_nav_state()
+{
+  // Only while somebody reads it: making the text is not free.
+  if (!nav_state_out_ || nav_state_out_->readers() == 0) {
+    return;
+  }
+  told_.begin_cycle();
+  crom::std_msgs::msg::String text;
+  text.data = told_.debug_string();
+  nav_state_out_->set(text);
 }
 
 SystemNode::Result

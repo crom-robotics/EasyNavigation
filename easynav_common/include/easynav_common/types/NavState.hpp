@@ -175,6 +175,14 @@ public:
     return entry != nullptr && entry->set.load();
   }
 
+  /// @brief How many times `key` was set: 0 if nobody did. Whoever remembers the number
+  /// knows later whether the key changed, without reading its value.
+  [[nodiscard]] std::uint64_t changes(const std::string & key) const
+  {
+    const Entry * entry = find(key);
+    return entry != nullptr ? entry->sets.load() : 0;
+  }
+
   /// @brief The keys whose value is of type `T`, sorted.
   template<typename T>
   [[nodiscard]] std::vector<std::string> keys_of() const
@@ -357,6 +365,7 @@ private:
     std::string type_name;
     std::string writer;
     std::atomic<bool> set {false};
+    std::atomic<std::uint64_t> sets {0};
   };
 
   template<typename T>
@@ -402,6 +411,7 @@ private:
     void publish(Fill && fill)
     {
       writer_of.with([&](crom::SharedWriter<Slot<T>> & writer) {writer.fill(fill);});
+      ++sets;
       set.store(true);
     }
 

@@ -70,7 +70,17 @@ RecoveryManagerBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_stat
     crom::geometry_msgs::msg::TwistStamped stop;
     stop.header.stamp = to_stamp(cycle.now());
     stop.header.frame_id = get_tf_info().robot_frame;
-    override_velocity(nav_state, stop);
+    try {
+      override_velocity(nav_state, stop);
+    } catch (const std::exception & failed) {
+      // Failing safe must not fail: said, and the controller's own timeout stops the robot.
+      static crom::Throttle seldom(1s);
+      if (seldom()) {
+        get_component().error(
+          "Recovery manager [%s] could not override the command: %s",
+          get_plugin_name().c_str(), failed.what());
+      }
+    }
     return true;
   }
 }

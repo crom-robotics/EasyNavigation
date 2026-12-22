@@ -408,6 +408,30 @@ TEST(NavStateTest, ThreadsThatWriteAndReadSeeWholeValuesInOrder)
   EXPECT_EQ(writer.get<Pair>("pair").numbers.front(), 20000);
 }
 
+TEST(NavStateTest, AKeyCountsHowOftenItWasSet)
+{
+  NavState state;
+  NavState goals = state.view("system_node");
+  NavState planner = state.view("planner_node");
+  EXPECT_EQ(planner.changes("goals"), 0u);
+  goals.set("goals", 1);
+  EXPECT_EQ(planner.changes("goals"), 1u);
+  // The same value again is a change too; by pointer as well.
+  goals.set("goals", 1);
+  goals.set("goals", std::make_shared<int>(2));
+  EXPECT_EQ(planner.changes("goals"), 3u);
+  EXPECT_EQ(goals.changes("goals"), 3u);
+  // Known at once, whatever the view keeps still; a refused set does not count.
+  EXPECT_EQ(planner.get<int>("goals"), 2);
+  goals.set("goals", 5);
+  EXPECT_EQ(planner.get<int>("goals"), 2);
+  EXPECT_EQ(planner.changes("goals"), 4u);
+  EXPECT_THROW(planner.set("goals", 9), std::runtime_error);
+  EXPECT_THROW(goals.set("goals", 9.5), std::runtime_error);
+  EXPECT_EQ(planner.changes("goals"), 4u);
+  EXPECT_EQ(planner.changes("path"), 0u);
+}
+
 TEST(NavStateTest, TwoStatesShareNothing)
 {
   NavState one, other;
