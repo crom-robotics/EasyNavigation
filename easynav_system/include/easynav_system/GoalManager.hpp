@@ -28,10 +28,10 @@
 
 #include "crom/easynav_interfaces/msg/navigation_control.hpp"
 #include "crom/easynav_interfaces/msg/goal_manager_info.hpp"
-#include "crom/easynav_interfaces/msg/navigation_state.hpp"
 #include "crom/geometry_msgs/msg/pose_stamped.hpp"
 #include "crom/nav_msgs/msg/goals.hpp"
-#include "crom/nav_msgs/msg/odometry.hpp"
+
+#include "easynav_common/types/NavState.hpp"
 
 namespace easynav
 {
@@ -43,8 +43,13 @@ namespace easynav
  * It is the server side of the navigation control protocol ("easynav_control"): update(),
  * called in every cycle of the system, attends the control messages and the goal poses
  * ("goal_pose") that arrived since the last one, follows the progress of the mission against
- * the robot pose on "odometry/filtered", and tells about it: feedback and the end of the mission on
- * "easynav_control", and a summary on "easynav_manager_info".
+ * the robot pose (NavState key "robot_pose"), and tells about it: feedback and the end of the
+ * mission on "easynav_control", and a summary on "easynav_manager_info".
+ *
+ * What the rest of the navigation needs of the mission is in the NavState, written by the
+ * manager alone: "goals" (nav_msgs Goals), "navigation_state" (State), "navigation_paused"
+ * (bool) and "goal_tolerance.position", "goal_tolerance.height", "goal_tolerance.yaw" (double).
+ * Every view it is given must be of the same state and the same owner.
  */
 class GoalManager
 {
@@ -75,10 +80,11 @@ public:
 
   /**
    * @brief Constructor.
+   * @param nav_state Navigation state: its keys are set from the start (no mission, no goals).
    * @param component Component of the system: its parameters, topics, clock and log are the
    * ones used. It must outlive the manager.
    */
-  explicit GoalManager(crom::Component & component);
+  GoalManager(NavState & nav_state, crom::Component & component);
 
   /**
    * @brief Get current goals.
@@ -136,11 +142,14 @@ public:
    * @brief Attends the control messages and goal poses that arrived since the last call, and
    * then updates the mission: feedback, goals reached and its end.
    * @param cycle Cycle it is called in: its time is the time of the whole update.
+   * @param nav_state View of that cycle: the robot pose is read from it, and whatever the
+   * update decides is left in it before it returns.
    */
-  void update(crom::Cycle & cycle);
+  void update(crom::Cycle & cycle, NavState & nav_state);
 
-  /// @brief (Re)reads the parameters (on every configure: the GoalManager outlives cleanup).
-  void read_parameters();
+  /// @brief (Re)reads the parameters (on every configure: the GoalManager outlives cleanup)
+  /// and leaves the tolerances in the NavState.
+  void read_parameters(NavState & nav_state);
 
   /**
    * @brief Check if the robot is currently at the first goal.
@@ -238,30 +247,20 @@ private:
   /// @brief Atomic: also released from a transition (recovery system unloaded).
   std::atomic<bool> progress_held_ {false};
 
-  /// @brief What the rest of the navigation is told: "navigation_state", on any change.
-  crom::Out<crom::easynav_interfaces::msg::NavigationState> navigation_state_out_;
+  /// @brief State last left in NavState "navigation_state"; none yet at first.
+  std::optional<State> synced_state_;
 
-  /// @brief What was last published on "navigation_state"; nothing yet at first.
-  std::optional<crom::easynav_interfaces::msg::NavigationState> published_navigation_state_;
+  /// @brief Pause last left in NavState "navigation_paused"; none yet at first.
+  std::optional<bool> synced_paused_;
 
-  /// @brief Publishes state, pause and tolerances on "navigation_state" if they changed.
-  void publish_navigation_state(crom::Time now);
+  /// @brief Revision of goals_ last left in NavState "goals"; none yet at first.
+  std::optional<uint64_t> synced_goals_revision_;
 
+  /// @brief Leaves state, pause and goals in the NavState, each one only if it changed.
+  void sync(NavState & nav_state);
 
-  /// @brief The goals, for the planner: "goals", published whenever they change.
-  crom::Out<crom::nav_msgs::msg::Goals> goals_out_;
-
-  /// @brief Where the robot is: "odometry/filtered".
-  crom::In<crom::nav_msgs::msg::Odometry> robot_pose_in_;
-
-  /// @brief Revision of goals_ last published on "goals"; none yet at first.
-  std::optional<uint64_t> published_goals_revision_;
-
-  /// @brief Publishes goals_ on "goals" if they changed since they were last published.
-  void publish_goals();
-
-  /// @brief What update() does before the goals are published.
-  void attend(crom::Cycle & cycle);
+  /// @brief What update() does before the NavState is told.
+  void attend(crom::Cycle & cycle, const NavState & nav_state);
 
   /// @brief Latest GoalManagerInfo, updated every active cycle (published throttled).
   crom::easynav_interfaces::msg::GoalManagerInfo info_;

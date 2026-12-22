@@ -83,7 +83,7 @@ crom::Options event_options()
 }
 }  // namespace
 
-GoalManager::GoalManager(crom::Component & component)
+GoalManager::GoalManager(NavState & nav_state, crom::Component & component)
 : component_(component),
   control_out_(component.connect_out<crom::easynav_interfaces::msg::NavigationControl>(
       "easynav_control", event_options())),
@@ -91,23 +91,23 @@ GoalManager::GoalManager(crom::Component & component)
     "easynav_control")),
   goal_pose_in_(component.connect_in<crom::geometry_msgs::msg::PoseStamped>("goal_pose")),
   info_out_(component.connect_out<crom::easynav_interfaces::msg::GoalManagerInfo>(
-      "easynav_manager_info")),
-  navigation_state_out_(component.connect_out<crom::easynav_interfaces::msg::NavigationState>(
-      "navigation_state")),
-  goals_out_(component.connect_out<crom::nav_msgs::msg::Goals>("goals")),
-  robot_pose_in_(component.connect_in<crom::nav_msgs::msg::Odometry>("odometry/filtered"))
+      "easynav_manager_info"))
 {
-  // No goals yet: what a previous instance left on /goals is not followed any more.
-  publish_goals();
-
-  read_parameters();
-  publish_navigation_state(component_.now());
+  // Nothing synced yet, so everything is written: the NavState outlives a manager, and may
+  // still hold the goals of a previous one.
+  sync(nav_state);
+  read_parameters(nav_state);
 
   id_ = "easynav_system";
+
+  NavState::register_printer<State>(
+    [](const State & state) {
+      return std::string(state == State::IDLE ? "State IDLE\n" : "State ACTIVE\n");
+    });
 }
 
 void
-GoalManager::read_parameters()
+GoalManager::read_parameters(NavState & nav_state)
 {
   const GoalTolerance defaults;
   allow_preempt_goal_ = component_.param("allow_preempt_goal", true).get();
@@ -122,6 +122,11 @@ GoalManager::read_parameters()
     update_frequency_ = 20.0;
   }
   update_period_ = crom::Duration::from_seconds(1.0 / update_frequency_);
+
+  // Tolerances in NavState, so controllers can reuse them.
+  nav_state.set("goal_tolerance.position", goal_tolerance_.position);
+  nav_state.set("goal_tolerance.height", goal_tolerance_.height);
+  nav_state.set("goal_tolerance.yaw", goal_tolerance_.yaw);
 }
 
 void
@@ -356,53 +361,34 @@ GoalManager::tell(const crom::easynav_interfaces::msg::NavigationControl & msg)
 }
 
 void
-GoalManager::update(crom::Cycle & cycle)
+GoalManager::update(crom::Cycle & cycle, NavState & nav_state)
 {
   // The time started again (a simulator, a recording): the feedback is timed afresh.
   if (cycle.time_reset()) {first_update_ = true;}
-  attend(cycle);
+  attend(cycle, nav_state);
   // Whatever this update decided, the planner and the controller see it in this cycle.
-  publish_goals();
-  publish_navigation_state(cycle.now());
+  sync(nav_state);
 }
 
 void
-GoalManager::publish_navigation_state(crom::Time now)
+GoalManager::sync(NavState & nav_state)
 {
-  using crom::easynav_interfaces::msg::NavigationState;
-  NavigationState msg;
-  msg.state = state_ == State::IDLE ? NavigationState::IDLE : NavigationState::ACTIVE;
-  msg.paused = paused_;
-  msg.position_tolerance = goal_tolerance_.position;
-  msg.height_tolerance = goal_tolerance_.height;
-  msg.angle_tolerance = goal_tolerance_.yaw;
-  if (published_navigation_state_) {
-    auto last = *published_navigation_state_;
-    last.header = msg.header;
-    if (last == msg) {return;}
+  if (synced_state_ != state_) {
+    nav_state.set("navigation_state", state_);
+    synced_state_ = state_;
   }
-  msg.header.stamp = to_stamp(now);
-  navigation_state_out_.set(msg);
-  published_navigation_state_ = msg;
+  if (synced_paused_ != paused_) {
+    nav_state.set("navigation_paused", paused_);
+    synced_paused_ = paused_;
+  }
+  if (synced_goals_revision_ != goals_revision_) {
+    nav_state.set("goals", goals_);
+    synced_goals_revision_ = goals_revision_;
+  }
 }
 
 void
-GoalManager::publish_goals()
-{
-  if (published_goals_revision_ == goals_revision_) {return;}
-  try {
-    goals_out_.set(goals_);
-  } catch (const crom::Error & e) {
-    // Cannot happen with goals that came in a control message; if it did, no goals rather
-    // than the previous ones.
-    component_.error("Goals not published on /goals (%s): none instead", e.what());
-    goals_out_.set(crom::nav_msgs::msg::Goals());
-  }
-  published_goals_revision_ = goals_revision_;
-}
-
-void
-GoalManager::attend(crom::Cycle & cycle)
+GoalManager::attend(crom::Cycle & cycle, const NavState & nav_state)
 {
   // The same instant for everything this update does.
   const crom::Time now = cycle.now();
@@ -433,14 +419,14 @@ GoalManager::attend(crom::Cycle & cycle)
     return;
   }
 
-  const crom::nav_msgs::msg::Odometry * told_pose = robot_pose_in_.get();
-  if (told_pose == nullptr) {
+  if (!nav_state.has("robot_pose")) {
     static crom::Throttle rarely(std::chrono::seconds(1));
-    if (rarely()) {component_.warn("No robot pose on /odometry/filtered yet");}
+    if (rarely()) {component_.warn("No robot pose at GoalManager::Update");}
     return;
   }
 
-  const auto odom = *told_pose;
+  // The pose of this cycle: the view keeps it still while the update lasts.
+  const auto & odom = nav_state.get<crom::nav_msgs::msg::Odometry>("robot_pose");
   const auto & robot_pose = odom.pose.pose;
 
   crom::easynav_interfaces::msg::NavigationControl feedback;
@@ -464,8 +450,8 @@ GoalManager::attend(crom::Cycle & cycle)
   // ToDo[@fmrico]: Complete feedback info: estimated_time_remaining and distance_covered
 
   // Throttle only the periodic FEEDBACK / GoalManagerInfo publishing so these topics
-  // aren't saturated. The goals themselves are published on /goals in every update that
-  // changes them (update()), never throttled: the planner reacts to them in this cycle.
+  // aren't saturated. The goals themselves are left in the NavState in every update that
+  // changes them (sync()), never throttled: the planner reacts to them in this cycle.
   const bool should_publish = first_update_ || (now - last_update_time_) >= update_period_;
 
   if (should_publish) {

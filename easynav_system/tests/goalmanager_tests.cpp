@@ -15,7 +15,10 @@
 #include <chrono>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,24 +27,26 @@
 
 #include "crom/easynav_interfaces/msg/goal_manager_info.hpp"
 #include "crom/easynav_interfaces/msg/navigation_control.hpp"
-#include "crom/easynav_interfaces/msg/navigation_state.hpp"
 #include "crom/geometry_msgs/msg/pose_stamped.hpp"
 #include "crom/nav_msgs/msg/goals.hpp"
 #include "crom/nav_msgs/msg/odometry.hpp"
 
 #include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_system/GoalManager.hpp"
 #include "easynav_system/GoalManagerClient.hpp"
 
 using easynav::GoalManager;
 using easynav::GoalManagerClient;
+using easynav::NavState;
 using easynav::testing::in_cycles;
 using easynav::testing::Parameters;
 using crom::geometry_msgs::msg::PoseStamped;
 using Control = crom::easynav_interfaces::msg::NavigationControl;
 using Info = crom::easynav_interfaces::msg::GoalManagerInfo;
-using NavigationState = crom::easynav_interfaces::msg::NavigationState;
+using Goals = crom::nav_msgs::msg::Goals;
+using Odometry = crom::nav_msgs::msg::Odometry;
 using ServerState = easynav::GoalManager::State;
 using ClientState = easynav::GoalManagerClient::State;
 
@@ -60,16 +65,17 @@ crom::Options events()
 
 }  // namespace
 
-// A GoalManager in the component of a system, two clients of it, and what a tool would use
-// to talk to it and to listen to it without them.
+// A GoalManager in the component of a system with its view of the navigation state, two
+// clients of it, what a tool would use to talk to it and to listen to it without them, and
+// the views of the localizer (which gives the robot pose) and of a reader of the state.
 class GoalManagerTestCase : public ::testing::Test
 {
 protected:
   explicit GoalManagerTestCase(const Parameters & parameters = Parameters())
   : system_node_("system_node", "/", parameters.arguments()),
-    gm_server_(system_node_)
+    gm_server_(system_state_, system_node_)
   {
-    pose_out_.set(crom::nav_msgs::msg::Odometry());
+    localizer_state_.set("robot_pose", Odometry());
   }
 
   // What everybody but the manager does in a cycle: look at what arrived.
@@ -87,10 +93,27 @@ protected:
   {
     in_cycles(
       system_node_, [&](crom::Cycle & cycle) {
-        gm_server_.update(cycle);
+        update(cycle);
         listen();
       }, cycles);
   }
+
+  // A cycle of the system: its view starts it, as SystemNode does.
+  void update(crom::Cycle & cycle)
+  {
+    system_state_.begin_cycle();
+    gm_server_.update(cycle, system_state_);
+  }
+
+  // The navigation state as another node reads it now.
+  NavState & told()
+  {
+    reader_state_.begin_cycle();
+    return reader_state_;
+  }
+
+  // The goals another node reads now.
+  const Goals & told_goals() {return told().get<Goals>("goals");}
 
   crom::builtin_interfaces::msg::Time now() {return easynav::to_stamp(client_node1_.now());}
 
@@ -116,39 +139,35 @@ protected:
 
   void set_robot(double x, double y, double z = 0.0)
   {
-    crom::nav_msgs::msg::Odometry odom;
+    Odometry odom;
     odom.pose.pose.position.x = x;
     odom.pose.pose.position.y = y;
     odom.pose.pose.position.z = z;
     odom.pose.pose.orientation.w = 1.0;
-    pose_out_.set(odom);
+    localizer_state_.set("robot_pose", odom);
   }
 
-  // The state of the manager, as it tells it and as /navigation_state says it.
+  // The state of the manager, as it tells it and as the NavState says it.
   ::testing::AssertionResult server_is(ServerState state)
   {
     if (gm_server_.get_state() != state) {
       return ::testing::AssertionFailure() << "the manager is in state " <<
              static_cast<int>(gm_server_.get_state());
     }
-    const auto * told = navigation_sub_.get();
-    if (told == nullptr) {
-      return ::testing::AssertionFailure() << "nothing on /navigation_state";
+    if (!told().has("navigation_state")) {
+      return ::testing::AssertionFailure() << "no navigation_state in the NavState";
     }
-    const auto expected = state ==
-      ServerState::IDLE ? NavigationState::IDLE : NavigationState::ACTIVE;
-    if (told->state != expected) {
-      return ::testing::AssertionFailure() << "/navigation_state says " <<
-             static_cast<int>(told->state);
+    const ServerState said = told().get<ServerState>("navigation_state");
+    if (said != state) {
+      return ::testing::AssertionFailure() << "the NavState says " << static_cast<int>(said);
     }
     return ::testing::AssertionSuccess();
   }
 
-  // Whether /navigation_state says the mission is paused.
+  // Whether the NavState says the mission is paused.
   bool told_paused()
   {
-    const auto * told = navigation_sub_.get();
-    return told != nullptr && told->paused;
+    return told().has("navigation_paused") && told().get<bool>("navigation_paused");
   }
 
   ::testing::AssertionResult all_idle()
@@ -176,12 +195,15 @@ protected:
       return ::testing::AssertionFailure() << "the client is in state " <<
              static_cast<int>(client.get_state());
     }
-    const crom::nav_msgs::msg::Goals req_goals = gm_server_.get_goals();
+    const Goals req_goals = gm_server_.get_goals();
     if (req_goals.header != goal.header || req_goals.header.frame_id != "map") {
       return ::testing::AssertionFailure() << "the goals do not have the header of the goal";
     }
     if (req_goals.goals.size() != 1u || req_goals.goals[0] != goal) {
       return ::testing::AssertionFailure() << "the goals are not the goal requested";
+    }
+    if (told_goals() != req_goals) {
+      return ::testing::AssertionFailure() << "the NavState does not have the goals";
     }
     const auto & last_control = client.get_last_control();
     if (last_control != client.get_feedback()) {
@@ -211,6 +233,9 @@ protected:
     }
     if (!gm_server_.get_goals().goals.empty()) {
       return ::testing::AssertionFailure() << "the manager still has goals";
+    }
+    if (!told_goals().goals.empty()) {
+      return ::testing::AssertionFailure() << "the NavState still has goals";
     }
     const auto & last_control = client.get_last_control();
     if (last_control.type != type || last_control.user_id != "easynav_system") {
@@ -263,6 +288,12 @@ protected:
   crom::Component system_node_;
   crom::Component client_node1_ {"client_node1", "/", Parameters().arguments()};
   crom::Component client_node2_ {"client_node2", "/", Parameters().arguments()};
+  // The state of the navigation and three views of it: the system's (the manager writes as
+  // it), the localizer's and that of whoever reads what the manager leaves.
+  NavState nav_state_;
+  NavState system_state_ {nav_state_.view("system_node")};
+  NavState localizer_state_ {nav_state_.view("localizer_node")};
+  NavState reader_state_ {nav_state_.view("planner_node")};
   GoalManager gm_server_;
   GoalManagerClient gm_client1_ {client_node1_};
   GoalManagerClient gm_client2_ {client_node2_};
@@ -273,12 +304,6 @@ protected:
   crom::Out<Control> control_pub_ {tool_node_.connect_out<Control>("easynav_control", events())};
   crom::In<Control> control_sub_ {tool_node_.connect_in<Control>("easynav_control")};
   crom::In<Info> info_sub_ {tool_node_.connect_in<Info>("easynav_manager_info")};
-  crom::In<NavigationState> navigation_sub_ {tool_node_.connect_in<NavigationState>(
-      "/navigation_state")};
-  // What the localizer gives: the robot's pose on "/odometry/filtered".
-  crom::Component localizer_node_ {"localizer_node", "/", Parameters().arguments()};
-  crom::Out<crom::nav_msgs::msg::Odometry> pose_out_ {
-    localizer_node_.connect_out<crom::nav_msgs::msg::Odometry>("/odometry/filtered")};
   std::vector<Control> controls_;
   std::vector<Info> infos_;
 };
@@ -294,7 +319,7 @@ TEST_F(GoalManagerTestCase, initpose_topic)
 
   ASSERT_TRUE(server_is(ServerState::ACTIVE));
 
-  crom::nav_msgs::msg::Goals req_goals = gm_server_.get_goals();
+  Goals req_goals = gm_server_.get_goals();
   ASSERT_EQ(req_goals.goals.size(), 1u);
   ASSERT_EQ(req_goals.goals[0], goal);
   ASSERT_EQ(req_goals.header.frame_id, "map");
@@ -339,7 +364,7 @@ TEST_F(GoalManagerTestCase, initpose_topic_with_preempt)
   ASSERT_TRUE(server_is(ServerState::ACTIVE));
   ASSERT_EQ(gm_client1_.get_state(), ClientState::NAVIGATION_CANCELLED);
 
-  crom::nav_msgs::msg::Goals req_goals = gm_server_.get_goals();
+  Goals req_goals = gm_server_.get_goals();
   ASSERT_EQ(req_goals.goals.size(), 1u);
   ASSERT_EQ(req_goals.goals[0], goal);
   ASSERT_EQ(req_goals.header.frame_id, "map");
@@ -364,77 +389,349 @@ TEST_F(GoalManagerTestCase, initpose_topic_with_preempt)
   ASSERT_TRUE(all_idle());
 }
 
-TEST_F(GoalManagerTestCase, the_goals_are_on_goals_when_they_change_and_only_then)
+TEST_F(GoalManagerTestCase, the_keys_are_in_the_nav_state_from_the_start_with_their_types)
 {
-  crom::Component planner("planner_node", "/", Parameters().arguments());
-  auto goals_in = planner.connect_in<crom::nav_msgs::msg::Goals>("/goals");
-  // Published when the manager is made: no goals.
-  ASSERT_NE(goals_in.get(), nullptr);
-  EXPECT_TRUE(goals_in.get()->goals.empty());
-  EXPECT_FALSE(goals_in.updated());
+  NavState & state = told();
+  ASSERT_TRUE(state.has("navigation_state"));
+  ASSERT_TRUE(state.has("navigation_paused"));
+  ASSERT_TRUE(state.has("goals"));
+  ASSERT_TRUE(state.has("goal_tolerance.position"));
+  ASSERT_TRUE(state.has("goal_tolerance.height"));
+  ASSERT_TRUE(state.has("goal_tolerance.yaw"));
 
-  // A goal: on /goals in the cycle that accepts it.
-  const auto goal = goal_ahead();
-  gm_client1_.send_goal(goal);
-  spin();
-  ASSERT_TRUE(goals_in.updated());
-  ASSERT_EQ(goals_in.get()->goals.size(), 1u);
-  EXPECT_DOUBLE_EQ(goals_in.get()->goals[0].pose.position.x, goal.pose.position.x);
+  EXPECT_EQ(state.get<ServerState>("navigation_state"), ServerState::IDLE);
+  EXPECT_FALSE(state.get<bool>("navigation_paused"));
+  EXPECT_TRUE(state.get<Goals>("goals").goals.empty());
+  EXPECT_DOUBLE_EQ(state.get<double>("goal_tolerance.position"), 0.03);
+  EXPECT_DOUBLE_EQ(state.get<double>("goal_tolerance.height"), 10000.0);
+  EXPECT_DOUBLE_EQ(state.get<double>("goal_tolerance.yaw"), 0.01);
 
-  // Nothing changes: nothing new on /goals, however many cycles.
-  spin();
-  EXPECT_FALSE(goals_in.updated());
+  // Each key has the type official EasyNav gives it, and no other.
+  EXPECT_THROW(state.get<int>("navigation_state"), std::runtime_error);
+  EXPECT_THROW(state.get<ServerState>("navigation_paused"), std::runtime_error);
+  EXPECT_THROW(state.get<float>("goal_tolerance.position"), std::runtime_error);
 
-  // Another manager (a system configured again) does not leave the old goal followed.
-  crom::Component other_system("system_node", "/", Parameters().arguments());
-  GoalManager other(other_system);
-  ASSERT_TRUE(goals_in.updated());
-  EXPECT_TRUE(goals_in.get()->goals.empty());
-
-  gm_server_.set_finished();
-  spin();
-  gm_client1_.reset();
+  // No topic stands for the goals or the pose any more.
+  auto goals_in = tool_node_.connect_in<Goals>("/goals");
+  auto pose_out = tool_node_.connect_out<Odometry>("/odometry/filtered");
+  EXPECT_EQ(goals_in.writers(), 0u);
+  EXPECT_EQ(pose_out.readers(), 0u);
+  EXPECT_GT(control_pub_.readers(), 0u) << "the control topic is still attended";
 }
 
-TEST_F(GoalManagerTestCase, the_navigation_state_is_told_when_made_and_then_on_changes_only)
+TEST_F(GoalManagerTestCase, only_the_manager_writes_its_keys)
 {
-  // Told when the manager is made: no mission, not paused.
-  ASSERT_NE(navigation_sub_.get(), nullptr);
-  EXPECT_EQ(navigation_sub_.get()->state, NavigationState::IDLE);
-  EXPECT_FALSE(navigation_sub_.get()->paused);
+  EXPECT_THROW(reader_state_.set("navigation_state", ServerState::ACTIVE), std::runtime_error);
+  EXPECT_THROW(reader_state_.set("navigation_paused", true), std::runtime_error);
+  EXPECT_THROW(reader_state_.set("goals", Goals()), std::runtime_error);
+  EXPECT_THROW(reader_state_.set("goal_tolerance.position", 1.0), std::runtime_error);
+  EXPECT_THROW(reader_state_.set("goal_tolerance.height", 1.0), std::runtime_error);
+  EXPECT_THROW(reader_state_.set("goal_tolerance.yaw", 1.0), std::runtime_error);
+
+  // And it writes nothing else: the pose is the localizer's.
   spin();
-  EXPECT_FALSE(navigation_sub_.updated()) << "nothing changed";
+  EXPECT_NO_THROW(localizer_state_.set("robot_pose", Odometry()));
+  EXPECT_TRUE(server_is(ServerState::IDLE));
+}
+
+TEST_F(GoalManagerTestCase, the_state_is_shown_in_the_dump_of_the_nav_state)
+{
+  EXPECT_NE(told().debug_string().find("navigation_state = State IDLE"), std::string::npos) <<
+    told().debug_string();
 
   gm_client1_.send_goal(goal_ahead());
   spin();
-  ASSERT_TRUE(navigation_sub_.updated());
-  EXPECT_EQ(navigation_sub_.get()->state, NavigationState::ACTIVE);
+  EXPECT_NE(told().debug_string().find("navigation_state = State ACTIVE"), std::string::npos) <<
+    told().debug_string();
+  EXPECT_NE(told().debug_string().find("navigation_paused = false"), std::string::npos);
+}
+
+TEST_F(GoalManagerTestCase, the_goals_are_in_the_nav_state_whenever_they_change)
+{
+  // There when the manager is made: no goals.
+  ASSERT_TRUE(told().has("goals"));
+  EXPECT_TRUE(told_goals().goals.empty());
+
+  // A goal: in the NavState in the very update that accepts it.
+  const auto goal = goal_ahead();
+  Control request;
+  request.type = Control::REQUEST;
+  request.user_id = "a_client";
+  request.goals.header = goal.header;
+  request.goals.goals = {goal};
+  control_pub_.set(request);
+  spin(1);
+  ASSERT_EQ(told_goals().goals.size(), 1u);
+  EXPECT_EQ(told_goals().goals[0], goal);
+  EXPECT_EQ(told_goals().header, goal.header);
+  EXPECT_TRUE(server_is(ServerState::ACTIVE));
+
+  // Nothing changes: the same goals, however many cycles.
   spin();
-  EXPECT_FALSE(navigation_sub_.updated()) << "a mission going on is no change";
+  EXPECT_EQ(told_goals(), gm_server_.get_goals());
+  ASSERT_EQ(told_goals().goals.size(), 1u);
+
+  // Another goal of the same client replaces it.
+  request.goals.goals[0].pose.position.x = 7.0;
+  request.seq = 2;
+  control_pub_.set(request);
+  spin(1);
+  ASSERT_EQ(told_goals().goals.size(), 1u);
+  EXPECT_DOUBLE_EQ(told_goals().goals[0].pose.position.x, 7.0);
+
+  // Ended outside update(): no goals from the next update on.
+  gm_server_.set_finished();
+  ASSERT_EQ(told_goals().goals.size(), 1u) << "the NavState is told in update()";
+  spin(1);
+  EXPECT_TRUE(told_goals().goals.empty());
+  EXPECT_EQ(told_goals().header.frame_id, "");
+  EXPECT_TRUE(server_is(ServerState::IDLE));
+}
+
+TEST_F(GoalManagerTestCase, a_new_manager_leaves_no_goals_of_a_previous_one)
+{
+  gm_client1_.send_goal(goal_ahead());
+  spin();
+  gm_client1_.pause();
+  spin();
+  ASSERT_EQ(told_goals().goals.size(), 1u);
+  ASSERT_TRUE(server_is(ServerState::ACTIVE));
+  ASSERT_TRUE(told_paused());
+
+  // Another manager on the same state (a system made again): the NavState outlived the
+  // first one, and what it held of its mission is not followed any more.
+  crom::Component other_system("system_node", "/", Parameters().arguments());
+  NavState other_state = nav_state_.view("system_node");
+  GoalManager other(other_state, other_system);
+  EXPECT_TRUE(told_goals().goals.empty());
+  EXPECT_EQ(told().get<ServerState>("navigation_state"), ServerState::IDLE);
+  EXPECT_FALSE(told_paused());
 
   gm_server_.set_finished();
   spin();
-  ASSERT_TRUE(navigation_sub_.updated());
-  EXPECT_EQ(navigation_sub_.get()->state, NavigationState::IDLE);
   gm_client1_.reset();
 }
 
-TEST(GoalManagerTolerances, the_tolerances_of_its_parameters_are_on_the_navigation_state)
+TEST_F(GoalManagerTestCase, the_navigation_state_follows_the_mission)
+{
+  // There when the manager is made: no mission, not paused.
+  ASSERT_TRUE(server_is(ServerState::IDLE));
+  ASSERT_TRUE(told().has("navigation_paused"));
+  EXPECT_FALSE(told_paused());
+  spin();
+  EXPECT_TRUE(server_is(ServerState::IDLE)) << "nothing changed";
+
+  gm_client1_.send_goal(goal_ahead());
+  spin();
+  EXPECT_TRUE(server_is(ServerState::ACTIVE));
+  spin();
+  EXPECT_TRUE(server_is(ServerState::ACTIVE)) << "a mission going on is no change";
+
+  // Ended outside update(): the manager knows at once, the NavState from the next update.
+  gm_server_.set_finished();
+  EXPECT_EQ(gm_server_.get_state(), ServerState::IDLE);
+  EXPECT_EQ(told().get<ServerState>("navigation_state"), ServerState::ACTIVE);
+  spin(1);
+  EXPECT_TRUE(server_is(ServerState::IDLE));
+  gm_client1_.reset();
+
+  // Every way a mission ends leaves IDLE, no pause and no goals.
+  const std::vector<std::string> ways = {"failed", "error", "cancel", "reached"};
+  for (const auto & way : ways) {
+    gm_client1_.send_goal(goal_ahead());
+    spin();
+    gm_client1_.pause();
+    spin();
+    ASSERT_TRUE(server_is(ServerState::ACTIVE)) << way;
+    ASSERT_TRUE(told_paused()) << way;
+    if (way == "failed") {
+      gm_server_.set_failed("no way");
+    } else if (way == "error") {
+      gm_server_.set_error("broken");
+    } else if (way == "cancel") {
+      gm_client1_.cancel();
+    } else {
+      set_robot(5.0, 0.0);
+    }
+    spin();
+    EXPECT_TRUE(server_is(ServerState::IDLE)) << way;
+    EXPECT_FALSE(told_paused()) << way;
+    EXPECT_TRUE(told_goals().goals.empty()) << way;
+    gm_client1_.reset();
+    set_robot(0.0, 0.0);
+  }
+}
+
+// A view keeps still what it read: a node sees the state of the mission of its own cycle.
+TEST_F(GoalManagerTestCase, a_reader_sees_the_mission_change_at_its_next_cycle)
+{
+  NavState controller = nav_state_.view("controller_node");
+  controller.begin_cycle();
+  ASSERT_EQ(controller.get<ServerState>("navigation_state"), ServerState::IDLE);
+  ASSERT_TRUE(controller.get<Goals>("goals").goals.empty());
+
+  gm_client1_.send_goal(goal_ahead());
+  spin();
+  EXPECT_EQ(controller.get<ServerState>("navigation_state"), ServerState::IDLE);
+  EXPECT_TRUE(controller.get<Goals>("goals").goals.empty());
+
+  controller.begin_cycle();
+  EXPECT_EQ(controller.get<ServerState>("navigation_state"), ServerState::ACTIVE);
+  EXPECT_EQ(controller.get<Goals>("goals").goals.size(), 1u);
+}
+
+TEST(GoalManagerTolerances, the_tolerances_of_its_parameters_are_in_the_nav_state)
 {
   easynav::testing::Domain domain;
   crom::Component system(
     "system_node", "/",
     Parameters().set("position_tolerance", 0.3).set("height_tolerance", 0.4)
     .set("angle_tolerance", 0.5).arguments());
-  crom::Component controller("controller_node", "/", Parameters().arguments());
-  auto told = controller.connect_in<NavigationState>("/navigation_state");
-  GoalManager manager(system);
-  ASSERT_NE(told.get(), nullptr);
-  EXPECT_EQ(told.get()->state, NavigationState::IDLE);
-  EXPECT_DOUBLE_EQ(told.get()->position_tolerance, 0.3);
-  EXPECT_DOUBLE_EQ(told.get()->height_tolerance, 0.4);
-  EXPECT_DOUBLE_EQ(told.get()->angle_tolerance, 0.5);
-  EXPECT_GT(easynav::to_time(told.get()->header.stamp), crom::Time());
+  NavState nav_state;
+  NavState system_state = nav_state.view("system_node");
+  NavState controller = nav_state.view("controller_node");
+  GoalManager manager(system_state, system);
+  EXPECT_EQ(controller.get<ServerState>("navigation_state"), ServerState::IDLE);
+  EXPECT_DOUBLE_EQ(controller.get<double>("goal_tolerance.position"), 0.3);
+  EXPECT_DOUBLE_EQ(controller.get<double>("goal_tolerance.height"), 0.4);
+  EXPECT_DOUBLE_EQ(controller.get<double>("goal_tolerance.yaw"), 0.5);
+
+  // They stay through the updates, with and without a mission.
+  system_state.set("robot_pose", Odometry());
+  crom::Component tool("tool_node", "/", Parameters().arguments());
+  auto goal_pub = tool.connect_out<PoseStamped>("goal_pose", events());
+  PoseStamped goal;
+  goal.pose.position.x = 5.0;
+  goal_pub.set(goal);
+  in_cycles(
+    system, [&](crom::Cycle & cycle) {
+      system_state.begin_cycle();
+      manager.update(cycle, system_state);
+    }, 10);
+  controller.begin_cycle();
+  ASSERT_EQ(controller.get<ServerState>("navigation_state"), ServerState::ACTIVE);
+  EXPECT_DOUBLE_EQ(controller.get<double>("goal_tolerance.position"), 0.3);
+  EXPECT_DOUBLE_EQ(controller.get<double>("goal_tolerance.height"), 0.4);
+  EXPECT_DOUBLE_EQ(controller.get<double>("goal_tolerance.yaw"), 0.5);
+
+  // A configure reads them again, and the mission goes on untouched.
+  manager.read_parameters(system_state);
+  controller.begin_cycle();
+  EXPECT_DOUBLE_EQ(controller.get<double>("goal_tolerance.position"), 0.3);
+  EXPECT_DOUBLE_EQ(controller.get<double>("goal_tolerance.height"), 0.4);
+  EXPECT_DOUBLE_EQ(controller.get<double>("goal_tolerance.yaw"), 0.5);
+  EXPECT_EQ(controller.get<ServerState>("navigation_state"), ServerState::ACTIVE);
+  EXPECT_EQ(controller.get<Goals>("goals").goals.size(), 1u);
+  EXPECT_EQ(manager.get_state(), ServerState::ACTIVE);
+}
+
+// A wrong "update_frequency" falls back to 20 Hz, and the tolerances are told all the same.
+TEST(GoalManagerTolerances, a_wrong_update_frequency_does_not_keep_the_tolerances_out)
+{
+  for (const double frequency : {0.0, -5.0}) {
+    easynav::testing::Domain domain;
+    crom::Component system(
+      "system_node", "/",
+      Parameters().set("update_frequency", frequency).set("position_tolerance", 0.2).arguments());
+    NavState nav_state;
+    GoalManager manager(nav_state, system);
+    EXPECT_DOUBLE_EQ(nav_state.get<double>("goal_tolerance.position"), 0.2) << frequency;
+    EXPECT_DOUBLE_EQ(nav_state.get<double>("goal_tolerance.yaw"), 0.01) << frequency;
+  }
+}
+
+// Without a pose of the robot a mission is accepted and waits: no feedback, no progress.
+TEST(GoalManagerRobotPose, a_mission_waits_for_the_robot_pose_in_the_nav_state)
+{
+  easynav::testing::Domain domain;
+  crom::Component system("system_node", "/", Parameters().arguments());
+  crom::Component tool("tool_node", "/", Parameters().arguments());
+  auto goal_pub = tool.connect_out<PoseStamped>("goal_pose", events());
+  auto control_sub = tool.connect_in<Control>("easynav_control");
+  auto info_sub = tool.connect_in<Info>("easynav_manager_info");
+  NavState nav_state;
+  NavState system_state = nav_state.view("system_node");
+  NavState localizer_state = nav_state.view("localizer_node");
+  GoalManager manager(system_state, system);
+  ASSERT_FALSE(nav_state.has("robot_pose")) << "the manager does not write the pose";
+
+  std::vector<Control> controls;
+  std::vector<Info> infos;
+  const auto spin = [&](std::uint64_t cycles) {
+      in_cycles(
+        system, [&](crom::Cycle & cycle) {
+          system_state.begin_cycle();
+          manager.update(cycle, system_state);
+          control_sub.drain(
+            [&](const Control & msg, const crom::SampleInfo &) {controls.push_back(msg);});
+          info_sub.drain([&](const Info & msg, const crom::SampleInfo &) {infos.push_back(msg);});
+        }, cycles);
+    };
+  const auto count = [&](std::uint8_t type) {
+      return std::count_if(
+        controls.begin(), controls.end(), [type](const Control & msg) {return msg.type == type;});
+    };
+
+  PoseStamped goal;
+  goal.header.frame_id = "map";
+  goal.pose.position.x = 2.0;
+  goal.pose.orientation.w = 1.0;
+  goal_pub.set(goal);
+  spin(kCycles);
+  ASSERT_EQ(manager.get_state(), ServerState::ACTIVE);
+  EXPECT_EQ(count(Control::ACCEPT), 1);
+  EXPECT_EQ(count(Control::FEEDBACK), 0);
+  EXPECT_TRUE(infos.empty());
+  // The mission is in the NavState all the same: the planner can start on it.
+  EXPECT_EQ(system_state.get<ServerState>("navigation_state"), ServerState::ACTIVE);
+  ASSERT_EQ(system_state.get<Goals>("goals").goals.size(), 1u);
+  EXPECT_FALSE(nav_state.has("robot_pose"));
+
+  // The localizer gives a pose: feedback with it, and progress.
+  Odometry odom;
+  odom.header.frame_id = "map";
+  odom.header.stamp.sec = 12;
+  odom.pose.pose.position.x = 0.5;
+  odom.pose.pose.position.y = 0.25;
+  odom.pose.pose.orientation.w = 1.0;
+  localizer_state.set("robot_pose", odom);
+  spin(kCycles);
+  ASSERT_GT(count(Control::FEEDBACK), 0);
+  const Control & feedback = controls.back();
+  ASSERT_EQ(feedback.type, Control::FEEDBACK);
+  EXPECT_EQ(feedback.current_pose.header, odom.header);
+  EXPECT_EQ(feedback.current_pose.pose, odom.pose.pose);
+  EXPECT_NEAR(feedback.distance_to_goal, std::hypot(1.5, 0.25), 1e-6);
+  ASSERT_FALSE(infos.empty());
+  EXPECT_NEAR(infos.back().position_distance, std::hypot(1.5, 0.25), 1e-6);
+
+  // The pose of each cycle is the one used: the goal is reached when the localizer says so.
+  odom.pose.pose.position.x = 2.0;
+  odom.pose.pose.position.y = 0.0;
+  localizer_state.set("robot_pose", odom);
+  spin(2);
+  EXPECT_EQ(manager.get_state(), ServerState::IDLE);
+  EXPECT_EQ(count(Control::FINISHED), 1);
+  EXPECT_EQ(system_state.get<ServerState>("navigation_state"), ServerState::IDLE);
+  EXPECT_TRUE(system_state.get<Goals>("goals").goals.empty());
+}
+
+// The manager reads the pose of its view: it is the system that starts the cycle of it.
+TEST_F(GoalManagerTestCase, the_pose_used_is_the_one_of_the_view_of_the_cycle)
+{
+  set_robot(0.0, 0.0);
+  gm_client1_.send_goal(goal_at(1.0, 0.0));
+  spin();
+  ASSERT_TRUE(server_is(ServerState::ACTIVE));
+
+  // The robot arrives, but the view of the system is not started again: nothing reached.
+  set_robot(1.0, 0.0);
+  in_cycles(
+    system_node_, [&](crom::Cycle & cycle) {gm_server_.update(cycle, system_state_);}, 5);
+  EXPECT_EQ(gm_server_.get_state(), ServerState::ACTIVE);
+
+  spin(1);
+  EXPECT_TRUE(server_is(ServerState::IDLE));
 }
 
 TEST_F(GoalManagerTestCase, simple_nav_node)
@@ -468,25 +765,22 @@ TEST_F(GoalManagerTestCase, simple_nav_node)
   ASSERT_TRUE(all_idle());
 
   // Navigation 4 : Cancel Navigation from Client
-  crom::Component planner("planner_node", "/", easynav::testing::Parameters().arguments());
-  auto goals_in = planner.connect_in<crom::nav_msgs::msg::Goals>("/goals");
   goal = goal_ahead();
   gm_client.send_goal(goal);
   spin();
   ASSERT_TRUE(navigating(gm_client, goal));
-  ASSERT_NE(goals_in.get(), nullptr);
-  ASSERT_EQ(goals_in.get()->goals.size(), 1u) << "the planner sees the goal it is going to";
+  ASSERT_EQ(told_goals().goals.size(), 1u) << "the planner sees the goal it is going to";
 
   gm_client.cancel();
   spin();
   ASSERT_TRUE(ended(gm_client, ClientState::NAVIGATION_CANCELLED, Control::CANCELLED));
 
-  // What the planner reads, /goals, must also reflect the cancellation, not just the
-  // server's internal goals: a CANCEL clears them while it is attended, before the rest
-  // of update() sees the transition, so a guard keyed off the goals alone would skip
-  // publishing and leave /goals stuck on the last non-empty value.
-  ASSERT_TRUE(goals_in.updated());
-  ASSERT_TRUE(goals_in.get()->goals.empty());
+  // What the planner reads, the NavState's "goals", must also reflect the cancellation,
+  // not just the server's internal goals: a CANCEL clears them while it is attended, before
+  // the rest of update() sees the transition, so a guard keyed off the goals alone would
+  // skip the write and leave "goals" stuck on the last non-empty value.
+  const auto nav_state_goals = told_goals();
+  ASSERT_TRUE(nav_state_goals.goals.empty());
 
   gm_client.reset();
   ASSERT_TRUE(all_idle());
@@ -669,7 +963,7 @@ TEST_F(GoalManagerTestCase, PauseAndResumeCycle)
 {
   auto & gm_client = gm_client1_;
   ASSERT_FALSE(gm_server_.is_paused());
-  ASSERT_NE(navigation_sub_.get(), nullptr);
+  ASSERT_TRUE(told().has("navigation_paused"));
   ASSERT_FALSE(told_paused());
   ASSERT_FALSE(gm_client.is_paused());
 
@@ -862,7 +1156,7 @@ TEST_F(GoalManagerInfoTest, FinalInfoOnFailure)
 
 TEST_F(GoalManagerInfoTest, MultiGoalMissionStaysActiveUntilTheLastGoal)
 {
-  crom::nav_msgs::msg::Goals goals;
+  Goals goals;
   goals.header.frame_id = "map";
   goals.goals = {goal_at(1.0, 0.0), goal_at(2.0, 0.0)};
   gm_client_.send_goals(goals);
@@ -877,6 +1171,8 @@ TEST_F(GoalManagerInfoTest, MultiGoalMissionStaysActiveUntilTheLastGoal)
   EXPECT_EQ(infos_.back().status, kActive);
   EXPECT_EQ(infos_.back().goals.goals.size(), 1u);
   EXPECT_EQ(count(kIdle), 0);
+  ASSERT_EQ(told_goals().goals.size(), 1u) << "the planner sees the goal that is left";
+  EXPECT_DOUBLE_EQ(told_goals().goals[0].pose.position.x, 2.0);
 
   // Last goal reached.
   set_robot(2.0, 0.0);
@@ -950,6 +1246,8 @@ TEST_F(GoalManagerInfoTest, MissionCancelledBeforeAnyCycleEndsIdle)
 
   spin(1);
   ASSERT_EQ(gm_server_.get_state(), ServerState::IDLE);
+  EXPECT_TRUE(server_is(ServerState::IDLE));
+  EXPECT_TRUE(told_goals().goals.empty()) << "a mission nobody saw leaves no goals";
   ASSERT_NE(gm_server_.get_goals_revision(), before) << "the request was accepted";
   ASSERT_TRUE(received(Control::ACCEPT));
   ASSERT_TRUE(received(Control::CANCELLED));
@@ -979,7 +1277,7 @@ TEST_F(GoalManagerInfoTest, GoalsRevisionIgnoresStamps)
     const auto stamp = easynav::to_stamp(at);
     x += 1.0;
     gm_client_.reset();
-    crom::nav_msgs::msg::Goals goals;
+    Goals goals;
     goals.header.frame_id = "map";
     goals.header.stamp = stamp;
     goals.goals = {goal_at(x + 100.0, 0.0)};
@@ -1005,7 +1303,7 @@ TEST_F(GoalManagerInfoTest, GoalsRevisionIgnoresStamps)
 
 TEST_F(GoalManagerInfoTest, GoalsRevisionFollowsWaypoints)
 {
-  crom::nav_msgs::msg::Goals goals;
+  Goals goals;
   goals.header.frame_id = "map";
   goals.goals = {goal_at(1.0, 0.0), goal_at(2.0, 0.0)};
   gm_client_.send_goals(goals);
@@ -1083,10 +1381,21 @@ protected:
   : GoalManagerHeightTest(Parameters().set("height_tolerance", 0.5)) {}
 };
 
-TEST_F(GoalManagerHeightTest, TheDefaultIsToldOnTheNavigationState)
+TEST_F(GoalManagerHeightTest, DefaultIsReadableInNavState)
 {
-  ASSERT_NE(navigation_sub_.get(), nullptr);
-  EXPECT_DOUBLE_EQ(navigation_sub_.get()->height_tolerance, 10000.0);
+  ASSERT_DOUBLE_EQ(told().get<double>("goal_tolerance.height"), 10000.0);
+
+  // Its line in the NavState dump stays short (DBL_MAX printed 300+ digits).
+  std::istringstream lines(told().debug_string());
+  std::string line;
+  bool found = false;
+  while (std::getline(lines, line)) {
+    if (line.rfind("goal_tolerance.height", 0) == 0) {
+      found = true;
+      EXPECT_LT(line.size(), 80u) << line;
+    }
+  }
+  EXPECT_TRUE(found);
 }
 
 TEST_F(GoalManagerHeightTest, DefaultIgnoresHeight)
@@ -1098,8 +1407,7 @@ TEST_F(GoalManagerHeightTest, DefaultIgnoresHeight)
 
 TEST_F(GoalManagerLimitedHeightTest, ConfiguredToleranceLimitsHeight)
 {
-  ASSERT_NE(navigation_sub_.get(), nullptr);
-  ASSERT_DOUBLE_EQ(navigation_sub_.get()->height_tolerance, 0.5);
+  ASSERT_DOUBLE_EQ(told().get<double>("goal_tolerance.height"), 0.5);
 
   EXPECT_FALSE(reaches_goal_at_height(3.0)) << "3 m above, tolerance 0.5 m";
 }
@@ -1140,6 +1448,9 @@ TEST_F(GoalManagerTestCase, HeldProgressDoesNotFinishGoal)
   // Feedback keeps flowing while held.
   EXPECT_TRUE(received(Control::FEEDBACK));
   EXPECT_FALSE(received(Control::FINISHED));
+  // And the rest of the navigation keeps seeing the mission.
+  EXPECT_TRUE(server_is(ServerState::ACTIVE));
+  EXPECT_EQ(told_goals().goals.size(), 1u);
 
   // The recovery gives up and aborts the mission: the client gets ERROR, never FINISHED.
   gm_server_.set_error("localization diverged");
@@ -1168,7 +1479,7 @@ TEST_F(GoalManagerTestCase, HeldProgressCanBeCancelled)
   PoseStamped goal;
   goal.header.frame_id = "map";
   goal.pose.orientation.w = 1.0;
-  crom::nav_msgs::msg::Goals goals;
+  Goals goals;
   goals.goals.push_back(goal);
   gm_client1_.send_goals(goals);
 
@@ -1196,7 +1507,7 @@ TEST_F(GoalManagerTestCase, NoControlMessageIsLostBetweenUpdates)
   gm_client1_.send_goal(goal_ahead());
 
   // One update of the manager, and nobody listens meanwhile.
-  in_cycles(system_node_, [&](crom::Cycle & cycle) {gm_server_.update(cycle);});
+  in_cycles(system_node_, [&](crom::Cycle & cycle) {update(cycle);});
   listen();
 
   std::vector<std::int64_t> rejected;
@@ -1218,7 +1529,7 @@ TEST_F(GoalManagerTestCase, NoControlMessageIsLostBetweenUpdates)
 // sides keep working.
 TEST_F(GoalManagerTestCase, MoreGoalsThanAMessageHoldsAreRefusedAndNothingBreaks)
 {
-  crom::nav_msgs::msg::Goals many;
+  Goals many;
   many.header.frame_id = "map";
   many.goals.assign(5000, goal_ahead());
   EXPECT_THROW(gm_client1_.send_goals(many), crom::Error);
@@ -1250,7 +1561,8 @@ TEST(GoalManagerClientTest, IsConnectedOnceAManagerReads)
   EXPECT_EQ(gm_client.get_state(), ClientState::IDLE);
 
   crom::Component system_node("system_node", "/", Parameters().arguments());
-  GoalManager gm_server(system_node);
+  NavState nav_state;
+  GoalManager gm_server(nav_state, system_node);
   gm_client.update();
   EXPECT_TRUE(gm_client.is_connected());
 }
