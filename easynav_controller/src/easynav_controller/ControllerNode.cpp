@@ -169,6 +169,17 @@ ControllerNode::on_configure()
   if (!controller_.configure()) {
     return false;
   }
+  // A timeout no longer than the period of the controller would expire every command.
+  const double rate = get_rt_frequency();
+  if (get_loaded_controller() != "" && std::isfinite(rate) && rate > 0.0 &&
+    cmd_timeout_ <= 1.0 / rate)
+  {
+    error(
+      "Invalid parameter: cmd_timeout = %f s must be longer than the period of controller "
+      "[%s] (%f s), or every command would time out", cmd_timeout_,
+      get_loaded_controller().c_str(), 1.0 / rate);
+    return false;
+  }
   for (const auto & controller : controller_.get_all()) {
     controller->set_robot_limits_provider(this);
   }

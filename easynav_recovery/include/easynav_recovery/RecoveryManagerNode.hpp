@@ -36,8 +36,9 @@ namespace easynav
  *
  * It loads one recovery manager plugin ("recovery_manager.plugin"; the dummy one, which does
  * nothing, unless another is configured) and runs its two updates, each in a stage of its
- * own: the real-time one in the cycles "rt" of the component, at "recovery_manager.rt_freq",
- * right before the velocity command is published, and the other in its main cycles, at
+ * own: the real-time one in the cycles "rt" of the component, in every cycle of the
+ * real-time loop, right before the velocity command is published (an emergency command is
+ * never later than one of those cycles), and the other in its main cycles, at
  * "recovery_manager.freq", after the rest of EasyNav has run.
  */
 class RecoveryManagerNode : public crom::Component
@@ -55,9 +56,6 @@ public:
   /// system node leads it): CROM runs it in order, and never during a step.
   bool on_transition(crom::Transition transition);
   ~RecoveryManagerNode();
-
-  /// @brief How often its real-time update runs: "recovery_manager.rt_freq" (Hz).
-  [[nodiscard]] double get_rt_frequency();
 
   /// @brief How often its other update runs: "recovery_manager.freq" (Hz).
   [[nodiscard]] double get_frequency();

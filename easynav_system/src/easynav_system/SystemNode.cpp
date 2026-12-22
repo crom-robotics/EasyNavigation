@@ -244,6 +244,13 @@ SystemNode::check_system_parameters()
     }
   }
 
+  // It was the system's once: said, so that the command does not go out on the other topic
+  // without anybody noticing.
+  if (param_given("use_cmd_vel_stamped")) {
+    errors.push_back(
+      "system_node.use_cmd_vel_stamped (it is controller_node.use_cmd_vel_stamped now)");
+  }
+
   for (const auto & problem : errors) {
     error("Invalid parameter: %s", problem.c_str());
   }
@@ -267,7 +274,6 @@ SystemNode::check_stage_rates()
     };
   check("localizer_node", "rt_freq", localizer_node_->get_rt_frequency(), true);
   check("controller_node", "rt_freq", controller_node_->get_rt_frequency(), true);
-  check("recovery_node", "rt_freq", recovery_node_->get_rt_frequency(), true);
   check("localizer_node", "freq", localizer_node_->get_frequency(), false);
   check("maps_manager_node", "freq", maps_manager_node_->get_frequency(), false);
   check("planner_node", "freq", planner_node_->get_frequency(), false);
@@ -308,11 +314,12 @@ SystemNode::add_rt_stages(crom::Loop & loop)
     [&](crom::Cycle & cycle) {
       controller.cycle_rt(cycle);
     }).cycle(kRealTimeCycle).hz(controller.get_rt_frequency());
-  // The recovery system may take over or override the command before it is published.
+  // The recovery system may take over or override the command before it is published: in
+  // every cycle, so that an emergency command is never later than one of them.
   loop.add(
     recovery, crom::Inputs(), [&](crom::Cycle & cycle) {
       recovery.cycle_rt(cycle);
-    }).cycle(kRealTimeCycle).hz(recovery.get_rt_frequency());
+    }).cycle(kRealTimeCycle);
   // Selected, smoothed within the robot limits, and published.
   loop.add(
     controller, crom::Inputs(), [&](crom::Cycle & cycle) {

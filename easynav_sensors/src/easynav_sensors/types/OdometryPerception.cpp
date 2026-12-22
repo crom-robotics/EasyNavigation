@@ -40,6 +40,22 @@ void OdometryPerceptionHandler::on_initialize()
 
   // Read in the real-time cycle: nothing happens when a message arrives.
   odom_in_.emplace(get_component().connect_in<crom::nav_msgs::msg::Odometry>(topic));
+
+  // Given to the rest of EasyNav too, if asked for: what was a key of the NavState.
+  const std::string key = parameter("nav_state_key", "");
+  odom_out_.reset();
+  if (!key.empty()) {
+    const std::string out = key == kRobotPoseKey ? kRobotPoseTopic : key;
+    if (out == topic) {
+      throw std::runtime_error(
+              "Sensor [" + get_sensor_name() + "] would give its odometry on [" + topic +
+              "], the topic it reads it from: 'nav_state_key' must be another one");
+    }
+    // Written from the real-time cycle: bounded, so reserved whole.
+    odom_out_.emplace(
+      get_component().connect_out<crom::nav_msgs::msg::Odometry>(
+        out, crom::Options::with_capacity(kOdometryCapacity).as_fixed()));
+  }
 }
 
 void OdometryPerceptionHandler::cycle_rt(
@@ -52,6 +68,9 @@ void OdometryPerceptionHandler::cycle_rt(
       perception_data_->frame_id = msg->header.frame_id;
       perception_data_->data = *msg;
       perception_data_->valid = true;
+      if (odom_out_) {
+        odom_out_->set(*msg);
+      }
     }
   }
   perception_data_->new_data = false;

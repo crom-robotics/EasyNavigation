@@ -255,6 +255,8 @@ TEST_F(SystemNodeTest, ParametersThatMakeNoSenseAreAllToldAndNothingRuns)
     {dummies().set("robot_geometry.radius", -0.1), "Invalid parameter: robot_geometry.radius"},
     {dummies().set("robot_geometry.footprint", two_points), "robot_geometry.footprint (4 values"},
     {dummies().set("robot_geometry.footprint", odd), "robot_geometry.footprint (7 values"},
+    {dummies().set("use_cmd_vel_stamped", true),
+      "it is controller_node.use_cmd_vel_stamped now"},
   };
   for (const auto & item : cases) {
     SystemNode system(arguments(item.parameters));
@@ -294,7 +296,7 @@ TEST_F(SystemNodeTest, ItRunsItsThreeLoopsWithEveryStageAtItsRate)
   for (const std::string override : {"planner_node:dummy.freq:=10.0",
       "maps_manager_node:dummy.freq:=20.0", "localizer_node:dummy.freq:=50.0",
       "localizer_node:dummy.rt_freq:=50.0", "controller_node:dummy.rt_freq:=25.0",
-      "recovery_node:recovery_manager.freq:=10.0", "recovery_node:recovery_manager.rt_freq:=100.0"})
+      "recovery_node:recovery_manager.freq:=10.0"})
   {
     with_rates.push_back("-p");
     with_rates.push_back(override);
@@ -340,8 +342,9 @@ TEST_F(SystemNodeTest, ItRunsItsThreeLoopsWithEveryStageAtItsRate)
   // contract), and every one of its cycles is held.
   EXPECT_EQ(rt[2].steps, 0u);
   EXPECT_NEAR(static_cast<double>(rt[2].held), 25.0 * seconds, 5.0);
-  EXPECT_NEAR(static_cast<double>(rt[3].steps), 100.0 * seconds, 5.0);
-  EXPECT_NEAR(static_cast<double>(rt[4].steps), 100.0 * seconds, 5.0);
+  // The recovery system and the command, in every cycle of the loop: nothing to configure.
+  EXPECT_NEAR(static_cast<double>(rt[3].steps), static_cast<double>(rt[0].steps), 2.0);
+  EXPECT_NEAR(static_cast<double>(rt[4].steps), static_cast<double>(rt[0].steps), 2.0);
   EXPECT_FALSE(result.rt.whole.realtime.has_value()) << "it was not asked for";
 
   // And when it ends, EasyNav is over.

@@ -35,12 +35,6 @@ RecoveryManagerNode::~RecoveryManagerNode()
 }
 
 double
-RecoveryManagerNode::get_rt_frequency()
-{
-  return param(std::string(kManagerName) + ".rt_freq", 10.0).get();
-}
-
-double
 RecoveryManagerNode::get_frequency()
 {
   return param(std::string(kManagerName) + ".freq", 10.0).get();

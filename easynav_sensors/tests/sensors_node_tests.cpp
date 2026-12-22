@@ -325,6 +325,89 @@ TEST_F(SensorsNodeTest, OdometryIsKeptAsItIs)
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
 }
 
+TEST_F(SensorsNodeTest, OdometryStaysInItsHandlerUnlessAskedFor)
+{
+  SensorsNode node(
+    Parameters().set("sensors", std::vector<std::string>{"wheels"})
+    .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry").arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  auto odometry = driver_.connect_out<crom::nav_msgs::msg::Odometry>("odom");
+  auto pose = driver_.connect_in<crom::nav_msgs::msg::Odometry>("odometry/filtered");
+  crom::nav_msgs::msg::Odometry odom;
+  odom.header.stamp = easynav::to_stamp(driver_.now());
+  odometry.set(odom);
+  cycle_rt(node);
+  EXPECT_EQ(pose.get(), nullptr);
+  EXPECT_FALSE(pose.has_writer());
+}
+
+TEST_F(SensorsNodeTest, OdometryThatIsALocalizationIsGivenAsTheRobotPose)
+{
+  // What "nav_state_key: robot_pose" was: the sensor in the place of the localizer.
+  SensorsNode node(
+    Parameters().set("sensors", std::vector<std::string>{"wheels"})
+    .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry")
+    .set("wheels.nav_state_key", "robot_pose").arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  auto odometry = driver_.connect_out<crom::nav_msgs::msg::Odometry>("odom");
+  auto pose = driver_.connect_in<crom::nav_msgs::msg::Odometry>("odometry/filtered");
+
+  // Nothing arrived: nothing given.
+  cycle_rt(node);
+  EXPECT_EQ(pose.get(), nullptr);
+
+  crom::nav_msgs::msg::Odometry odom;
+  odom.header.frame_id = "map";
+  odom.child_frame_id = "base_footprint";
+  odom.header.stamp = easynav::to_stamp(driver_.now());
+  odom.pose.pose.position.x = 1.25;
+  odom.pose.covariance[0] = 0.5;
+  odom.twist.twist.linear.x = 0.3;
+  odometry.set(odom);
+  cycle_rt(node);
+  ASSERT_NE(pose.get(), nullptr);
+  EXPECT_EQ(*pose.get(), odom) << "as it arrived";
+
+  // Given once per message: its age stays that of the data, and a dead driver is seen.
+  cycle_rt(node);
+  EXPECT_FALSE(pose.updated());
+  odom.pose.pose.position.x = 1.5;
+  odom.header.stamp = easynav::to_stamp(driver_.now());
+  odometry.set(odom);
+  cycle_rt(node);
+  ASSERT_TRUE(pose.updated());
+  EXPECT_DOUBLE_EQ(pose.get()->pose.pose.position.x, 1.5);
+}
+
+TEST_F(SensorsNodeTest, OdometryCanBeGivenOnAnyTopicButNotTheOneItComesFrom)
+{
+  SensorsNode node(
+    Parameters().set("sensors", std::vector<std::string>{"wheels"})
+    .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry")
+    .set("wheels.nav_state_key", "wheel_odometry").arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  auto odometry = driver_.connect_out<crom::nav_msgs::msg::Odometry>("odom");
+  auto given = driver_.connect_in<crom::nav_msgs::msg::Odometry>("wheel_odometry");
+  crom::nav_msgs::msg::Odometry odom;
+  odom.header.stamp = easynav::to_stamp(driver_.now());
+  odom.pose.pose.position.y = -2.0;
+  odometry.set(odom);
+  cycle_rt(node);
+  ASSERT_NE(given.get(), nullptr);
+  EXPECT_DOUBLE_EQ(given.get()->pose.pose.position.y, -2.0);
+
+  easynav::testing::LogCapture log;
+  SensorsNode loop(
+    Parameters().set("sensors", std::vector<std::string>{"wheels"})
+    .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry")
+    .set("wheels.nav_state_key", "odom").arguments());
+  EXPECT_FALSE(easynav::make_transition(loop, crom::Transition::Configure));
+  EXPECT_EQ(log.count({"the topic it reads it from"}, "ERROR"), 1u);
+}
+
 TEST_F(SensorsNodeTest, SensorsOfAGroupPublishOnTheTopicOfTheGroup)
 {
   SensorsNode node(

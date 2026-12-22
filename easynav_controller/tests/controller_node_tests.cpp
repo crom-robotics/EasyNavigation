@@ -147,6 +147,27 @@ TEST_F(ControllerNodeTest, TheRobotLimitsAreItsParameters)
   EXPECT_FALSE(plain.is_robot_limit_configured("max_linear_vel"));
 }
 
+TEST_F(ControllerNodeTest, ATimeoutNoLongerThanThePeriodOfTheControllerIsRefused)
+{
+  // At 10 Hz a command comes every 0.1 s: a timeout of that, or less, would expire them all.
+  for (const double timeout : {0.05, 0.1}) {
+    easynav::testing::LogCapture log;
+    ControllerNode node(
+      with_controller().set("dummy.rt_freq", 10.0).set("cmd_timeout", timeout).arguments());
+    EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure)) << timeout;
+    EXPECT_EQ(node.state(), State::Unconfigured);
+    EXPECT_EQ(node.get_loaded_controller(), "") << "nothing is left loaded";
+    EXPECT_EQ(log.count({"cmd_timeout", "longer than the period of controller [dummy]"}, "ERROR"),
+      1u);
+  }
+  ControllerNode longer(
+    with_controller().set("dummy.rt_freq", 10.0).set("cmd_timeout", 0.11).arguments());
+  EXPECT_TRUE(easynav::make_transition(longer, crom::Transition::Configure));
+  // Without a controller there is no period to compare with.
+  ControllerNode none(Parameters().set("cmd_timeout", 0.001).arguments());
+  EXPECT_TRUE(easynav::make_transition(none, crom::Transition::Configure));
+}
+
 TEST_F(ControllerNodeTest, LimitsThatMakeNoSenseRefuseTheConfiguration)
 {
   for (const auto & [name, value] : std::vector<std::pair<std::string, double>>{
@@ -329,7 +350,8 @@ TEST_F(ControllerNodeTest, TakeoverAndOverrideArriveOnTheirTopicsEachOnce)
   auto takeover = robot_.connect_out<TwistStamped>(easynav::kTakeoverVelocityTopic);
   auto override_out = robot_.connect_out<TwistStamped>(easynav::kOverrideVelocityTopic);
   auto node = active(
-    with_controller().set("cmd_timeout", 0.05).set("robot_limits.max_linear_acc", 1000.0)
+    with_controller().set("dummy.rt_freq", 100.0).set("cmd_timeout", 0.05)
+    .set("robot_limits.max_linear_acc", 1000.0)
     .set("robot_limits.max_linear_decel", 1000.0));
 
   // A takeover, renewed in every cycle as the recovery does, wins over the controller.
@@ -398,7 +420,8 @@ TEST_F(ControllerNodeTest, WhenNobodyRenewsTheCommandTheRobotIsBraked)
   std::this_thread::sleep_for(1100ms);
   easynav::testing::LogCapture log;
   auto node = active(
-    with_controller().set("cmd_timeout", 0.05).set("robot_limits.max_linear_acc", 1000.0)
+    with_controller().set("dummy.rt_freq", 100.0).set("cmd_timeout", 0.05)
+    .set("robot_limits.max_linear_acc", 1000.0)
     .set("robot_limits.max_linear_decel", 1000.0));
   auto published = run(
     *node, 300, [&](crom::Cycle & cycle) {

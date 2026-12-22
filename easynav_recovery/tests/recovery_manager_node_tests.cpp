@@ -134,15 +134,12 @@ TEST_F(RecoveryManagerNodeTest, ConfiguredAgainItIsANewInstance)
   EXPECT_EQ(dummy_manager(node)->get_update_count(), 0u);
 }
 
-TEST_F(RecoveryManagerNodeTest, ItsRatesAreThoseOfTheRecoveryManager)
+TEST_F(RecoveryManagerNodeTest, ItsRateIsThatOfTheRecoveryManager)
 {
+  // The update that is not real-time: the real-time one runs in every real-time cycle.
   RecoveryManagerNode by_default(Parameters().arguments());
-  EXPECT_DOUBLE_EQ(by_default.get_rt_frequency(), 10.0);
   EXPECT_DOUBLE_EQ(by_default.get_frequency(), 10.0);
-  RecoveryManagerNode node(
-    Parameters().set("recovery_manager.rt_freq", 50.0).set("recovery_manager.freq", 1.0)
-    .arguments());
-  EXPECT_DOUBLE_EQ(node.get_rt_frequency(), 50.0);
+  RecoveryManagerNode node(Parameters().set("recovery_manager.freq", 1.0).arguments());
   EXPECT_DOUBLE_EQ(node.get_frequency(), 1.0);
   RecoveryManagerNode wrong(Parameters().set("recovery_manager.freq", -1.0).arguments());
   EXPECT_FALSE(easynav::make_transition(wrong,

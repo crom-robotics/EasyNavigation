@@ -70,9 +70,22 @@ public:
 ///
 /// This class provides methods to register subscriptions to odometry topics and update
 /// OdometryPerception objects.
+///
+/// With "<sensor>.nav_state_key" the odometry is also given to the rest of EasyNav as it
+/// arrives, on the topic of that name: "robot_pose" is "odometry/filtered", the robot pose,
+/// so that a source of odometry that is already a localization takes the place of the
+/// localizer plugin. Without it, the odometry stays in the handler.
 class OdometryPerceptionHandler : public PerceptionHandler
 {
 public:
+  /// @brief The value of "nav_state_key" that means the robot pose, and its topic.
+  static constexpr char kRobotPoseKey[] = "robot_pose";
+  static constexpr char kRobotPoseTopic[] = "odometry/filtered";
+  /// @brief The room of the topic it gives the odometry on: a pose, a twist, their
+  /// covariances and the names of two frames.
+  static constexpr std::size_t kOdometryCapacity = 2048;
+
+
   /// \brief Optional post-initialization hook for subclasses.
   /// Here, the handler must reserve memory to store the perception data
   /// and create any Subscription or similar objects to read the data.
@@ -92,6 +105,9 @@ private:
   /// \brief pointer to the subscription object
   // Read in the real-time cycle: no callbacks.
   std::optional<crom::In<crom::nav_msgs::msg::Odometry>> odom_in_;
+
+  // Where the odometry is given as it arrives, if anywhere ("nav_state_key").
+  std::optional<crom::Out<crom::nav_msgs::msg::Odometry>> odom_out_;
 };
 
 /**
