@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <memory>
@@ -113,7 +114,9 @@ public:
   template<typename T>
   void set(const std::string & key, const T & value)
   {
-    entry_to_write<T>(key).publish(
+    TypedEntry<T> & entry = entry_to_write<T>(key);
+    const bool first = !entry.set.load();
+    entry.publish(
       [&](Slot<T> & slot) {
         slot.pointer.reset();
         if (slot.value) {
@@ -123,6 +126,7 @@ public:
         }
       });
     wrote(key);
+    if (first) {keys_changed();}
   }
 
   /// @brief Sets the value of `key` to the object `value` points to, without a copy.
@@ -131,9 +135,11 @@ public:
   template<typename T>
   void set(const std::string & key, const std::shared_ptr<T> value)
   {
-    entry_to_write<std::remove_const_t<T>>(key).publish(
-      [&](Slot<std::remove_const_t<T>> & slot) {slot.pointer = value;});
+    TypedEntry<std::remove_const_t<T>> & entry = entry_to_write<std::remove_const_t<T>>(key);
+    const bool first = !entry.set.load();
+    entry.publish([&](Slot<std::remove_const_t<T>> & slot) {slot.pointer = value;});
     wrote(key);
+    if (first) {keys_changed();}
   }
 
   /// @brief The value of `key`: the same one until begin_cycle(), whoever sets it meanwhile.
@@ -185,10 +191,16 @@ public:
     return keys;
   }
 
+  /// @brief A number that changes when a key gets its first value or a group changes, and
+  /// only then: who keeps the keys of keys_of() or of a group looks them up again when it
+  /// does, not in every cycle. Reading it takes no lock.
+  [[nodiscard]] std::uint64_t keys_version() const {return state_->keys_version.load();}
+
   /// @brief Makes `group_key` the group of `keys`: get_group() gives their values together.
   void set_group(const std::string & group_key, const std::vector<std::string> & keys)
   {
     state_->index.with([&](Index & index) {index.groups[group_key] = keys;});
+    keys_changed();
   }
 
   /// @brief Adds `key` to the group `group_key` (made if missing). Nothing if it is there.
@@ -201,6 +213,7 @@ public:
           members.push_back(key);
         }
       });
+    keys_changed();
   }
 
   /// @brief Whether there is a group `group_key`.
@@ -218,6 +231,20 @@ public:
         const auto it = index.groups.find(group_key);
         return it == index.groups.end() ? std::vector<std::string>() : it->second;
       });
+  }
+
+  /// @brief The names of the groups there are, sorted.
+  [[nodiscard]] std::vector<std::string> get_group_names() const
+  {
+    std::vector<std::string> names = state_->index.with(
+      [&](Index & index) {
+        std::vector<std::string> found;
+        found.reserve(index.groups.size());
+        for (const auto & group : index.groups) {found.push_back(group.first);}
+        return found;
+      });
+    std::sort(names.begin(), names.end());
+    return names;
   }
 
   /// @brief The values of the keys of the group `group_key`, in its order.
@@ -394,7 +421,11 @@ private:
   struct State
   {
     crom::Guarded<Index> index {"nav_state", Index{}};
+    std::atomic<std::uint64_t> keys_version {0};  // See keys_version().
   };
+
+  // After the change, so that who sees the new number sees what changed.
+  void keys_changed() {state_->keys_version.fetch_add(1);}
 
   // A key as this view has it: its entry, its reader, and the value it keeps this cycle.
   struct Seen

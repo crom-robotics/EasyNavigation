@@ -270,6 +270,7 @@ TEST(NavStateTest, GroupsGiveTheValuesOfTheirKeysTogether)
   state.set("scan.back", 2);
   EXPECT_FALSE(state.has_group("scans"));
   EXPECT_TRUE(state.get_group_keys("scans").empty());
+  EXPECT_TRUE(state.get_group_names().empty());
   EXPECT_EQ(
     thrown_by([&] {(void)state.get_group<int>("scans");}),
     "Group key not found in get_group: scans");
@@ -279,6 +280,9 @@ TEST(NavStateTest, GroupsGiveTheValuesOfTheirKeysTogether)
   state.add_to_group("clouds", "cloud.top");
   EXPECT_TRUE(state.has_group("scans"));
   EXPECT_EQ(state.get_group_keys("scans"), (std::vector<std::string>{"scan.front", "scan.back"}));
+  // Every group there is, by name, also for another view of the state.
+  EXPECT_EQ(state.get_group_names(), (std::vector<std::string>{"clouds", "scans"}));
+  EXPECT_EQ(state.view("reader").get_group_names().size(), 2u);
   const auto scans = state.get_group<int>("scans");
   ASSERT_EQ(scans.size(), 2u);
   EXPECT_EQ(*scans[0], 1);
@@ -290,6 +294,53 @@ TEST(NavStateTest, GroupsGiveTheValuesOfTheirKeysTogether)
   EXPECT_NE(wrong.find("Type mismatch"), std::string::npos);
   EXPECT_EQ(state.keys_of<int>(), (std::vector<std::string>{"scan.back", "scan.front"}));
   EXPECT_TRUE(state.keys_of<double>().empty());
+}
+
+TEST(NavStateTest, TheVersionOfTheKeysChangesOnlyWhenTheKeysOrTheGroupsDo)
+{
+  NavState state;
+  NavState writer = state.view("writer");
+  NavState reader = state.view("reader");
+  std::uint64_t last = reader.keys_version();
+  const auto changed = [&] {
+      const std::uint64_t now = reader.keys_version();
+      const bool different = now != last;
+      last = now;
+      return different;
+    };
+  EXPECT_FALSE(changed());
+  // The first value of a key, by copy or by pointer; not the following ones.
+  writer.set("a", 1);
+  EXPECT_TRUE(changed());
+  EXPECT_EQ(reader.keys_of<int>(), (std::vector<std::string>{"a"})) << "seen with the change";
+  for (int i = 0; i < 5; ++i) {
+    writer.set("a", i);
+  }
+  EXPECT_FALSE(changed());
+  writer.set("b", std::make_shared<int>(2));
+  EXPECT_TRUE(changed());
+  writer.set("b", std::make_shared<int>(3));
+  writer.set("b", 4);
+  EXPECT_FALSE(changed());
+  // Reading changes nothing, nor a set that is refused.
+  (void)reader.get<int>("a");
+  (void)reader.has("zzz");
+  (void)reader.keys_of<int>();
+  EXPECT_THROW(reader.set("a", 9), std::runtime_error);
+  EXPECT_THROW(writer.set("a", 9.5), std::runtime_error);
+  EXPECT_FALSE(changed());
+  // The groups: made, added to, set again.
+  writer.set_group("numbers", {"a"});
+  EXPECT_TRUE(changed());
+  writer.add_to_group("numbers", "b");
+  EXPECT_TRUE(changed());
+  writer.add_to_group("others", "c");
+  EXPECT_TRUE(changed());
+  writer.set_group("numbers", {});
+  EXPECT_TRUE(changed());
+  // The same number for every view of the state, and its own for another state.
+  EXPECT_EQ(state.keys_version(), writer.keys_version());
+  EXPECT_EQ(NavState().keys_version(), 0u);
 }
 
 TEST(NavStateTest, ItShowsEveryKeySortedWithThePrinterOfItsType)
