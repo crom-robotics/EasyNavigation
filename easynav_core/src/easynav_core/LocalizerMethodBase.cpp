@@ -68,10 +68,12 @@ LocalizerMethodBase::check_last_known_pose(const NavState & nav_state)
 void
 LocalizerMethodBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_state)
 {
-  check_last_known_pose(nav_state);
+  // Asked for outside the try: a plugin that was not initialized is always an error.
+  const crom::SpanName & span = update_rt_span();
   const CycleInProgress in_progress(cycle);
+  check_last_known_pose(nav_state);
   try {
-    auto traced = cycle.span(update_rt_span());
+    auto traced = cycle.span(span);
     update_rt(nav_state);
   } catch (const std::exception & e) {
     // A faulty plugin must not bring down EasyNav.
@@ -92,10 +94,12 @@ LocalizerMethodBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_stat
 void
 LocalizerMethodBase::internal_update(crom::Cycle & cycle, NavState & nav_state)
 {
-  check_last_known_pose(nav_state);
+  // Asked for outside the try: a plugin that was not initialized is always an error.
+  const crom::SpanName & span = update_span();
   const CycleInProgress in_progress(cycle);
+  check_last_known_pose(nav_state);
   try {
-    auto traced = cycle.span(update_span());
+    auto traced = cycle.span(span);
     update(nav_state);
   } catch (const std::exception & e) {
     // A faulty plugin must not bring down EasyNav.

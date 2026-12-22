@@ -19,6 +19,7 @@
 #define EASYNAV_CORE__METHODBASE_HPP_
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 

@@ -18,7 +18,6 @@
 #ifndef EASYNAV_CORE__CONTROLLERMETHODBASE_HPP_
 #define EASYNAV_CORE__CONTROLLERMETHODBASE_HPP_
 
-#include <optional>
 #include <string>
 
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
@@ -33,7 +32,8 @@ namespace easynav
 /**
  * @class ControllerMethodBase
  * @brief Base class for control methods: they compute the velocity command of each
- * real-time cycle, which they give to their node (set_command()), at "<plugin>.rt_freq".
+ * real-time cycle, at "<plugin>.rt_freq", and leave it in the navigation state as "cmd_vel"
+ * (geometry_msgs/TwistStamped).
  */
 class ControllerMethodBase : public MethodBase
 {

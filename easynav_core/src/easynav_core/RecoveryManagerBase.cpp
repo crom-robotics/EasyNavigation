@@ -15,14 +15,15 @@
 /// \file
 /// \brief Implementation of RecoveryManagerBase.
 
+#include <chrono>
 #include <exception>
 #include <memory>
-#include <stdexcept>
 #include <string>
+#include <vector>
 
+#include "easynav_common/Cycles.hpp"
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
-#include "easynav_common/Cycles.hpp"
 #include "easynav_core/RecoveryManagerBase.hpp"
 #include "easynav_core/VelocityCommand.hpp"
 
@@ -35,8 +36,10 @@ void
 RecoveryManagerBase::internal_update(crom::Cycle & cycle, NavState & nav_state)
 {
   const CycleInProgress in_progress(cycle);
+  // Asked for outside the try: a plugin that was not initialized is always an error.
+  const crom::SpanName & span = update_span();
   try {
-    auto traced = cycle.span(update_span());
+    auto traced = cycle.span(span);
     update(nav_state);
   } catch (const std::exception & e) {
     static crom::Throttle rarely(1s);
@@ -52,8 +55,10 @@ bool
 RecoveryManagerBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_state)
 {
   const CycleInProgress in_progress(cycle);
+  // Asked for outside the try: a plugin that was not initialized is always an error.
+  const crom::SpanName & span = update_rt_span();
   try {
-    auto traced = cycle.span(update_rt_span());
+    auto traced = cycle.span(span);
     return update_rt(nav_state);
   } catch (const std::exception & e) {
     static crom::Throttle rarely(1s);

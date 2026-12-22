@@ -67,8 +67,10 @@ void propose(
 std::optional<crom::geometry_msgs::msg::TwistStamped> peek(
   const NavState & nav_state, VelocitySource source);
 
-/// @brief The command `source` proposed and nobody took yet, if any, taking it. Only for
-/// the node that publishes the command: the controller node.
+/// @brief The command `source` proposed and nobody took yet, if any, taking it: it is not
+/// given again, in this cycle of the view or later. Only for the node that publishes the
+/// command, the controller node.
+/// @throws std::runtime_error For a view of another node than the one that first took.
 std::optional<crom::geometry_msgs::msg::TwistStamped> take(
   NavState & nav_state, VelocitySource source);
 

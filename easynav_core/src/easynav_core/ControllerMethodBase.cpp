@@ -12,14 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <chrono>
 #include <exception>
 #include <string>
 
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
 
+#include "easynav_common/Cycles.hpp"
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
-#include "easynav_common/Cycles.hpp"
 #include "easynav_core/ControllerMethodBase.hpp"
 
 namespace easynav
@@ -99,8 +100,10 @@ ControllerMethodBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_sta
 {
   bool failed = false;
   const CycleInProgress in_progress(cycle);
+  // Asked for outside the try: a plugin that was not initialized is always an error.
+  const crom::SpanName & span = update_rt_span();
   try {
-    auto traced = cycle.span(update_rt_span());
+    auto traced = cycle.span(span);
     update_rt(nav_state);
   } catch (const std::exception & e) {
     // A faulty plugin must not bring down EasyNav.
@@ -119,7 +122,7 @@ ControllerMethodBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_sta
     failed = true;
   }
   if (failed) {
-    // No valid command: stop the robot rather than leave the last one.
+    // No valid command: stop the robot rather than leave what the plugin wrote, or the last.
     crom::geometry_msgs::msg::TwistStamped zero_speed;
     zero_speed.header.stamp = to_stamp(cycle.now());
     zero_speed.header.frame_id = get_tf_info().robot_frame;

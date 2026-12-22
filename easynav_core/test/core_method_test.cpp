@@ -30,19 +30,27 @@
 #include "crom/nav_msgs/msg/odometry.hpp"
 #include "crom/nav_msgs/msg/path.hpp"
 
+#include "easynav_common/Cycles.hpp"
+#include "easynav_common/NodeNavState.hpp"
 #include "easynav_common/RobotGeometry.hpp"
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/ControllerMethodBase.hpp"
 #include "easynav_core/LocalizerMethodBase.hpp"
 #include "easynav_core/MapsManagerBase.hpp"
 #include "easynav_core/PlannerMethodBase.hpp"
 
+using easynav::NavState;
 using easynav::testing::in_cycles;
 using easynav::testing::LogCapture;
 using easynav::testing::Parameters;
+
+using Odometry = crom::nav_msgs::msg::Odometry;
+using Path = crom::nav_msgs::msg::Path;
+using TwistStamped = crom::geometry_msgs::msg::TwistStamped;
 
 namespace
 {
@@ -56,6 +64,22 @@ void act(Does does, const std::string & where)
   if (does == Does::THROW_OTHER) {throw 42;}  // NOLINT: not a std::exception, on purpose
 }
 
+// What an update saw of the cycle it ran in.
+struct SeenCycle
+{
+  void look()
+  {
+    in_cycle = easynav::in_cycle();
+    cycle = &easynav::MethodBase::cycle();
+    now = cycle->now();
+    number = cycle->number();
+  }
+  bool in_cycle {false};
+  const crom::Cycle * cycle {nullptr};
+  crom::Time now;
+  std::uint64_t number {0};
+};
+
 class MockMethod : public easynav::MethodBase
 {
 public:
@@ -66,6 +90,8 @@ public:
     count = parameter("count", 3);
     label = parameter("label", "plain");
     weights = parameter("weights", std::vector<double>{1.0, 2.0});
+    frames = easynav::get_tf_info();
+    cycle_at_initialize = easynav::in_cycle();
   }
 
   using MethodBase::get_robot_geometry;
@@ -77,6 +103,8 @@ public:
   std::int64_t count {0};
   std::string label;
   std::vector<double> weights;
+  easynav::TFInfo frames;
+  bool cycle_at_initialize {true};
 };
 
 class TestLocalizer : public easynav::LocalizerMethodBase
@@ -84,53 +112,52 @@ class TestLocalizer : public easynav::LocalizerMethodBase
 public:
   Does does {Does::WORK};
   bool throw_on_last_known_pose {false};
-  int updates {0}, updates_rt {0};
+  // How long handing the last known pose takes.
+  std::chrono::milliseconds last_known_takes {0};
+  std::atomic<int> updates {0}, updates_rt {0};
   std::vector<crom::geometry_msgs::msg::PoseWithCovarianceStamped> last_known;
-  // What had already run when the last known pose was handed.
+  // What had already run when the last known pose was handed, and whether it ran in a cycle.
   int updates_before_last_known {-1};
-  crom::Time now;
-  // The poses its updates give, before they do what `does` says.
-  std::optional<crom::nav_msgs::msg::Odometry> gives_rt, gives;
-
-  using LocalizerMethodBase::set_pose;
+  bool last_known_in_cycle {false};
+  std::atomic<bool> last_known_done {false};
+  std::atomic<bool> updated_before_last_known_done {false};
+  SeenCycle seen_rt, seen;
+  // The poses its updates leave, before they do what `does` says.
+  std::optional<Odometry> gives_rt, gives;
 
 protected:
-  void update_rt(crom::Cycle & cycle) override
+  void update_rt(NavState & nav_state) override
   {
+    record();
     ++updates_rt;
-    now = cycle.now();
-    if (gives_rt) {set_pose(*gives_rt);}
+    seen_rt.look();
+    if (gives_rt) {nav_state.set("robot_pose", *gives_rt);}
     act(does, "update_rt");
   }
 
-  void update(crom::Cycle &) override
+  void update(NavState & nav_state) override
   {
+    record();
     ++updates;
-    if (gives) {set_pose(*gives);}
+    seen.look();
+    if (gives) {nav_state.set("robot_pose", *gives);}
     act(does, "update");
   }
 
   void on_last_known_pose(const crom::geometry_msgs::msg::PoseWithCovarianceStamped & pose) override
   {
     updates_before_last_known = updates + updates_rt;
+    last_known_in_cycle = easynav::in_cycle();
     last_known.push_back(pose);
+    std::this_thread::sleep_for(last_known_takes);
+    last_known_done = true;
     if (throw_on_last_known_pose) {throw std::runtime_error("no use for it");}
   }
-};
 
-class TestPlanner : public easynav::PlannerMethodBase
-{
-public:
-  Does does {Does::WORK};
-  int updates {0};
-  std::optional<crom::nav_msgs::msg::Path> gives;  // Given before it does what `does` says.
-
-protected:
-  void update(crom::Cycle &) override
+private:
+  void record()
   {
-    ++updates;
-    if (gives) {set_path(*gives);}
-    act(does, "update");
+    if (!last_known.empty() && !last_known_done) {updated_before_last_known_done = true;}
   }
 };
 
@@ -139,11 +166,43 @@ class TestMapsManager : public easynav::MapsManagerBase
 public:
   Does does {Does::WORK};
   int updates {0};
+  SeenCycle seen;
 
 protected:
-  void update(crom::Cycle &) override
+  void update(NavState & nav_state) override
   {
     ++updates;
+    seen.look();
+    nav_state.set("map", updates);
+    act(does, "update");
+  }
+};
+
+class TestPlanner : public easynav::PlannerMethodBase
+{
+public:
+  Does does {Does::WORK};
+  // Fails in the updates whose number (from 1) is odd.
+  bool flaky {false};
+  int updates {0};
+  SeenCycle seen;
+  std::optional<Path> gives;  // Left before it does what `does` says.
+  // Another plugin it runs inside its own update, as a part of it, and what it saw after.
+  TestMapsManager * part {nullptr};
+  SeenCycle seen_after_part;
+
+protected:
+  void update(NavState & nav_state) override
+  {
+    ++updates;
+    seen.look();
+    if (part != nullptr) {
+      part->internal_update(cycle(), nav_state);
+      seen_after_part.look();
+    }
+    if (flaky && updates % 2 == 1) {throw std::runtime_error("flaky");}
+    if (flaky) {nav_state.set("ok", nav_state.has("ok") ? nav_state.get<int>("ok") + 1 : 1);}
+    if (gives) {nav_state.set("path", *gives);}
     act(does, "update");
   }
 };
@@ -156,18 +215,22 @@ public:
   int fail_every {0};
   int updates {0};
   bool gives_nothing {false};
+  double speed {0.4};
+  SeenCycle seen;
 
   using ControllerMethodBase::get_deprecated_parameter;
 
 protected:
-  void update_rt(crom::Cycle & cycle) override
+  void update_rt(NavState & nav_state) override
   {
     ++updates;
+    seen.look();
     if (gives_nothing) {return;}
-    crom::geometry_msgs::msg::TwistStamped cmd;
-    cmd.header.stamp = easynav::to_stamp(cycle.now());
-    cmd.twist.linear.x = 0.4;
-    set_command(cmd);
+    TwistStamped cmd;
+    cmd.header.stamp = easynav::to_stamp(cycle().now());
+    cmd.header.frame_id = "plugin";
+    cmd.twist.linear.x = speed;
+    nav_state.set("cmd_vel", cmd);
     if (fail_every > 0 && updates % fail_every == 0) {throw std::runtime_error("no solution");}
     act(does, "update_rt");
   }
@@ -188,9 +251,9 @@ public:
   std::set<std::string> configured;
 };
 
-crom::nav_msgs::msg::Odometry pose_at(double x, double y, const std::string & frame = "map")
+Odometry pose_at(double x, double y, const std::string & frame = "map")
 {
-  crom::nav_msgs::msg::Odometry odom;
+  Odometry odom;
   odom.header.frame_id = frame;
   odom.pose.pose.position.x = x;
   odom.pose.pose.position.y = y;
@@ -207,7 +270,10 @@ protected:
   {
     easynav::set_tf_info(easynav::TFInfo());
     easynav::RobotGeometryRegistry::getInstance()->set_geometry(easynav::RobotGeometry{});
+    nav_state_.use(state_);
   }
+
+  void TearDown() override {easynav::set_tf_info(easynav::TFInfo());}
 
   // A component of the test, with the parameters it is given.
   crom::Component & node(const Parameters & parameters = Parameters())
@@ -218,12 +284,26 @@ protected:
     return *nodes_.back();
   }
 
+  // What the rest of EasyNav reads of `key` now.
+  template<typename T>
+  const T & now_in_state(const std::string & key)
+  {
+    outside_.begin_cycle();
+    return outside_.get<T>(key);
+  }
+
+  bool now_has(const std::string & key)
+  {
+    outside_.begin_cycle();
+    return outside_.has(key);
+  }
+
   easynav::testing::Domain domain_;
   std::vector<std::unique_ptr<crom::Component>> nodes_;
-  // What was published as the robot's pose, by a localizer that was there before.
-  crom::Component localizer_node_ {"localizer_node", "/", Parameters().arguments()};
-  crom::Out<crom::nav_msgs::msg::Odometry> pose_out_ {
-    localizer_node_.connect_out<crom::nav_msgs::msg::Odometry>("/odometry/filtered")};
+  // The navigation state, the views of the node the plugins work for, and one of another.
+  NavState state_;
+  easynav::NodeNavState nav_state_ {"method_node"};
+  NavState outside_ {state_.view("another_node")};
 };
 
 // ─── MethodBase ──────────────────────────────────────────────────────────────────────────────
@@ -241,15 +321,26 @@ TEST_F(CoreMethodTest, BeforeItIsInitializedAPluginHasNoComponent)
 TEST_F(CoreMethodTest, UpdatingAPluginThatWasNotInitializedIsAnError)
 {
   auto & component = node();
+  TestLocalizer localizer;
+  TestMapsManager maps;
   TestPlanner planner;
   TestController controller;
+  // Every time: also when what it would say was said less than a second ago.
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      EXPECT_THROW(planner.internal_update(cycle), std::runtime_error);
-      EXPECT_THROW((void)controller.internal_update_rt(cycle), std::runtime_error);
-    });
-  EXPECT_EQ(planner.updates, 0) << "the plugin itself is never called";
+      NavState & nav_state = nav_state_.begin();
+      EXPECT_THROW(localizer.internal_update_rt(cycle, nav_state), std::runtime_error);
+      EXPECT_THROW(localizer.internal_update(cycle, nav_state), std::runtime_error);
+      EXPECT_THROW(maps.internal_update(cycle, nav_state), std::runtime_error);
+      EXPECT_THROW(planner.internal_update(cycle, nav_state), std::runtime_error);
+      EXPECT_THROW(controller.internal_update_rt(cycle, nav_state), std::runtime_error);
+      EXPECT_FALSE(easynav::in_cycle());
+    }, 3);
+  EXPECT_EQ(localizer.updates + localizer.updates_rt, 0) << "the plugin itself is never called";
+  EXPECT_EQ(maps.updates, 0);
+  EXPECT_EQ(planner.updates, 0);
   EXPECT_EQ(controller.updates, 0);
+  EXPECT_FALSE(now_has("cmd_vel")) << "and nothing is commanded in its name";
 }
 
 TEST_F(CoreMethodTest, ItsUpdatesAreTracedWithItsName)
@@ -262,33 +353,6 @@ TEST_F(CoreMethodTest, ItsUpdatesAreTracedWithItsName)
   // Initialized again, with another name: the new one.
   method.initialize(component, "other");
   EXPECT_EQ(method.update_span().str(), "other.update");
-}
-
-TEST_F(CoreMethodTest, APluginHasItsOwnLinesForPeople)
-{
-  auto & component = node();
-  MockMethod method;
-  method.initialize(component, "mpc");
-  auto view = method.text_view("horizon");
-  EXPECT_EQ(view.topic(), component.name() + "/mpc/horizon");
-  // Nobody reads it: the text is not even made.
-  int made = 0;
-  const auto text = [&](bool) {
-      ++made;
-      return std::optional<std::string>("20 steps of 0.1 s");
-    };
-  EXPECT_FALSE(view.show(text));
-  EXPECT_EQ(made, 0);
-  crom::Component outside("outside", "/", easynav::testing::Parameters().arguments());
-  auto in = outside.connect_in<crom::std_msgs::msg::String>(
-    component.node_namespace() + (component.node_namespace() == "/" ? "" : "/") +
-    component.name() + "/mpc/horizon/stringview");
-  EXPECT_TRUE(view.show(text));
-  ASSERT_NE(in.get(), nullptr);
-  EXPECT_EQ(in.get()->data, "20 steps of 0.1 s");
-  // Two lines of a plugin are two views.
-  auto other = method.text_view("cost");
-  EXPECT_EQ(other.topic(), component.name() + "/mpc/cost");
 }
 
 TEST_F(CoreMethodTest, InitializeGivesItsComponentItsNameAndItsParameters)
@@ -437,7 +501,49 @@ TEST_F(CoreMethodTest, DeprecatedGeometryNamesAreRelativeToThePlugin)
   EXPECT_DOUBLE_EQ(method.get_robot_geometry({"robot_radius", "", ""}).radius, 0.7);
 }
 
-// ─── A plugin that fails does not bring EasyNav down ─────────────────────────────────────────
+TEST_F(CoreMethodTest, TFInfoPropagatesToDerived)
+{
+  easynav::TFInfo frames;
+  frames.tf_prefix = "robot_1";
+  frames.map_frame = "my_map";
+  frames.odom_frame = "my_odom";
+  frames.robot_frame = "my_base";
+  frames.robot_footprint_frame = "my_base_footprint";
+  frames.world_frame = "my_world";
+  easynav::set_tf_info(frames);
+  MockMethod method;
+  method.initialize(node(), "test_plugin");
+  EXPECT_EQ(method.frames.tf_prefix, "robot_1");
+  EXPECT_EQ(method.frames.map_frame, "robot_1/my_map");
+  EXPECT_EQ(method.frames.odom_frame, "robot_1/my_odom");
+  EXPECT_EQ(method.frames.robot_frame, "robot_1/my_base");
+  EXPECT_EQ(method.frames.robot_footprint_frame, "robot_1/my_base_footprint");
+  EXPECT_EQ(method.frames.world_frame, "robot_1/my_world");
+}
+
+// ─── The cycle of an update ──────────────────────────────────────────────────────────────────
+
+TEST_F(CoreMethodTest, OutsideAnUpdateAPluginHasNoCycle)
+{
+  auto & component = node();
+  EXPECT_THROW((void)easynav::MethodBase::cycle(), std::logic_error);
+  MockMethod method;
+  EXPECT_THROW((void)method.cycle(), std::logic_error);
+  method.initialize(component, "mock");
+  EXPECT_FALSE(method.cycle_at_initialize) << "its setup is not an update";
+  EXPECT_THROW((void)method.cycle(), std::logic_error);
+  // In a step of the node, and outside the update of a plugin: none either.
+  TestPlanner planner;
+  planner.initialize(component, "planner");
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      EXPECT_THROW((void)planner.cycle(), std::logic_error);
+      planner.internal_update(cycle, nav_state_.begin());
+      EXPECT_THROW((void)planner.cycle(), std::logic_error) << "it ends with the update";
+      EXPECT_FALSE(easynav::in_cycle());
+    }, 2);
+  EXPECT_THROW((void)planner.cycle(), std::logic_error);
+}
 
 TEST_F(CoreMethodTest, UpdatesRunInTheirCycleAndSeeItsTime)
 {
@@ -450,25 +556,127 @@ TEST_F(CoreMethodTest, UpdatesRunInTheirCycleAndSeeItsTime)
   planner.initialize(component, "planner");
   maps.initialize(component, "maps");
   controller.initialize(component, "controller");
+  std::uint64_t cycles = 0;
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      localizer.internal_update_rt(cycle);
-      EXPECT_EQ(localizer.now, cycle.now());
-      localizer.internal_update(cycle);
-      maps.internal_update(cycle);
-      planner.internal_update(cycle);
-      const auto cmd = controller.internal_update_rt(cycle);
-      ASSERT_TRUE(cmd.has_value());
-      EXPECT_EQ(easynav::to_time(cmd->header.stamp), cycle.now());
-      EXPECT_DOUBLE_EQ(cmd->twist.linear.x, 0.4);
+      NavState & nav_state = nav_state_.begin();
+      localizer.internal_update_rt(cycle, nav_state);
+      localizer.internal_update(cycle, nav_state);
+      maps.internal_update(cycle, nav_state);
+      planner.internal_update(cycle, nav_state);
+      controller.internal_update_rt(cycle, nav_state);
+      for (const SeenCycle * seen : {&localizer.seen_rt, &localizer.seen, &maps.seen,
+        &planner.seen, &controller.seen})
+      {
+        EXPECT_TRUE(seen->in_cycle);
+        EXPECT_EQ(seen->cycle, &cycle);
+        EXPECT_EQ(seen->now, cycle.now());
+        EXPECT_EQ(seen->number, cycle.number());
+      }
+      EXPECT_FALSE(easynav::in_cycle());
+      // What the controller stamped with the time of its cycle is what the state has.
+      const auto & cmd = now_in_state<TwistStamped>("cmd_vel");
+      EXPECT_EQ(easynav::to_time(cmd.header.stamp), cycle.now());
+      EXPECT_DOUBLE_EQ(cmd.twist.linear.x, 0.4);
+      EXPECT_EQ(now_in_state<int>("map"), static_cast<int>(cycle.number()));
+      cycles = cycle.number();
     }, 4);
   // Every cycle, each of them once: when they run is decided outside.
+  EXPECT_EQ(cycles, 4u);
   EXPECT_EQ(localizer.updates_rt, 4);
   EXPECT_EQ(localizer.updates, 4);
   EXPECT_EQ(maps.updates, 4);
   EXPECT_EQ(planner.updates, 4);
   EXPECT_EQ(controller.updates, 4);
 }
+
+TEST_F(CoreMethodTest, AnUpdateInsideAnUpdateKeepsTheCycleOfTheOuterOne)
+{
+  auto & component = node();
+  TestPlanner planner;
+  TestMapsManager part;
+  planner.initialize(component, "planner");
+  part.initialize(component, "part");
+  planner.part = &part;
+  for (const Does does : {Does::WORK, Does::THROW_STD, Does::THROW_OTHER}) {
+    part.does = does;
+    LogCapture log;
+    in_cycles(
+      component, [&](crom::Cycle & cycle) {
+        planner.internal_update(cycle, nav_state_.begin());
+        EXPECT_EQ(part.seen.cycle, &cycle);
+        // Back in the outer update, also when the inner one failed.
+        EXPECT_TRUE(planner.seen_after_part.in_cycle);
+        EXPECT_EQ(planner.seen_after_part.cycle, &cycle);
+        EXPECT_EQ(planner.seen_after_part.now, cycle.now());
+        EXPECT_FALSE(easynav::in_cycle());
+      }, 2);
+  }
+  EXPECT_EQ(part.updates, 6);
+  EXPECT_EQ(planner.updates, 6);
+}
+
+TEST_F(CoreMethodTest, TheCycleEndsWithAnUpdateThatFails)
+{
+  auto & component = node();
+  for (const Does does : {Does::THROW_STD, Does::THROW_OTHER}) {
+    TestLocalizer localizer;
+    TestPlanner planner;
+    TestMapsManager maps;
+    TestController controller;
+    localizer.initialize(component, "localizer");
+    planner.initialize(component, "planner");
+    maps.initialize(component, "maps");
+    controller.initialize(component, "controller");
+    localizer.does = planner.does = maps.does = controller.does = does;
+    LogCapture log;
+    in_cycles(
+      component, [&](crom::Cycle & cycle) {
+        NavState & nav_state = nav_state_.begin();
+        localizer.internal_update_rt(cycle, nav_state);
+        EXPECT_FALSE(easynav::in_cycle());
+        localizer.internal_update(cycle, nav_state);
+        EXPECT_FALSE(easynav::in_cycle());
+        maps.internal_update(cycle, nav_state);
+        EXPECT_FALSE(easynav::in_cycle());
+        planner.internal_update(cycle, nav_state);
+        EXPECT_FALSE(easynav::in_cycle());
+        controller.internal_update_rt(cycle, nav_state);
+        EXPECT_FALSE(easynav::in_cycle());
+      });
+  }
+}
+
+TEST_F(CoreMethodTest, TwoPluginsUpdatedAtOnceSeeEachItsOwnCycle)
+{
+  // The real-time loop and the other, each in its thread with its component.
+  auto & rt_component = node();
+  auto & other_component = node();
+  TestController controller;
+  TestPlanner planner;
+  controller.initialize(rt_component, "controller");
+  planner.initialize(other_component, "planner");
+  constexpr int kUpdates = 500;
+  std::atomic<int> wrong {0};
+  std::thread other([&] {
+      in_cycles(
+        other_component, [&](crom::Cycle & cycle) {
+          planner.internal_update(cycle, nav_state_.begin());
+          if (planner.seen.cycle != &cycle || planner.seen.now != cycle.now()) {++wrong;}
+        }, kUpdates);
+    });
+  in_cycles(
+    rt_component, [&](crom::Cycle & cycle) {
+      controller.internal_update_rt(cycle, nav_state_.begin_rt());
+      if (controller.seen.cycle != &cycle || controller.seen.now != cycle.now()) {++wrong;}
+    }, kUpdates);
+  other.join();
+  EXPECT_EQ(wrong.load(), 0);
+  EXPECT_EQ(controller.updates, kUpdates);
+  EXPECT_EQ(planner.updates, kUpdates);
+}
+
+// ─── A plugin that fails does not bring EasyNav down ─────────────────────────────────────────
 
 TEST_F(CoreMethodTest, ExceptionsOfAnyKindAreContainedAndThePluginKeepsBeingCalled)
 {
@@ -486,11 +694,12 @@ TEST_F(CoreMethodTest, ExceptionsOfAnyKindAreContainedAndThePluginKeepsBeingCall
     LogCapture log;
     in_cycles(
       component, [&](crom::Cycle & cycle) {
-        EXPECT_NO_THROW(localizer.internal_update_rt(cycle));
-        EXPECT_NO_THROW(localizer.internal_update(cycle));
-        EXPECT_NO_THROW(maps.internal_update(cycle));
-        EXPECT_NO_THROW(planner.internal_update(cycle));
-        EXPECT_NO_THROW(controller.internal_update_rt(cycle));
+        NavState & nav_state = nav_state_.begin();
+        EXPECT_NO_THROW(localizer.internal_update_rt(cycle, nav_state));
+        EXPECT_NO_THROW(localizer.internal_update(cycle, nav_state));
+        EXPECT_NO_THROW(maps.internal_update(cycle, nav_state));
+        EXPECT_NO_THROW(planner.internal_update(cycle, nav_state));
+        EXPECT_NO_THROW(controller.internal_update_rt(cycle, nav_state));
       }, 3);
     EXPECT_EQ(localizer.updates_rt, 3);
     EXPECT_EQ(localizer.updates, 3);
@@ -502,57 +711,170 @@ TEST_F(CoreMethodTest, ExceptionsOfAnyKindAreContainedAndThePluginKeepsBeingCall
   }
 }
 
-TEST_F(CoreMethodTest, APlannerGivesItsPathForOneUpdateOnly)
+TEST_F(CoreMethodTest, IntermittentFailuresDoNotAffectGoodCycles)
 {
   auto & component = node();
   TestPlanner planner;
-  planner.initialize(component, "planner");
-  EXPECT_FALSE(planner.take_path()) << "nothing before any update";
-
-  crom::nav_msgs::msg::Path three;
-  three.header.frame_id = "map";
-  three.poses.resize(3);
-  planner.gives = three;
-  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle);});
-  auto taken = planner.take_path();
-  ASSERT_TRUE(taken);
-  EXPECT_EQ(taken->poses.size(), 3u);
-  EXPECT_EQ(taken->header.frame_id, "map");
-  EXPECT_FALSE(planner.take_path()) << "taken once";
-
-  // Given and not taken, then an update that gives nothing: nothing, not the old one.
-  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle);});
-  planner.gives.reset();
-  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle);});
-  EXPECT_FALSE(planner.take_path());
-
-  // Given and then failed: what it gave in that update is not published.
-  planner.gives = three;
-  for (const Does does : {Does::THROW_STD, Does::THROW_OTHER}) {
-    planner.does = does;
-    LogCapture log;
-    in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle);});
-    EXPECT_FALSE(planner.take_path());
-  }
-  planner.does = Does::WORK;
-  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle);});
-  EXPECT_TRUE(planner.take_path()) << "and when it works again, it gives again";
+  planner.initialize(component, "flaky");
+  planner.flaky = true;
+  LogCapture log;
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      EXPECT_NO_THROW(planner.internal_update(cycle, nav_state_.begin()));
+    }, 6);
+  EXPECT_EQ(planner.updates, 6);
+  // The good ones count on what the good one before left in the navigation state.
+  ASSERT_TRUE(now_has("ok"));
+  EXPECT_EQ(now_in_state<int>("ok"), 3);
 }
 
 TEST_F(CoreMethodTest, WhatFailedIsToldWithTheNameOfThePlugin)
 {
   auto & component = node();
+  TestLocalizer localizer;
+  TestMapsManager maps;
   TestPlanner planner;
+  TestController controller;
+  localizer.initialize(component, "amcl");
+  maps.initialize(component, "costmap");
   planner.initialize(component, "astar");
-  planner.does = Does::THROW_STD;
-  LogCapture log;
-  // (A message of this kind may have gone out less than a second ago, in another test.)
+  controller.initialize(component, "mpc");
+  // (A message of each kind may have gone out less than a second ago, in another test: they
+  // are held back by the clock of the machine, which no test sets.)
   std::this_thread::sleep_for(std::chrono::milliseconds(1100));
-  in_cycles(component, [&](crom::Cycle & cycle) {planner.internal_update(cycle);});
-  EXPECT_EQ(log.count({"Exception in update() of planner [astar]: update failed"}, "ERROR"), 1u);
+  LogCapture log;
+  for (const Does does : {Does::THROW_STD, Does::THROW_OTHER}) {
+    localizer.does = maps.does = planner.does = controller.does = does;
+    // Twice: the second time, less than a second later, nothing is said.
+    in_cycles(
+      component, [&](crom::Cycle & cycle) {
+        NavState & nav_state = nav_state_.begin();
+        localizer.internal_update_rt(cycle, nav_state);
+        localizer.internal_update(cycle, nav_state);
+        maps.internal_update(cycle, nav_state);
+        planner.internal_update(cycle, nav_state);
+        controller.internal_update_rt(cycle, nav_state);
+      }, 2);
+  }
+  for (const char * said : {
+    "Exception in update_rt() of localizer [amcl]: update_rt failed",
+    "Exception in update() of localizer [amcl]: update failed",
+    "Exception in update() of maps manager [costmap]: update failed",
+    "Exception in update() of planner [astar]: update failed",
+    "Exception in update_rt() of controller [mpc]: update_rt failed",
+    "Unknown exception in update_rt() of localizer [amcl]",
+    "Unknown exception in update() of localizer [amcl]",
+    "Unknown exception in update() of maps manager [costmap]",
+    "Unknown exception in update() of planner [astar]",
+    "Unknown exception in update_rt() of controller [mpc]"})
+  {
+    EXPECT_EQ(log.count({said}, "ERROR"), 1u) << said;
+  }
+}
+
+// ─── The planner leaves its path in the navigation state ─────────────────────────────────────
+
+TEST_F(CoreMethodTest, APlannerLeavesItsPathInTheNavigationState)
+{
+  auto & component = node();
+  TestPlanner planner;
+  planner.initialize(component, "planner");
+  const auto update = [&] {
+      in_cycles(
+        component, [&](crom::Cycle & cycle) {
+          planner.internal_update(cycle, nav_state_.begin());
+        });
+    };
+  update();
+  EXPECT_FALSE(now_has("path")) << "a planner that gives nothing: the base invents no path";
+
+  Path three;
+  three.header.frame_id = "map";
+  three.poses.resize(3);
+  three.poses[2].pose.position.x = 2.5;
+  planner.gives = three;
+  update();
+  ASSERT_TRUE(now_has("path"));
+  EXPECT_EQ(now_in_state<Path>("path"), three);
+  // It is written as the node of the planner: nobody else writes it.
+  EXPECT_THROW(outside_.set("path", Path()), std::runtime_error);
+
+  // An update that gives nothing leaves what there was: dropping it is up to the node.
+  planner.gives.reset();
+  update();
+  EXPECT_EQ(now_in_state<Path>("path").poses.size(), 3u);
+
+  // A longer one, an empty one: each replaces the one before, whole.
+  Path five = three;
+  five.poses.resize(5);
+  planner.gives = five;
+  update();
+  EXPECT_EQ(now_in_state<Path>("path").poses.size(), 5u);
+  planner.gives = Path();
+  update();
+  EXPECT_TRUE(now_in_state<Path>("path").poses.empty());
+  EXPECT_EQ(now_in_state<Path>("path").header.frame_id, "");
+
+  // What it left before failing is there (as in EasyNav), and it goes on afterwards.
+  for (const Does does : {Does::THROW_STD, Does::THROW_OTHER}) {
+    planner.does = does;
+    planner.gives = three;
+    LogCapture log;
+    update();
+    EXPECT_EQ(now_in_state<Path>("path").poses.size(), 3u);
+    planner.does = Does::WORK;
+    planner.gives = five;
+    update();
+    EXPECT_EQ(now_in_state<Path>("path").poses.size(), 5u);
+  }
+}
+
+TEST_F(CoreMethodTest, AViewThatReadThePathKeepsItStillWhileThePlannerGoesOn)
+{
+  auto & component = node();
+  TestPlanner planner;
+  planner.initialize(component, "planner");
+  Path path;
+  path.poses.resize(2);
+  planner.gives = path;
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {planner.internal_update(cycle, nav_state_.begin());});
+  const Path & read = now_in_state<Path>("path");
+  ASSERT_EQ(read.poses.size(), 2u);
+  // The controller holds it for its whole cycle; the planner publishes others meanwhile.
+  for (const std::size_t poses : {7u, 1u, 30u}) {
+    path.poses.resize(poses);
+    planner.gives = path;
+    in_cycles(
+      component, [&](crom::Cycle & cycle) {planner.internal_update(cycle, nav_state_.begin());});
+    EXPECT_EQ(read.poses.size(), 2u);
+    EXPECT_EQ(outside_.get<Path>("path").poses.size(), 2u);
+  }
+  EXPECT_EQ(now_in_state<Path>("path").poses.size(), 30u);
 }
 
 // ─── The controller stops the robot when it has no command ───────────────────────────────────
+
+TEST_F(CoreMethodTest, TheControllerCommandIsNotAltered)
+{
+  // Even configured as when the controller braked before obstacles: that is the recovery
+  // system's job now.
+  auto & component = node(
+    Parameters().set("colision_checker.active", true).set("colision_checker.robot_radius", 0.3));
+  TestController controller;
+  controller.initialize(component, "controller");
+  controller.speed = 0.5;
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      controller.internal_update_rt(cycle, nav_state_.begin_rt());
+      const auto & cmd = now_in_state<TwistStamped>("cmd_vel");
+      EXPECT_DOUBLE_EQ(cmd.twist.linear.x, 0.5);
+      EXPECT_EQ(cmd.header.frame_id, "plugin");
+      EXPECT_EQ(easynav::to_time(cmd.header.stamp), cycle.now());
+    }, 3);
+  // It is written as the node of the controller.
+  EXPECT_THROW(outside_.set("cmd_vel", TwistStamped()), std::runtime_error);
+}
 
 TEST_F(CoreMethodTest, AControllerThatFailsStopsTheRobot)
 {
@@ -564,16 +886,36 @@ TEST_F(CoreMethodTest, AControllerThatFailsStopsTheRobot)
     TestController controller;
     controller.initialize(component, "controller");
     controller.does = does;
+    LogCapture log;
     in_cycles(
       component, [&](crom::Cycle & cycle) {
-        // The command it gave before failing is not the one that goes out: a stop.
-        const auto cmd = controller.internal_update_rt(cycle);
-        ASSERT_TRUE(cmd.has_value());
-        EXPECT_EQ(cmd->twist, crom::geometry_msgs::msg::Twist());
-        EXPECT_EQ(cmd->header.frame_id, "base");
-        EXPECT_EQ(easynav::to_time(cmd->header.stamp), cycle.now());
+        // The command it left before failing is not the one that stays: a stop.
+        controller.internal_update_rt(cycle, nav_state_.begin_rt());
+        ASSERT_TRUE(now_has("cmd_vel"));
+        const auto & cmd = now_in_state<TwistStamped>("cmd_vel");
+        EXPECT_EQ(cmd.twist, crom::geometry_msgs::msg::Twist());
+        EXPECT_EQ(cmd.header.frame_id, "base");
+        EXPECT_EQ(easynav::to_time(cmd.header.stamp), cycle.now());
       }, 2);
   }
+}
+
+TEST_F(CoreMethodTest, AControllerThatFailsBeforeAnyCommandStopsTheRobotToo)
+{
+  // Nothing in the state yet: the stop is the first command there is.
+  auto & component = node();
+  TestController controller;
+  controller.initialize(component, "controller");
+  controller.fail_every = 1;
+  LogCapture log;
+  EXPECT_FALSE(now_has("cmd_vel"));
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      controller.internal_update_rt(cycle, nav_state_.begin_rt());
+    });
+  EXPECT_EQ(now_in_state<TwistStamped>("cmd_vel").twist, crom::geometry_msgs::msg::Twist());
+  EXPECT_EQ(
+    now_in_state<TwistStamped>("cmd_vel").header.frame_id, easynav::get_tf_info().robot_frame);
 }
 
 TEST_F(CoreMethodTest, AControllerRecoversInTheCycleAfterAFailure)
@@ -582,35 +924,44 @@ TEST_F(CoreMethodTest, AControllerRecoversInTheCycleAfterAFailure)
   TestController controller;
   controller.initialize(component, "controller");
   controller.fail_every = 3;
+  LogCapture log;
   std::vector<double> speeds;
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      const auto cmd = controller.internal_update_rt(cycle);
-      speeds.push_back(cmd ? cmd->twist.linear.x : -1.0);
+      controller.internal_update_rt(cycle, nav_state_.begin_rt());
+      speeds.push_back(now_in_state<TwistStamped>("cmd_vel").twist.linear.x);
     }, 7);
   EXPECT_EQ(speeds, (std::vector<double>{0.4, 0.4, 0.0, 0.4, 0.4, 0.0, 0.4}));
 }
 
-TEST_F(CoreMethodTest, AControllerGivesItsCommandForOneUpdateOnly)
+TEST_F(CoreMethodTest, AControllerThatGivesNothingLeavesTheStateAsItWas)
 {
   auto & component = node();
   TestController controller;
   controller.initialize(component, "controller");
-  in_cycles(
-    component, [&](crom::Cycle & cycle) {
-      EXPECT_TRUE(controller.internal_update_rt(cycle).has_value());
-    });
-  // An update that gives nothing proposes nothing, not the last one.
+  const auto update = [&] {
+      in_cycles(
+        component, [&](crom::Cycle & cycle) {
+          controller.internal_update_rt(cycle, nav_state_.begin_rt());
+        });
+    };
+  // Nothing before its first command: the base invents none for a plugin that works.
   controller.gives_nothing = true;
-  in_cycles(
-    component, [&](crom::Cycle & cycle) {
-      EXPECT_FALSE(controller.internal_update_rt(cycle).has_value());
-    }, 2);
+  update();
+  EXPECT_FALSE(now_has("cmd_vel"));
   controller.gives_nothing = false;
-  in_cycles(
-    component, [&](crom::Cycle & cycle) {
-      EXPECT_TRUE(controller.internal_update_rt(cycle).has_value());
-    });
+  update();
+  const crom::Time first = easynav::to_time(now_in_state<TwistStamped>("cmd_vel").header.stamp);
+  // Then nothing again: what there was stays, with its stamp, for whoever checks its age.
+  controller.gives_nothing = true;
+  update();
+  update();
+  EXPECT_EQ(easynav::to_time(now_in_state<TwistStamped>("cmd_vel").header.stamp), first);
+  EXPECT_DOUBLE_EQ(now_in_state<TwistStamped>("cmd_vel").twist.linear.x, 0.4);
+  controller.gives_nothing = false;
+  update();
+  EXPECT_GT(easynav::to_time(now_in_state<TwistStamped>("cmd_vel").header.stamp), first);
+  EXPECT_EQ(controller.updates, 5);
 }
 
 // ─── Robot limits ────────────────────────────────────────────────────────────────────────────
@@ -691,41 +1042,74 @@ TEST_F(CoreMethodTest, ADeprecatedParameterOfAPlugin)
 TEST_F(CoreMethodTest, TheLastKnownPoseIsHandedBeforeTheFirstUpdate)
 {
   auto & component = node();
+  // What a localizer that was there before left in the navigation state.
+  nav_state_.main().set("robot_pose", pose_at(1.5, -2.0));
   for (const bool realtime_first : {true, false}) {
     TestLocalizer localizer;
     localizer.initialize(component, "localizer");
-    pose_out_.set(pose_at(1.5, -2.0));
     in_cycles(
       component, [&](crom::Cycle & cycle) {
         if (realtime_first) {
-          localizer.internal_update_rt(cycle);
-          localizer.internal_update(cycle);
+          localizer.internal_update_rt(cycle, nav_state_.begin_rt());
+          localizer.internal_update(cycle, nav_state_.begin());
         } else {
-          localizer.internal_update(cycle);
-          localizer.internal_update_rt(cycle);
+          localizer.internal_update(cycle, nav_state_.begin());
+          localizer.internal_update_rt(cycle, nav_state_.begin_rt());
         }
       }, 3);
     // Once, whichever of its updates comes first, and before it.
     ASSERT_EQ(localizer.last_known.size(), 1u);
     EXPECT_EQ(localizer.updates_before_last_known, 0);
+    EXPECT_TRUE(localizer.last_known_in_cycle) << "it may ask for the time of the cycle";
     EXPECT_DOUBLE_EQ(localizer.last_known[0].pose.pose.position.x, 1.5);
     EXPECT_DOUBLE_EQ(localizer.last_known[0].pose.pose.position.y, -2.0);
+    EXPECT_DOUBLE_EQ(localizer.last_known[0].pose.pose.orientation.w, 1.0);
     EXPECT_EQ(localizer.last_known[0].header.frame_id, "map");
     EXPECT_EQ(localizer.updates + localizer.updates_rt, 6);
   }
 }
 
+TEST_F(CoreMethodTest, TheLastKnownPoseKeepsItsStampAndItsCovariance)
+{
+  auto & component = node();
+  auto pose = pose_at(3.0, 4.0);
+  pose.header.stamp.sec = 12;
+  pose.header.stamp.nanosec = 345;
+  pose.pose.covariance[0] = 0.25;
+  pose.pose.covariance[35] = 0.5;
+  nav_state_.main().set("robot_pose", pose);
+  TestLocalizer localizer;
+  localizer.initialize(component, "localizer");
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      localizer.internal_update(cycle, nav_state_.begin());
+    });
+  ASSERT_EQ(localizer.last_known.size(), 1u);
+  EXPECT_EQ(localizer.last_known[0].header, pose.header);
+  EXPECT_EQ(localizer.last_known[0].pose, pose.pose);
+}
+
 TEST_F(CoreMethodTest, EachNewLocalizerGetsTheLastKnownPoseOfThen)
 {
   auto & component = node();
-  for (const double x : {1.0, 2.0}) {
+  // Each one leaves its pose; the next (after a reconfiguration) starts from it.
+  double left_by_the_one_before = 0.0;
+  for (const double x : {1.0, 2.0, 3.0}) {
     TestLocalizer localizer;
     localizer.initialize(component, "localizer");
-    pose_out_.set(pose_at(x, 0.0));
+    localizer.gives_rt = pose_at(x, 0.0);
     in_cycles(
-      component, [&](crom::Cycle & cycle) {localizer.internal_update(cycle);});
-    ASSERT_EQ(localizer.last_known.size(), 1u);
-    EXPECT_DOUBLE_EQ(localizer.last_known[0].pose.pose.position.x, x);
+      component, [&](crom::Cycle & cycle) {
+        localizer.internal_update_rt(cycle, nav_state_.begin_rt());
+        localizer.internal_update(cycle, nav_state_.begin());
+      }, 2);
+    if (left_by_the_one_before == 0.0) {
+      EXPECT_TRUE(localizer.last_known.empty());
+    } else {
+      ASSERT_EQ(localizer.last_known.size(), 1u);
+      EXPECT_DOUBLE_EQ(localizer.last_known[0].pose.pose.position.x, left_by_the_one_before);
+    }
+    left_by_the_one_before = x;
   }
 }
 
@@ -734,47 +1118,98 @@ TEST_F(CoreMethodTest, OnAFreshStartThereIsNoLastKnownPose)
   auto & component = node();
   TestLocalizer localizer;
   localizer.initialize(component, "localizer");
+  // A pose that appears later (the localizer's own) is not a last known one.
+  localizer.gives_rt = pose_at(1.0, 1.0);
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      localizer.internal_update_rt(cycle);
-      // A pose that appears later (the localizer's own) is not a last known one.
-      pose_out_.set(pose_at(1.0, 1.0));
+      localizer.internal_update_rt(cycle, nav_state_.begin_rt());
+      localizer.internal_update(cycle, nav_state_.begin());
     }, 3);
   EXPECT_TRUE(localizer.last_known.empty());
   EXPECT_EQ(localizer.updates_rt, 3);
+  EXPECT_EQ(localizer.updates, 3);
 }
 
 TEST_F(CoreMethodTest, LastKnownPosesThatMakeNoSenseAreIgnored)
 {
   auto & component = node();
   const double nan = std::numeric_limits<double>::quiet_NaN();
-  std::vector<crom::nav_msgs::msg::Odometry> invalid;
+  const double inf = std::numeric_limits<double>::infinity();
+  std::vector<Odometry> invalid;
   invalid.push_back(pose_at(1.0, 1.0, "odom"));  // Not in the map frame
+  invalid.push_back(pose_at(1.0, 1.0, ""));
   invalid.push_back(pose_at(nan, 1.0));
-  invalid.push_back(pose_at(1.0, std::numeric_limits<double>::infinity()));
+  invalid.push_back(pose_at(1.0, inf));
+  invalid.push_back(pose_at(1.0, -inf));
+  invalid.push_back(pose_at(1.0, 1.0));
+  invalid.back().pose.pose.position.z = nan;
   invalid.push_back(pose_at(1.0, 1.0));
   invalid.back().pose.pose.orientation.w = 0.0;  // No rotation at all
   invalid.push_back(pose_at(1.0, 1.0));
   invalid.back().pose.pose.orientation.z = nan;
+  invalid.push_back(pose_at(1.0, 1.0));
+  invalid.back().pose.pose.orientation.w = inf;
   for (const auto & pose : invalid) {
+    EXPECT_FALSE(easynav::LocalizerMethodBase::is_valid_pose(pose));
     TestLocalizer localizer;
     localizer.initialize(component, "localizer");
-    pose_out_.set(pose);
+    nav_state_.main().set("robot_pose", pose);
     in_cycles(
-      component, [&](crom::Cycle & cycle) {localizer.internal_update_rt(cycle);});
+      component, [&](crom::Cycle & cycle) {
+        localizer.internal_update_rt(cycle, nav_state_.begin_rt());
+      });
     EXPECT_TRUE(localizer.last_known.empty());
     EXPECT_EQ(localizer.updates_rt, 1) << "and it runs all the same";
   }
-  // A rotation of half a turn has w = 0 and is a rotation.
+}
+
+TEST_F(CoreMethodTest, NonZeroQuaternionWithZeroWIsValid)
+{
+  auto & component = node();
+  // Half a turn about any axis has w = 0 and is a rotation.
+  for (const int axis : {0, 1, 2}) {
+    auto turned = pose_at(1.0, 1.0);
+    auto & q = turned.pose.pose.orientation;
+    q.w = 0.0;
+    *std::vector<double *>{&q.x, &q.y, &q.z}[axis] = 1.0;
+    EXPECT_TRUE(easynav::LocalizerMethodBase::is_valid_pose(turned));
+    TestLocalizer localizer;
+    localizer.initialize(component, "localizer");
+    nav_state_.main().set("robot_pose", turned);
+    in_cycles(
+      component, [&](crom::Cycle & cycle) {
+        localizer.internal_update_rt(cycle, nav_state_.begin_rt());
+      });
+    EXPECT_EQ(localizer.last_known.size(), 1u);
+  }
+}
+
+TEST_F(CoreMethodTest, AValidPoseIsInTheMapFrameOfNow)
+{
+  EXPECT_TRUE(easynav::LocalizerMethodBase::is_valid_pose(pose_at(0.0, 0.0)));
+  EXPECT_TRUE(easynav::LocalizerMethodBase::is_valid_pose(pose_at(-1e9, 1e9)));
+  easynav::TFInfo frames;
+  frames.tf_prefix = "r1";
+  easynav::set_tf_info(frames);
+  EXPECT_FALSE(easynav::LocalizerMethodBase::is_valid_pose(pose_at(0.0, 0.0)));
+  EXPECT_TRUE(easynav::LocalizerMethodBase::is_valid_pose(pose_at(0.0, 0.0, "r1/map")));
+}
+
+TEST_F(CoreMethodTest, ALastKnownPoseOfAnotherTypeIsToldAndIgnored)
+{
+  auto & component = node();
+  // Somebody left something else under the name: the localizer runs all the same.
+  nav_state_.main().set("robot_pose", std::string("somewhere"));
   TestLocalizer localizer;
-  localizer.initialize(component, "localizer");
-  auto turned = pose_at(1.0, 1.0);
-  turned.pose.pose.orientation.w = 0.0;
-  turned.pose.pose.orientation.z = 1.0;
-  pose_out_.set(turned);
+  localizer.initialize(component, "amcl");
+  LogCapture log;
   in_cycles(
-    component, [&](crom::Cycle & cycle) {localizer.internal_update_rt(cycle);});
-  EXPECT_EQ(localizer.last_known.size(), 1u);
+    component, [&](crom::Cycle & cycle) {
+      EXPECT_NO_THROW(localizer.internal_update(cycle, nav_state_.begin()));
+    }, 2);
+  EXPECT_TRUE(localizer.last_known.empty());
+  EXPECT_EQ(localizer.updates, 2);
+  EXPECT_EQ(log.count({"Localizer [amcl] could not reuse the last known pose: Type mismatch"}), 1u);
 }
 
 TEST_F(CoreMethodTest, AHookThatThrowsDoesNotStopTheLocalizer)
@@ -783,11 +1218,12 @@ TEST_F(CoreMethodTest, AHookThatThrowsDoesNotStopTheLocalizer)
   TestLocalizer localizer;
   localizer.initialize(component, "amcl");
   localizer.throw_on_last_known_pose = true;
-  pose_out_.set(pose_at(1.0, 1.0));
+  nav_state_.main().set("robot_pose", pose_at(1.0, 1.0));
   LogCapture log;
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      EXPECT_NO_THROW(localizer.internal_update_rt(cycle));
+      EXPECT_NO_THROW(localizer.internal_update_rt(cycle, nav_state_.begin_rt()));
+      EXPECT_FALSE(easynav::in_cycle());
     }, 2);
   EXPECT_EQ(localizer.last_known.size(), 1u) << "not tried again";
   EXPECT_EQ(localizer.updates_rt, 2);
@@ -795,85 +1231,165 @@ TEST_F(CoreMethodTest, AHookThatThrowsDoesNotStopTheLocalizer)
     log.count({"Localizer [amcl] could not reuse the last known pose: no use for it"}), 1u);
 }
 
-TEST_F(CoreMethodTest, AnUpdateGivesItsOwnPoseAndNoOther)
+TEST_F(CoreMethodTest, NoUpdateRunsBeforeTheLastKnownPoseHookFinishes)
+{
+  // The real-time loop and the other run at once: whichever comes second waits for the hook.
+  nav_state_.main().set("robot_pose", pose_at(1.0, 1.0));
+  for (int round = 0; round < 5; ++round) {
+    auto & rt_component = node();
+    auto & other_component = node();
+    TestLocalizer localizer;
+    localizer.last_known_takes = std::chrono::milliseconds(50);
+    localizer.initialize(rt_component, "localizer");
+    std::thread other([&] {
+        in_cycles(
+          other_component, [&](crom::Cycle & cycle) {
+            localizer.internal_update(cycle, nav_state_.begin());
+          });
+      });
+    in_cycles(
+      rt_component, [&](crom::Cycle & cycle) {
+        localizer.internal_update_rt(cycle, nav_state_.begin_rt());
+      });
+    other.join();
+    EXPECT_EQ(localizer.last_known.size(), 1u) << "round " << round;
+    EXPECT_EQ(localizer.updates + localizer.updates_rt, 2) << "round " << round;
+    EXPECT_FALSE(localizer.updated_before_last_known_done) << "round " << round;
+  }
+}
+
+// ─── The localizer leaves its pose in the navigation state ───────────────────────────────────
+
+TEST_F(CoreMethodTest, AnUpdateLeavesItsPoseInTheNavigationState)
 {
   auto & component = node();
   TestLocalizer localizer;
   localizer.initialize(component, "localizer");
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      localizer.internal_update_rt(cycle, nav_state_.begin_rt());
+      localizer.internal_update(cycle, nav_state_.begin());
+    });
+  EXPECT_FALSE(now_has("robot_pose")) << "a localizer that gives nothing: no pose is invented";
+
   localizer.gives_rt = pose_at(1.0, 0.0);
   localizer.gives = pose_at(2.0, 0.0);
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      const auto rt = localizer.internal_update_rt(cycle);
-      const auto other = localizer.internal_update(cycle);
-      ASSERT_TRUE(rt && other);
-      EXPECT_DOUBLE_EQ(rt->pose.pose.position.x, 1.0);
-      EXPECT_DOUBLE_EQ(other->pose.pose.position.x, 2.0);
+      // Each of its updates writes as the same node: the last one is the pose.
+      localizer.internal_update_rt(cycle, nav_state_.begin_rt());
+      EXPECT_DOUBLE_EQ(now_in_state<Odometry>("robot_pose").pose.pose.position.x, 1.0);
+      localizer.internal_update(cycle, nav_state_.begin());
+      EXPECT_DOUBLE_EQ(now_in_state<Odometry>("robot_pose").pose.pose.position.x, 2.0);
     }, 2);
+  EXPECT_THROW(outside_.set("robot_pose", pose_at(9.0, 9.0)), std::runtime_error);
 
-  // An update that gives nothing gives nothing, not what the last one gave.
+  // An update that gives nothing leaves the pose there was.
   localizer.gives_rt.reset();
+  localizer.gives.reset();
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      EXPECT_FALSE(localizer.internal_update_rt(cycle));
-      EXPECT_TRUE(localizer.internal_update(cycle));
+      localizer.internal_update_rt(cycle, nav_state_.begin_rt());
     });
+  EXPECT_DOUBLE_EQ(now_in_state<Odometry>("robot_pose").pose.pose.position.x, 2.0);
 
-  // Given and then failed: dropped, and the next one that works gives again.
-  localizer.gives_rt = pose_at(1.0, 0.0);
+  // What it left before failing is there (as in EasyNav), and it goes on afterwards.
+  double x = 3.0;
   for (const Does does : {Does::THROW_STD, Does::THROW_OTHER}) {
     localizer.does = does;
+    localizer.gives_rt = pose_at(x, 0.0);
     LogCapture log;
     in_cycles(
       component, [&](crom::Cycle & cycle) {
-        EXPECT_FALSE(localizer.internal_update_rt(cycle));
-        EXPECT_FALSE(localizer.internal_update(cycle));
+        localizer.internal_update_rt(cycle, nav_state_.begin_rt());
       });
+    EXPECT_DOUBLE_EQ(now_in_state<Odometry>("robot_pose").pose.pose.position.x, x);
+    x += 1.0;
   }
   localizer.does = Does::WORK;
+  localizer.gives_rt = pose_at(x, 0.0);
   in_cycles(
     component, [&](crom::Cycle & cycle) {
-      EXPECT_TRUE(localizer.internal_update_rt(cycle));
+      localizer.internal_update_rt(cycle, nav_state_.begin_rt());
     });
+  EXPECT_DOUBLE_EQ(now_in_state<Odometry>("robot_pose").pose.pose.position.x, 5.0);
 }
 
-TEST_F(CoreMethodTest, APoseIsOnlyGivenFromAnUpdate)
+TEST_F(CoreMethodTest, APoseOpenedToOdometryIsWrittenByBoth)
 {
   auto & component = node();
   TestLocalizer localizer;
   localizer.initialize(component, "localizer");
-  EXPECT_THROW(localizer.set_pose(pose_at(1.0, 0.0)), std::logic_error);
-  // And after an update, the same: nothing is left pointing at it.
+  localizer.gives_rt = pose_at(1.0, 0.0);
+  // Where EasyNav is asked to localize with odometry alone, the key has two writers.
+  state_.allow_any_writer("robot_pose");
+  outside_.set("robot_pose", pose_at(7.0, 0.0));
   in_cycles(
-    component, [&](crom::Cycle & cycle) {(void)localizer.internal_update_rt(cycle);});
-  EXPECT_THROW(localizer.set_pose(pose_at(1.0, 0.0)), std::logic_error);
+    component, [&](crom::Cycle & cycle) {
+      EXPECT_NO_THROW(localizer.internal_update_rt(cycle, nav_state_.begin_rt()));
+    });
+  EXPECT_DOUBLE_EQ(now_in_state<Odometry>("robot_pose").pose.pose.position.x, 1.0);
+  ASSERT_EQ(localizer.last_known.size(), 1u) << "what was there is where it starts from";
+  EXPECT_DOUBLE_EQ(localizer.last_known[0].pose.pose.position.x, 7.0);
+}
+
+TEST_F(CoreMethodTest, APoseOfAnotherNodeIsNotOverwrittenAndTheLocalizerGoesOn)
+{
+  auto & component = node();
+  TestLocalizer localizer;
+  localizer.initialize(component, "localizer");
+  localizer.gives_rt = pose_at(1.0, 0.0);
+  // Not opened: the key is of who wrote it first, and writing it is a failure of the plugin.
+  outside_.set("robot_pose", pose_at(7.0, 0.0));
+  LogCapture log;
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      EXPECT_NO_THROW(localizer.internal_update_rt(cycle, nav_state_.begin_rt()));
+    }, 2);
+  EXPECT_EQ(localizer.updates_rt, 2);
+  EXPECT_DOUBLE_EQ(now_in_state<Odometry>("robot_pose").pose.pose.position.x, 7.0);
 }
 
 TEST_F(CoreMethodTest, TheRealTimeAndTheOtherUpdateNeverMixTheirPoses)
 {
-  // Each in its thread at once, as their cycles run them: each gets back what it gave.
+  // Each in its thread at once, as their cycles run them, with the view of its cycle: who
+  // reads sees one whole pose or the other.
   auto & rt_component = node();
   auto & other_component = node();
   TestLocalizer localizer;
   localizer.initialize(rt_component, "localizer");
-  localizer.gives_rt = pose_at(1.0, 0.0);
-  localizer.gives = pose_at(2.0, 0.0);
+  localizer.gives_rt = pose_at(1.0, 10.0);
+  localizer.gives = pose_at(2.0, 20.0);
   constexpr int kUpdates = 2000;
-  std::atomic<int> wrong {0};
+  std::atomic<int> wrong {0}, reads {0};
+  std::atomic<bool> stop {false};
+  std::thread reader([&] {
+      NavState mine = state_.view("controller_node");
+      while (!stop) {
+        mine.begin_cycle();
+        if (!mine.has("robot_pose")) {continue;}
+        const auto & position = mine.get<Odometry>("robot_pose").pose.pose.position;
+        if (position.y != 10.0 * position.x || (position.x != 1.0 && position.x != 2.0)) {
+          ++wrong;
+        }
+        ++reads;
+      }
+    });
   std::thread other([&] {
       in_cycles(
         other_component, [&](crom::Cycle & cycle) {
-          const auto pose = localizer.internal_update(cycle);
-          if (!pose || pose->pose.pose.position.x != 2.0) {++wrong;}
+          localizer.internal_update(cycle, nav_state_.begin());
         }, kUpdates);
     });
   in_cycles(
     rt_component, [&](crom::Cycle & cycle) {
-      const auto pose = localizer.internal_update_rt(cycle);
-      if (!pose || pose->pose.pose.position.x != 1.0) {++wrong;}
+      localizer.internal_update_rt(cycle, nav_state_.begin_rt());
     }, kUpdates);
   other.join();
+  stop = true;
+  reader.join();
   EXPECT_EQ(wrong.load(), 0);
+  EXPECT_GT(reads.load(), 0);
   EXPECT_EQ(localizer.updates_rt, kUpdates);
   EXPECT_EQ(localizer.updates, kUpdates);
 }

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include <atomic>
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -32,7 +33,10 @@ struct Source
   : proposal("cmd_vel.proposal." + name), taken(proposal + ".taken") {}
   const std::string proposal;
   const std::string taken;
+  // Numbers are of the process, not of a state: no two proposals share one.
   std::atomic<std::uint64_t> proposals {0};
+  // The last one taken: a view keeps still what it read of `taken` until its next cycle.
+  std::atomic<std::uint64_t> last_taken {0};
 };
 
 Source & of(VelocitySource source)
@@ -55,8 +59,9 @@ const VelocityProposal * pending(const NavState & nav_state, const Source & sour
     return nullptr;
   }
   const auto & proposal = nav_state.get<VelocityProposal>(source.proposal);
-  const bool taken = nav_state.has(source.taken) &&
-    nav_state.get<std::uint64_t>(source.taken) >= proposal.number;
+  const bool taken = proposal.number == source.last_taken.load() ||
+    (nav_state.has(source.taken) &&
+    nav_state.get<std::uint64_t>(source.taken) >= proposal.number);
   return taken ? nullptr : &proposal;
 }
 
@@ -83,12 +88,14 @@ std::optional<crom::geometry_msgs::msg::TwistStamped> peek(
 std::optional<crom::geometry_msgs::msg::TwistStamped> take(
   NavState & nav_state, VelocitySource source)
 {
-  const Source & from = of(source);
+  Source & from = of(source);
   const VelocityProposal * proposal = pending(nav_state, from);
   if (proposal == nullptr) {
     return std::nullopt;
   }
+  // Throws for a view that is not of the node that takes: nothing is taken then.
   nav_state.set(from.taken, proposal->number);
+  from.last_taken.store(proposal->number);
   return proposal->cmd;
 }
 

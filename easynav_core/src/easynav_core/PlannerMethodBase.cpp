@@ -27,8 +27,10 @@ void
 PlannerMethodBase::internal_update(crom::Cycle & cycle, NavState & nav_state)
 {
   const CycleInProgress in_progress(cycle);
+  // Asked for outside the try: a plugin that was not initialized is always an error.
+  const crom::SpanName & span = update_span();
   try {
-    auto traced = cycle.span(update_span());
+    auto traced = cycle.span(span);
     update(nav_state);
   } catch (const std::exception & e) {
     // A faulty plugin must not bring down EasyNav.

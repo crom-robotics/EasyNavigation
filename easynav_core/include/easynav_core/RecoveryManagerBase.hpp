@@ -19,7 +19,6 @@
 #define EASYNAV_CORE__RECOVERYMANAGERBASE_HPP_
 
 #include <memory>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -43,7 +42,8 @@ namespace easynav
  *
  * Inputs:
  * - update(): every cycle that is not real-time (at "<plugin>.freq"), after the rest of
- *   EasyNav (sensors, localization, maps, goals, planning) has run, reading what they publish.
+ *   EasyNav (sensors, localization, maps, goals, planning) has run, reading what they left in
+ *   the navigation state.
  * - update_rt(): every real-time cycle (at "<plugin>.rt_freq"), after the controller proposed
  *   its command and before the velocity command is published.
  * - on_activate()/on_deactivate(): EasyNav's activation and deactivation.
@@ -91,13 +91,13 @@ protected:
    */
   virtual bool update_rt([[maybe_unused]] NavState & nav_state) {return false;}
 
-  /// @brief Takes over the robot's motion this RT cycle (preferred over the controller): on
-  /// "cmd_vel_takeover". Only from update_rt().
+  /// @brief Takes over the robot's motion this RT cycle (preferred over the controller): its
+  /// proposal in the navigation state, "cmd_vel.proposal.takeover". Only from update_rt().
   void command_velocity(
     NavState & nav_state, const crom::geometry_msgs::msg::TwistStamped & cmd);
 
-  /// @brief Emergency override this RT cycle: highest priority, published without smoothing,
-  /// on "cmd_vel_override". Only from update_rt().
+  /// @brief Emergency override this RT cycle: highest priority, published without smoothing.
+  /// Its proposal in the navigation state, "cmd_vel.proposal.override". Only from update_rt().
   void override_velocity(
     NavState & nav_state, const crom::geometry_msgs::msg::TwistStamped & cmd);
 
