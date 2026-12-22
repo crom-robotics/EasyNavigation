@@ -360,3 +360,57 @@ TEST_F(SystemReconfigureTest, TheMissionGoesOnAcrossAReconfiguration)
   ASSERT_NE(state.get(), nullptr);
   EXPECT_EQ(state.get()->state, Nav::ACTIVE) << "the mission was not lost";
 }
+
+TEST_F(SystemReconfigureTest, TheWholeLifeCycleIsWalkedFromOutsideWhileTheLoopsRun)
+{
+  // What an operator does with `crom lifecycle set` and `crom param set`: EasyNav goes from
+  // active down to unconfigured and up again with another configuration, its loops alive.
+  SystemNode system(arguments());
+  crom::Component outside("operator", "/", Parameters().arguments());
+  auto manager = outside.manager();
+  SystemNode::Result result;
+  std::thread running([&] {result = system.run();});
+  const auto ask = [&](crom::Transition transition) {
+      return manager.transition("/system_node", transition).wait(10s);
+    };
+  const auto wait_for = [&](State wanted) {
+      const auto deadline = std::chrono::steady_clock::now() + 10s;
+      while (system.state() != wanted && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(2ms);
+      }
+      return system.state() == wanted;
+    };
+  ASSERT_TRUE(wait_for(State::Active));
+  EXPECT_DOUBLE_EQ(speed_of(system), 1.0);
+
+  // Its cycles take requests a moment after it says it is active.
+  auto outcome = ask(crom::Transition::Deactivate);
+  for (int i = 0; i < 100 && !outcome.done; ++i) {
+    std::this_thread::sleep_for(10ms);
+    outcome = ask(crom::Transition::Deactivate);
+  }
+  EXPECT_TRUE(outcome.done) << outcome.why;
+  EXPECT_EQ(system.state(), State::Inactive);
+  outcome = ask(crom::Transition::Cleanup);
+  EXPECT_TRUE(outcome.done) << outcome.why;
+  EXPECT_EQ(system.state(), State::Unconfigured);
+
+  // Another configuration, given while it is unconfigured.
+  outcome = manager.set_parameters("/controller_node", {crom::ParamSetting(kSpeed, 0.4)}).wait(10s);
+  EXPECT_TRUE(outcome.done) << outcome.why;
+  outcome = ask(crom::Transition::Configure);
+  EXPECT_TRUE(outcome.done) << outcome.why;
+  EXPECT_EQ(system.state(), State::Inactive);
+  EXPECT_DOUBLE_EQ(speed_of(system), 0.4);
+  outcome = ask(crom::Transition::Activate);
+  EXPECT_TRUE(outcome.done) << outcome.why;
+  EXPECT_EQ(system.state(), State::Active);
+
+  // It works again, and ends in order when asked to.
+  std::this_thread::sleep_for(200ms);
+  outcome = ask(crom::Transition::Shutdown);
+  EXPECT_TRUE(outcome.done) << outcome.why;
+  running.join();
+  EXPECT_TRUE(result.ok) << result.reason;
+  EXPECT_GT(result.rt.whole.steps, 0u);
+}
