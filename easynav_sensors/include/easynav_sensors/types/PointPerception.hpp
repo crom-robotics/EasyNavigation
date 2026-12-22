@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <sstream>
 #include <string>
 #include <vector>
 #include <optional>
@@ -101,11 +102,35 @@ public:
            t == "sensor_msgs/msg/PointCloud2";
   }
 
-  PointPerception() = default;
+  PointPerception()
+  {
+    [[maybe_unused]] static const bool _ = [] {
+        ::easynav::NavState::register_printer<PointPerception>(
+          [](const PointPerception & perception) {
+            std::ostringstream ret;
+            ret << "{ " << perception.stamp.seconds()
+                << " } PointPerception with " << perception.data.size()
+                << " points in frame [" << perception.frame_id
+                << "] with ts " << perception.stamp.seconds() << "\n";
+            return ret.str();
+          });
+        return true;
+      }();
+  }
 
-  // Used by the step of the sensors' real-time stage only (one thread at a time): no lock.
-  PointPerception(const PointPerception &) = default;
-  PointPerception & operator=(const PointPerception &) = default;
+  // A copy is the perception as its readers see it, which is what goes to the NavState: the
+  // clouds that wait for their transform stay with the handler's own.
+  PointPerception(const PointPerception & other)
+  : PerceptionBase(other), data(other.data)
+  {
+  }
+
+  PointPerception & operator=(const PointPerception & other)
+  {
+    PerceptionBase::operator=(other);
+    data = other.data;  // Keeps its room: no allocation once it is as large.
+    return *this;
+  }
 
   /// \brief The 3D point cloud data associated with this perception.
   pcl::PointCloud<pcl::PointXYZ> data;
@@ -298,6 +323,9 @@ public:
   void on_initialize() override;
   bool cycle_rt(crom::Cycle & cycle) override;
 
+  /// \brief Its perception, as it is now, under the name of the sensor: a PointPerception.
+  void set_perception(NavState & nav_state, bool usable = true) override;
+
   std::shared_ptr<PerceptionBase> get_perception() const override {return perception_data_;}
 
 private:
@@ -327,9 +355,23 @@ crom::sensor_msgs::msg::PointCloud2 perception_to_rosmsg(const PointPerception &
 crom::sensor_msgs::msg::PointCloud2 points_to_rosmsg(const pcl::PointCloud<pcl::PointXYZ> & points);
 
 /// \typedef PointPerceptions
-/// \brief Alias for a vector of shared pointers to \ref PointPerception objects.
-using PointPerceptions =
-  std::vector<std::shared_ptr<PointPerception>>;
+/// \brief Alias for a vector of shared pointers to \ref PointPerception objects: read, never
+/// changed. Those read from the NavState are its own values, not copies (\ref PerceptionsOf).
+using PointPerceptions = PerceptionsOf<PointPerception>;
+
+/// \typedef PointPerceptionsReader
+/// \brief What a plugin keeps to read the point perceptions in every update, without copies
+/// and without allocating (\ref PerceptionsReader).
+using PointPerceptionsReader = PerceptionsReader<PointPerception>;
+
+/// \brief The point perceptions in the NavState of the sensors of \p group; of the sensors in
+/// no group if it is empty. \see PerceptionsOf for how long they are good.
+inline PointPerceptions get_point_perceptions(
+  const NavState & nav_state, const std::string & group = "")
+{
+  return group.empty() ? get_no_group<PointPerception>(nav_state) :
+         get_group<PointPerception>(nav_state, group);
+}
 
 /// \brief Retrieves the latest timestamp among a set of point-based perceptions.
 /// \param perceptions Container of point-based perceptions.
@@ -445,7 +487,8 @@ public:
   ///   without modifying the underlying perception data.
   /// - If \p lazy is \c false and the view owns its internal container, the collapse is
   ///   applied eagerly by updating the coordinates of all stored points, so subsequent
-  ///   operations (filters, fusion, etc.) observe the collapsed geometry.
+  ///   operations (filters, fusion, etc.) observe the collapsed geometry. The points changed
+  ///   are a copy the view makes: a perception shared with others is never changed.
   ///   On non-owning views, the eager mode is ignored to avoid modifying external data.
   ///
   /// \param collapse_dims Fixed values for each axis (use \c NaN to preserve original values).

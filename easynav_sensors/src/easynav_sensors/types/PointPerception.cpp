@@ -111,6 +111,15 @@ bool PointPerceptionHandler::cycle_rt(
   return perception_data_->consume_new_data();
 }
 
+void PointPerceptionHandler::set_perception(NavState & nav_state, bool usable)
+{
+  // By value: the NavState keeps the room of the cloud from one cycle to the next.
+  const bool valid = perception_data_->valid;
+  perception_data_->valid = valid && usable;
+  nav_state.set(get_sensor_name(), *perception_data_);
+  perception_data_->valid = valid;
+}
+
 void
 convert(const crom::sensor_msgs::msg::LaserScan & scan, pcl::PointCloud<pcl::PointXYZ> & pc)
 {
@@ -517,13 +526,15 @@ PointPerceptionsOpsView::collapse(const std::vector<double> & collapse_dims, boo
     if (!pptr || !pptr->valid || pptr->data.empty()) {
       continue;
     }
-    auto & cloud = pptr->data;
+    // A copy of its own: the one it was given may be the value others read.
+    auto collapsed = std::make_shared<PointPerception>(*pptr);
 
-    for (auto & pt : cloud) {
+    for (auto & pt : collapsed->data) {
       if (use_x) {pt.x = vx;}
       if (use_y) {pt.y = vy;}
       if (use_z) {pt.z = vz;}
     }
+    pptr = std::move(collapsed);
   }
 
   collapse_x_ = collapse_y_ = collapse_z_ = false;
@@ -638,7 +649,8 @@ PointPerceptionsOpsView::fuse(
       continue;
     }
 
-    pptr->integrate_pending_perceptions(tf);
+    // What waits for its transform is integrated by its handler, in every cycle: what is
+    // read here is never changed.
 
     if (!pptr->valid || pptr->data.empty()) {
       tf_valid_[i] = false;

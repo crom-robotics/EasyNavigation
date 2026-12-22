@@ -13,21 +13,15 @@
 // limitations under the License.
 
 /// \file
-/// \brief For tests: what a sensors node publishes, told by hand.
+/// \brief For tests: what a sensors node leaves in the NavState, told by hand.
 
 #ifndef EASYNAV_SENSORS__TESTING__SENSORS_HPP_
 #define EASYNAV_SENSORS__TESTING__SENSORS_HPP_
 
-#include <map>
 #include <string>
-#include <utility>
+#include <vector>
 
-#include "crom/crom.hpp"
-#include "crom/sensor_msgs/msg/point_cloud2.hpp"
-
-#include "easynav_common/Time.hpp"
-#include "easynav_common/testing/Domain.hpp"
-#include "easynav_sensors/PointPerceptionsReader.hpp"
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_sensors/types/PointPerception.hpp"
 
 namespace easynav
@@ -35,35 +29,32 @@ namespace easynav
 namespace testing
 {
 
-/// What a sensors node does: the perception of each sensor (by its name) on
-/// "perceptions/points", one writer per sensor; one that is not valid goes out empty.
+/// What a sensors node does: the perception of each sensor under its name in the NavState,
+/// written as "sensors_node", and the groups of sensors.
+///
+///     easynav::testing::Sensors sensors(node.nav_state().main());
+///     sensors.tell("laser", perception);
 class Sensors
 {
 public:
-  Sensors()
-  : component_("sensors_node", "/", Parameters().arguments()) {}
+  /// @param state Any view of the state the node under test uses.
+  explicit Sensors(const NavState & state)
+  : nav_state_(state.view("sensors_node")) {}
 
+  /// @brief The perception of \p sensor from now on: a new value, as it is.
   void tell(const std::string & sensor, const PointPerception & perception)
   {
-    auto found = outs_.find(sensor);
-    if (found == outs_.end()) {
-      found = outs_.emplace(
-        sensor, component_.connect_out<crom::sensor_msgs::msg::PointCloud2>(
-          kPointPerceptionsTopic, crom::Options::with_capacity(16 * 1024 * 1024))).first;
-    }
-    if (perception.valid) {
-      found->second.set(perception_to_rosmsg(perception));
-    } else {
-      auto empty = points_to_rosmsg({});
-      empty.header.frame_id = perception.frame_id;
-      empty.header.stamp = to_stamp(perception.stamp);
-      found->second.set(empty);
-    }
+    nav_state_.set(sensor, perception);
+  }
+
+  /// @brief Makes \p sensors the sensors of \p group ("<sensor>.group").
+  void group(const std::string & group, const std::vector<std::string> & sensors)
+  {
+    nav_state_.set_group(group, sensors);
   }
 
 private:
-  crom::Component component_;
-  std::map<std::string, crom::Out<crom::sensor_msgs::msg::PointCloud2>> outs_;
+  NavState nav_state_;
 };
 
 }  // namespace testing

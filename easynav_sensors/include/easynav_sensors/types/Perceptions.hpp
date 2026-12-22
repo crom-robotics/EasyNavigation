@@ -19,19 +19,25 @@
 /// - `PerceptionBase`: base class for sensor data.
 /// - `PerceptionPtr`: utility for holding perception state and its subscription.
 /// - `get_perceptions`: helper to extract typed collections from a heterogeneous container.
+/// - `get_by_type`, `get_no_group`, `get_group`, `PerceptionsReader`: the perceptions a reader
+///   finds in the NavState, without copies.
 /// - `PerceptionHandler`: abstract base class for group-specific sensor handlers (pluginlib
 ///   plugin).
 
 #ifndef EASYNAV_SENSORS__TYPES__PERCEPTIONS_HPP_
 #define EASYNAV_SENSORS__TYPES__PERCEPTIONS_HPP_
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "crom/crom.hpp"
+
+#include "easynav_common/types/NavState.hpp"
 
 namespace easynav
 {
@@ -102,6 +108,155 @@ get_perceptions(const std::vector<PerceptionBasePtr> & src)
 }
 
 
+/// \typedef PerceptionsOf
+/// \brief Perceptions of type \p T read from the NavState. Each pointer is the value in the
+/// NavState itself, not a copy and not owned: good until the next `begin_cycle()` of the view
+/// it was read with (the end of the update of a plugin), and never to be changed.
+template<typename T>
+using PerceptionsOf = std::vector<std::shared_ptr<const T>>;
+
+namespace detail
+{
+
+/// \brief Which perceptions of the NavState are asked for.
+enum class PerceptionsScope : std::uint8_t {BY_TYPE, NO_GROUP, GROUP};
+
+/// \brief The keys of the perceptions of type \p T in \p scope, as the NavState is now.
+template<typename T>
+std::vector<std::string> perception_keys(
+  const NavState & nav_state, PerceptionsScope scope, const std::string & group)
+{
+  std::vector<std::string> keys = nav_state.keys_of<T>();  // Sorted.
+  if (scope == PerceptionsScope::BY_TYPE) {
+    return keys;
+  }
+  const auto is_key = [&keys](const std::string & key) {
+      return std::binary_search(keys.begin(), keys.end(), key);
+    };
+  if (scope == PerceptionsScope::GROUP) {
+    // In the order of the group. A sensor without data yet has no value: it is not there.
+    std::vector<std::string> members = nav_state.get_group_keys(group);
+    members.erase(
+      std::remove_if(
+        members.begin(), members.end(), [&](const std::string & key) {return !is_key(key);}),
+      members.end());
+    return members;
+  }
+  for (const std::string & name : nav_state.get_group_names()) {
+    for (const std::string & member : nav_state.get_group_keys(name)) {
+      keys.erase(std::remove(keys.begin(), keys.end(), member), keys.end());
+    }
+  }
+  return keys;
+}
+
+/// \brief The values of \p keys (of type \p T, already set) in \p out, without copies.
+template<typename T>
+void perceptions_at(
+  const NavState & nav_state, const std::vector<std::string> & keys, PerceptionsOf<T> & out)
+{
+  out.clear();
+  for (const std::string & key : keys) {
+    // An owner of nothing: the value stays where it is, in the NavState.
+    out.emplace_back(std::shared_ptr<void>(), &nav_state.get<T>(key));
+  }
+}
+
+template<typename T>
+PerceptionsOf<T> perceptions_in(
+  const NavState & nav_state, PerceptionsScope scope, const std::string & group = "")
+{
+  PerceptionsOf<T> out;
+  perceptions_at(nav_state, perception_keys<T>(nav_state, scope, group), out);
+  return out;
+}
+
+}  // namespace detail
+
+/// \brief Every perception of type \p T in the NavState, whatever its group, sorted by key.
+/// \see PerceptionsOf for how long they are good; PerceptionsReader for real-time code.
+template<typename T>
+PerceptionsOf<T> get_by_type(const NavState & nav_state)
+{
+  return detail::perceptions_in<T>(nav_state, detail::PerceptionsScope::BY_TYPE);
+}
+
+/// \brief The perceptions of type \p T of the sensors in no group ("<sensor>.group" not
+/// given), sorted by key.
+template<typename T>
+PerceptionsOf<T> get_no_group(const NavState & nav_state)
+{
+  return detail::perceptions_in<T>(nav_state, detail::PerceptionsScope::NO_GROUP);
+}
+
+/// \brief The perceptions of type \p T of the sensors of \p group ("<sensor>.group"), in the
+/// order of "sensors". None if there is no such group, or no sensor of it has data yet.
+template<typename T>
+PerceptionsOf<T> get_group(const NavState & nav_state, const std::string & group)
+{
+  return detail::perceptions_in<T>(nav_state, detail::PerceptionsScope::GROUP, group);
+}
+
+/**
+ * \class PerceptionsReader
+ * \brief The perceptions of type \p T a plugin reads from the NavState in every update: a
+ * member of the plugin, asked with read() in each one.
+ *
+ *     PointPerceptionsReader points_;              // Sensors in no group.
+ *     PointPerceptionsReader front_ {"front"};     // Sensors of the group "front".
+ *     ...
+ *     const PointPerceptions & perceptions = points_.read(nav_state);
+ *
+ * What read() gives is what get_no_group() / get_group() / get_by_type() give, without their
+ * cost: the list keeps its room, and which keys there are (that takes the lock of the NavState
+ * and makes a list) is looked up again only when a key or a group of the NavState is new. So
+ * a read allocates nothing while the sensors are the same: what a real-time update needs.
+ */
+template<typename T>
+class PerceptionsReader
+{
+public:
+  /// \brief The perceptions of the sensors in no group.
+  PerceptionsReader() = default;
+
+  /// \brief The perceptions of the sensors of \p group; of those in no group if it is empty.
+  explicit PerceptionsReader(std::string group)
+  : scope_(group.empty() ? detail::PerceptionsScope::NO_GROUP : detail::PerceptionsScope::GROUP),
+    group_(std::move(group))
+  {
+  }
+
+  /// \brief Every perception of the type, whatever its group.
+  [[nodiscard]] static PerceptionsReader by_type()
+  {
+    PerceptionsReader reader;
+    reader.scope_ = detail::PerceptionsScope::BY_TYPE;
+    return reader;
+  }
+
+  /// \brief The perceptions as \p nav_state has them in this cycle. \see PerceptionsOf.
+  const PerceptionsOf<T> & read(const NavState & nav_state)
+  {
+    // Taken before looking: a key made meanwhile is looked up again in the next read.
+    const std::uint64_t version = nav_state.keys_version();
+    if (!keys_version_ || *keys_version_ != version) {
+      keys_ = detail::perception_keys<T>(nav_state, scope_, group_);
+      keys_version_ = version;
+    }
+    detail::perceptions_at(nav_state, keys_, perceptions_);
+    return perceptions_;
+  }
+
+private:
+  detail::PerceptionsScope scope_ {detail::PerceptionsScope::NO_GROUP};
+  std::string group_;
+  std::vector<std::string> keys_;
+  // The keys_version() of the NavState the keys were looked up at; none yet.
+  std::optional<std::uint64_t> keys_version_;
+  PerceptionsOf<T> perceptions_;
+};
+
+
 /// \class PerceptionHandler
 /// \brief Abstract base class for pluginlib-based sensor perception handlers.
 ///
@@ -110,8 +265,9 @@ get_perceptions(const std::vector<PerceptionBasePtr> & src)
 /// can implement a new sensor input handler by deriving from this class and registering it as a
 /// plugin in the corresponding package's plugin XML file. The handler is the owner of the sensor
 /// data. It is also responsible for reserving memory to hold the sensor data and must keep the data
-/// address consistent during the whole execution. Its perception (get_perception()) is what the
-/// sensors node publishes.
+/// address consistent during the whole execution. Its perception (get_perception()) is its own:
+/// what the rest of EasyNav reads is the value set_perception() leaves in the NavState, a new
+/// one each time, never changed afterwards.
 class PerceptionHandler
 {
 public:
@@ -140,7 +296,8 @@ public:
   /// @brief Run one real-time sensor processing cycle.
   /// Called by the SensorsNode in each of its real-time cycles. Here the handler reads its
   /// input (there are no callbacks: what arrived is looked at now) and updates its
-  /// perception (get_perception()).
+  /// perception (get_perception()). The node then has it left in the NavState
+  /// (set_perception()).
   ///
   /// @param cycle The cycle it runs in.
   /// @return Whether its perception has new data since the cycle before: what makes the
@@ -151,6 +308,19 @@ public:
     return false;
   }
 
+  /// \brief Leaves its perception, as it is now, in the NavState: a new value under its key
+  /// (the name of the sensor, unless the handler says otherwise). Called by the SensorsNode in
+  /// its real-time cycle when the handler has new data, and when what may be used of it
+  /// changes: so, by value (`nav_state.set(key, value)`), which allocates nothing once warm.
+  ///
+  /// \param nav_state The NavState, as the real-time cycle of the sensors node sees it.
+  /// \param usable False while nothing may use the perceptions (a required sensor has no
+  /// recent data): a perception that says whether it is valid is left as not valid.
+  virtual void set_perception(
+    [[maybe_unused]] NavState & nav_state, [[maybe_unused]] bool usable = true)
+  {
+  }
+
   /// \brief Whether new data of this sensor makes the localizer and the controller run at
   /// once ("<sensor>.trigger", true by default). False for a sensor so fast that it would
   /// drag them to its rate, or whose data does not matter to them.
@@ -159,8 +329,9 @@ public:
   /// \brief Returns the sensor name provided during \ref initialize.
   const std::string & get_sensor_name() const {return sensor_name_;}
 
-  /// \brief The perception this handler keeps up to date, or nullptr. SensorsNode invalidates it
-  /// once it is older than "forget_time"; the handler validates it again with new data.
+  /// \brief The perception this handler keeps up to date, or nullptr: its own, not the value
+  /// in the NavState. SensorsNode invalidates it once it is older than "forget_time"; the
+  /// handler validates it again with new data.
   virtual std::shared_ptr<PerceptionBase> get_perception() const {return nullptr;}
 
 protected:

@@ -58,7 +58,29 @@ public:
     return t == "nav_msgs/msg/Odometry";
   }
 
-  OdometryPerception() = default;
+  OdometryPerception()
+  {
+    [[maybe_unused]] static const bool _ = [] {
+        ::easynav::NavState::register_printer<OdometryPerception>(
+          [](const OdometryPerception & perception) {
+            std::ostringstream ret;
+            const auto & pose = perception.data.pose.pose;
+            const auto & twist = perception.data.twist.twist;
+            ret << "{ " << perception.stamp.seconds()
+                << " } OdometryPerception pose = ("
+                << pose.position.x << ", "
+                << pose.position.y << ", "
+                << pose.position.z << "), twist = ("
+                << twist.linear.x << ", "
+                << twist.linear.y << ", "
+                << twist.linear.z
+                << ") in frame [" << perception.frame_id
+                << "] with ts " << perception.stamp.seconds() << "\n";
+            return ret.str();
+          });
+        return true;
+      }();
+  }
 
   /// \brief Odometry data received from the sensor.
   crom::nav_msgs::msg::Odometry data;
@@ -71,20 +93,15 @@ public:
 /// This class provides methods to register subscriptions to odometry topics and update
 /// OdometryPerception objects.
 ///
-/// With "<sensor>.nav_state_key" the odometry is also given to the rest of EasyNav as it
-/// arrives, on the topic of that name: "robot_pose" is "odometry/filtered", the robot pose,
-/// so that a source of odometry that is already a localization takes the place of the
-/// localizer plugin. Without it, the odometry stays in the handler.
+/// The odometry is left in the NavState as it arrives, as a crom::nav_msgs::msg::Odometry
+/// (the message, not the perception), under the key "<sensor>.nav_state_key": the name of the
+/// sensor by default. With "robot_pose" it is the robot pose, so that a source of odometry
+/// that is already a localization takes the place of the localizer plugin.
 class OdometryPerceptionHandler : public PerceptionHandler
 {
 public:
-  /// @brief The value of "nav_state_key" that means the robot pose, and its topic.
+  /// @brief The value of "nav_state_key" that means the robot pose.
   static constexpr char kRobotPoseKey[] = "robot_pose";
-  static constexpr char kRobotPoseTopic[] = "odometry/filtered";
-  /// @brief The room of the topic it gives the odometry on: a pose, a twist, their
-  /// covariances and the names of two frames.
-  static constexpr std::size_t kOdometryCapacity = 2048;
-
 
   /// \brief Optional post-initialization hook for subclasses.
   /// Here, the handler must reserve memory to store the perception data
@@ -94,6 +111,13 @@ public:
   /// @brief Run one real-time sensor processing cycle: the latest odometry that arrived
   /// becomes its perception.
   bool cycle_rt(crom::Cycle & cycle) override;
+
+  /// @brief Its odometry, as it arrived, under "nav_state_key": the message. It does not say
+  /// whether it is valid, so nothing is left while the perceptions are not usable.
+  void set_perception(NavState & nav_state, bool usable = true) override;
+
+  /// @brief The key of the NavState its odometry is left under.
+  [[nodiscard]] const std::string & nav_state_key() const {return odom_ns_key_;}
 
   /// \brief The perception this handler keeps up to date.
   std::shared_ptr<PerceptionBase> get_perception() const override {return perception_data_;}
@@ -106,8 +130,10 @@ private:
   // Read in the real-time cycle: no callbacks.
   std::optional<crom::In<crom::nav_msgs::msg::Odometry>> odom_in_;
 
-  // Where the odometry is given as it arrives, if anywhere ("nav_state_key").
-  std::optional<crom::Out<crom::nav_msgs::msg::Odometry>> odom_out_;
+  /// \brief NavState key to store the odometry value (defaults to sensor name)
+  std::string odom_ns_key_;
+  // Whether the robot pose, which the localizer writes too, was opened to this writer.
+  bool key_opened_ {false};
 };
 
 /**

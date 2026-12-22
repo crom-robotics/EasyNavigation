@@ -18,7 +18,6 @@ find_package(PCL REQUIRED COMPONENTS common)
 
 add_library(${PROJECT_NAME} SHARED
   src/easynav_sensors/SensorsNode.cpp
-  src/easynav_sensors/PointPerceptionsReader.cpp
   src/easynav_sensors/types/PointPerception.cpp
   src/easynav_sensors/types/OdometryPerception.cpp
 )

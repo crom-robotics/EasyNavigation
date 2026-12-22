@@ -41,21 +41,26 @@ void OdometryPerceptionHandler::on_initialize()
   // Read in the real-time cycle: nothing happens when a message arrives.
   odom_in_.emplace(get_component().connect_in<crom::nav_msgs::msg::Odometry>(topic));
 
-  // Given to the rest of EasyNav too, if asked for: what was a key of the NavState.
-  const std::string key = parameter("nav_state_key", "");
-  odom_out_.reset();
-  if (!key.empty()) {
-    const std::string out = key == kRobotPoseKey ? kRobotPoseTopic : key;
-    if (out == topic) {
-      throw std::runtime_error(
-              "Sensor [" + get_sensor_name() + "] would give its odometry on [" + topic +
-              "], the topic it reads it from: 'nav_state_key' must be another one");
-    }
-    // Written from the real-time cycle: bounded, so reserved whole.
-    odom_out_.emplace(
-      get_component().connect_out<crom::nav_msgs::msg::Odometry>(
-        out, crom::Options::with_capacity(kOdometryCapacity).as_fixed()));
+  odom_ns_key_ = parameter("nav_state_key", get_sensor_name());
+  if (odom_ns_key_.empty()) {
+    throw std::runtime_error("Sensor [" + get_sensor_name() + "] has an empty 'nav_state_key'");
   }
+  key_opened_ = false;
+}
+
+void OdometryPerceptionHandler::set_perception(NavState & nav_state, bool usable)
+{
+  if (!usable) {
+    return;
+  }
+  if (!key_opened_ && odom_ns_key_ == kRobotPoseKey) {
+    // The localizer writes the robot pose too: this sensor is in its place.
+    nav_state.allow_any_writer(odom_ns_key_);
+    key_opened_ = true;
+  }
+  // NOTE: We store the actual Odometry message, not the Perception object.
+  //       This is so this handler can be a replacement of the localizer plugin.
+  nav_state.set(odom_ns_key_, perception_data_->data);
 }
 
 bool OdometryPerceptionHandler::cycle_rt(
@@ -69,9 +74,6 @@ bool OdometryPerceptionHandler::cycle_rt(
       perception_data_->frame_id = msg->header.frame_id;
       perception_data_->data = *msg;
       perception_data_->valid = true;
-      if (odom_out_) {
-        odom_out_->set(*msg);
-      }
       arrived = true;
     }
   }

@@ -31,11 +31,12 @@
 #include "crom/diagnostic_msgs/msg/diagnostic_array.hpp"
 
 #include "easynav_common/Diagnostics.hpp"
+#include "easynav_common/NodeNavState.hpp"
 #include "crom/sensor_msgs/msg/point_cloud2.hpp"
 
 #include "easynav_core/Transitions.hpp"
-#include "easynav_sensors/PointPerceptionsReader.hpp"
 #include "easynav_sensors/types/Perceptions.hpp"
+#include "easynav_sensors/types/PointPerception.hpp"
 
 namespace easynav
 {
@@ -46,14 +47,19 @@ namespace easynav
  *
  * "sensors" lists them. Each one has a topic ("<sensor>.topic"), a type ("<sensor>.type") and
  * a handler plugin ("<sensor>.plugin", or the one that goes with its type) that reads its
- * input and keeps its perception. A sensor of points publishes it, with a writer of its own,
- * on "perceptions/points", or on "/perceptions/<group>" if "<sensor>.group" says so.
+ * input and keeps its perception. The perception is left in the NavState under the name of
+ * the sensor, a new value each time there is new data, and "<sensor>.group" puts the sensor
+ * in a group of the NavState: what the plugins read (get_no_group(), get_group(),
+ * get_by_type(), PointPerceptionsReader).
  *
  * There are no callbacks. In each real-time cycle of the node (its cycles "rt") every
  * handler looks at what arrived on its input, and the node checks how old each perception
  * is: one older than "forget_time" (s) is not valid any more, and nobody uses it until new
- * data arrives ("diagnostics" tells which). In its main cycles the node publishes
- * the points of every sensor together, on "sensors_node/perceptions", while somebody reads.
+ * data arrives ("diagnostics" and "diagnostics.sensors" in the NavState tell which). While a
+ * sensor with "<sensor>.required" has no recent data no perception is usable: those in the
+ * NavState are left as not valid and no new one is set, so that they age. In its main cycles
+ * the node publishes the points of every sensor together, on "sensors_node/perceptions",
+ * while somebody reads.
  */
 class SensorsNode : public crom::Component
 {
@@ -77,15 +83,15 @@ public:
   /// whoever looks.
   void cycle(crom::Cycle & cycle);
 
-  /// @brief The topic the sensors of \p group write their points on: "perceptions/<group>",
-  /// and "perceptions/points" for those without a group.
-  [[nodiscard]] static std::string perception_topic(const std::string & group)
-  {
-    return group.empty() ? std::string(kPointPerceptionsTopic) : "perceptions/" + group;
-  }
+  /// @brief Makes \p state the navigation state of the node: what the system gives every
+  /// node, before they are configured.
+  void use_nav_state(const NavState & state) {nav_state_.use(state);}
 
-  /// @brief The perception the handler of \p sensor keeps, or nullptr if no such sensor is
-  /// configured.
+  /// @brief Its views of the navigation state: for the system, and for tests.
+  [[nodiscard]] NodeNavState & nav_state() {return nav_state_;}
+
+  /// @brief The perception the handler of \p sensor keeps (its own, not the value in the
+  /// NavState), or nullptr if no such sensor is configured.
   [[nodiscard]] std::shared_ptr<PerceptionBase> get_perception(const std::string & sensor);
 
 protected:
@@ -106,9 +112,13 @@ private:
 
   // Invalidates the perceptions older than "forget_time" and reports the changes.
   void check_data_age(
-    const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, crom::Time now);
+    const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, NavState & nav_state,
+    crom::Time now);
   void report_data_age(
-    const std::vector<std::shared_ptr<PerceptionHandler>> & handlers);
+    const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, NavState & nav_state);
+
+  // The navigation state, as each of its two cycles sees it.
+  NodeNavState nav_state_ {"sensors_node"};
 
   std::vector<DataState> data_states_;
   // Whether some data is stamped hours away from now: another clock.
@@ -118,23 +128,25 @@ private:
   bool data_age_reported_ {false};
 
   // The points of every sensor, in the frame of the robot, for whoever looks: fused from
-  // what was published on each topic of perceptions, read in the main cycles.
+  // the point perceptions in the NavState, read in the main cycles.
   crom::Out<crom::sensor_msgs::msg::PointCloud2> percept_pub_;
-  std::vector<PointPerceptionsReader> fused_readers_;
+  PointPerceptionsReader fused_reader_ {PointPerceptionsReader::by_type()};
 
-  // The perception of each sensor of points, on "perceptions/points" (or "/perceptions/<group>"),
-  // one writer per sensor; by the index of its handler, none for the others. Published from the
-  // real-time cycle when there is a new one, and empty once when it grows old. While a
-  // required sensor (`<sensor>.required`) has no recent data nothing is published at all: the
-  // perceptions age, and a controller with a freshness contract on them is held (it brakes
-  // the robot).
-  void publish_perceptions(const std::vector<std::shared_ptr<PerceptionHandler>> & handlers);
-  std::vector<std::optional<crom::Out<crom::sensor_msgs::msg::PointCloud2>>> perception_outs_;
-  // The stamp of the last perception published of each sensor; none yet.
-  std::vector<std::optional<crom::Time>> published_stamps_;
-  std::vector<bool> published_empty_;
-  // By the index of its handler: whether the sensor is required.
-  std::vector<bool> required_;
+  // Leaves in the NavState the perception of each sensor that has new data, or whose validity
+  // changed (grown old, usable again). While a required sensor (`<sensor>.required`) has no
+  // recent data none is usable: those set are left as not valid, once, and no new one is set.
+  void set_perceptions(
+    const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, NavState & nav_state);
+  // By the index of its handler. All sized in configure: used in every real-time cycle.
+  struct InNavState
+  {
+    bool required {false};  // "<sensor>.required".
+    bool arrived {false};   // New data in this cycle.
+    bool valid {false};     // Whether what it left in the NavState says it is valid.
+  };
+  std::vector<InNavState> in_nav_state_;
+  // The groups of sensors it made in the NavState: emptied when it is cleaned up.
+  std::vector<std::string> groups_;
   // The transforms as its main cycles see them: what the fusion above asks.
   crom::Tf tf_;
 

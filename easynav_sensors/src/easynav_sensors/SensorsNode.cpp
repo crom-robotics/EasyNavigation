@@ -14,7 +14,8 @@
 
 #include <chrono>
 #include <cmath>
-#include <set>
+#include <exception>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -24,10 +25,10 @@
 #include "crom/diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "crom/sensor_msgs/msg/point_cloud2.hpp"
 
+#include "easynav_common/Cycles.hpp"
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
 #include "easynav_sensors/SensorsNode.hpp"
-#include "easynav_sensors/PointPerceptionsReader.hpp"
 #include "easynav_sensors/types/PointPerception.hpp"
 
 namespace easynav
@@ -107,7 +108,10 @@ SensorsNode::on_configure()
   }
 
   std::vector<std::shared_ptr<PerceptionHandler>> handlers;
-  std::vector<bool> required;
+  std::vector<InNavState> in_nav_state;
+  // In the order the groups are first named, each with its sensors in the order of "sensors".
+  std::vector<std::string> group_names;
+  std::map<std::string, std::vector<std::string>> groups;
   for (const auto & sensor_id : sensors) {
     const std::string topic = param(sensor_id + ".topic", std::string()).get();
     const std::string msg_type = param(sensor_id + ".type", std::string()).get();
@@ -146,8 +150,17 @@ SensorsNode::on_configure()
     }
 
     const std::string group = param(sensor_id + ".group", std::string()).get();
-    required.push_back(param(sensor_id + ".required", false).get());
+    InNavState entry;
+    entry.required = param(sensor_id + ".required", false).get();
+    in_nav_state.push_back(entry);
     handlers.push_back(handler);
+    // Store group only if specified (if param exists)
+    if (!group.empty()) {
+      // TODO(butakus): This assumes that the handler uses the sensor name to write in the
+      // NavState and it assumes it sets only one value
+      if (groups.find(group) == groups.end()) {group_names.push_back(group);}
+      groups[group].emplace_back(handler->get_sensor_name());
+    }
 
     info(
       "Configured sensor [%s] with plugin [%s] on topic [%s] in group [%s]", sensor_id.c_str(),
@@ -155,41 +168,20 @@ SensorsNode::on_configure()
   }
 
   // All of them, or none: a sensor that cannot be read leaves nothing half configured.
-  {
-    handler_list_ = std::move(handlers);
-    // Preallocated: checked every RT cycle.
-    data_states_.assign(handler_list_.size(), DataState::NO_DATA);
-    data_age_reported_ = false;
-    diagnostics_.emplace(*this);
-    // A writer of its own for each sensor of points, on the topic of its group.
-    perception_outs_.clear();
-    perception_outs_.resize(handler_list_.size());
-    published_stamps_.assign(handler_list_.size(), std::nullopt);
-    published_empty_.assign(handler_list_.size(), false);
-    required_ = std::move(required);
-    for (std::size_t i = 0; i < handler_list_.size(); ++i) {
-      if (!std::dynamic_pointer_cast<PointPerception>(handler_list_[i]->get_perception())) {
-        continue;
-      }
-      const std::string group =
-        param(handler_list_[i]->get_sensor_name() + ".group", std::string()).get();
-      perception_outs_[i].emplace(
-        connect_out<crom::sensor_msgs::msg::PointCloud2>(
-          perception_topic(group),
-          crom::Options::with_capacity(PointPerceptionHandler::kCloudCapacity).as_fixed()));
-    }
+  handler_list_ = std::move(handlers);
+  // Preallocated: checked every RT cycle.
+  data_states_.assign(handler_list_.size(), DataState::NO_DATA);
+  data_age_reported_ = false;
+  diagnostics_.emplace(*this);
+  in_nav_state_ = std::move(in_nav_state);
+
+  // The groups of the NavState: in a transition, when no step reads them.
+  NavState & nav_state = nav_state_.main();
+  for (const auto & group : group_names) {
+    info("Initializing sensor group [%s] in NavState", group.c_str());
+    nav_state.set_group(group, groups[group]);
   }
-  // One reader per topic of perceptions, for the fused points.
-  std::set<std::string> topics;
-  for (const auto & out : perception_outs_) {
-    if (out) {topics.insert(out->topic());}
-  }
-  {
-    fused_readers_.clear();
-    for (const auto & topic : topics) {
-      fused_readers_.emplace_back(*this, topic);
-    }
-  }
+  groups_ = std::move(group_names);
 
   return true;
 }
@@ -206,75 +198,93 @@ SensorsNode::get_perception(const std::string & sensor)
 bool
 SensorsNode::on_cleanup()
 {
+  // What it left in the NavState is of nobody now: not valid, and in no group.
+  NavState & nav_state = nav_state_.main();
+  for (std::size_t i = 0; i < handler_list_.size() && i < in_nav_state_.size(); ++i) {
+    if (!in_nav_state_[i].valid) {continue;}
+    try {
+      handler_list_[i]->set_perception(nav_state, false);
+    } catch (const std::exception & e) {
+      error(
+        "The perception of [%s] could not be withdrawn from the NavState: %s",
+        handler_list_[i]->get_sensor_name().c_str(), e.what());
+    }
+  }
+  for (const auto & group : groups_) {
+    nav_state.set_group(group, {});
+  }
+  groups_.clear();
+  in_nav_state_.clear();
   release_handlers();
-  fused_readers_.clear();
   return true;
 }
 
 bool
 SensorsNode::cycle_rt(crom::Cycle & cycle)
 {
+  NavState & nav_state = nav_state_.begin_rt();
+  // The handlers are not run through a method base: the cycle of this step, for them.
+  const CycleInProgress in_progress(cycle);
+  if (in_nav_state_.size() != handler_list_.size()) {
+    return false;  // Reconfiguring.
+  }
+
   // The list only changes in transitions, never during a step (CROM D-87): used in place,
   // without a lock or a copy.
   bool news = false;
-  for (auto & handler : handler_list_) {
-    const bool arrived = handler->cycle_rt(cycle);
-    news = news || (arrived && handler->triggers());
+  for (std::size_t i = 0; i < handler_list_.size(); ++i) {
+    const bool arrived = handler_list_[i]->cycle_rt(cycle);
+    in_nav_state_[i].arrived = arrived;
+    news = news || (arrived && handler_list_[i]->triggers());
   }
 
-  check_data_age(handler_list_, cycle.now());
+  check_data_age(handler_list_, nav_state, cycle.now());
+  set_perceptions(handler_list_, nav_state);
   if (diagnostics_) {
     // What changed, and everything again every second for who arrives later.
     diagnostics_->publish(cycle.now());
   }
-  publish_perceptions(handler_list_);
   return news;
 }
 
 void
-SensorsNode::publish_perceptions(const std::vector<std::shared_ptr<PerceptionHandler>> & handlers)
+SensorsNode::set_perceptions(
+  const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, NavState & nav_state)
 {
-  if (perception_outs_.size() != handlers.size() || required_.size() != handlers.size() ||
-    data_states_.size() != handlers.size())
-  {
+  if (in_nav_state_.size() != handlers.size() || data_states_.size() != handlers.size()) {
     return;  // Reconfiguring.
   }
-  // A required sensor without recent data: nothing is published, so that the perceptions age.
+  // A required sensor without recent data: no perception is usable, and they age.
+  bool usable = true;
   for (std::size_t i = 0; i < handlers.size(); ++i) {
-    if (required_[i] && data_states_[i] != DataState::FRESH) {
+    if (in_nav_state_[i].required && data_states_[i] != DataState::FRESH) {
       static crom::Throttle rarely(std::chrono::seconds(1));
       if (rarely()) {
         error(
           "Required sensor [%s] has no recent data: no perception is published",
           handlers[i]->get_sensor_name().c_str());
       }
-      return;
+      usable = false;
+      break;
     }
   }
   for (std::size_t i = 0; i < handlers.size(); ++i) {
-    if (!perception_outs_[i]) {continue;}
-    const auto perception = std::dynamic_pointer_cast<PointPerception>(
-      handlers[i]->get_perception());
-    if (!perception) {continue;}
+    InNavState & entry = in_nav_state_[i];
+    const auto perception = handlers[i]->get_perception();
+    const bool valid = usable && perception && perception->valid;
+    // New data, while it may be used; or what was left says valid and it is not, or back.
+    if (!(entry.arrived && usable) && valid == entry.valid) {
+      continue;
+    }
     try {
-      if (perception->valid && perception->stamp != published_stamps_[i]) {
-        perception_outs_[i]->set(perception_to_rosmsg(*perception));
-        published_stamps_[i] = perception->stamp;
-        published_empty_[i] = false;
-      } else if (!perception->valid && !published_empty_[i] && published_stamps_[i]) {
-        // Grown old: its points are not used any more.
-        crom::sensor_msgs::msg::PointCloud2 empty = points_to_rosmsg({});
-        empty.header.frame_id = perception->frame_id;
-        empty.header.stamp = to_stamp(perception->stamp);
-        perception_outs_[i]->set(empty);
-        published_empty_[i] = true;
-      }
-    } catch (const crom::Error & e) {
-      // More points than reserved: the consumers keep the last ones until the next fits.
+      handlers[i]->set_perception(nav_state, usable);
+      entry.valid = valid;
+    } catch (const std::exception & e) {
+      // A key of another type, or of another writer: said, and the other sensors go on.
       static crom::Throttle rarely(std::chrono::seconds(5));
       if (rarely()) {
         error(
-          "The perception of [%s] could not be published: %s",
+          "The perception of [%s] could not be left in the NavState: %s",
           handlers[i]->get_sensor_name().c_str(), e.what());
       }
     }
@@ -283,7 +293,8 @@ SensorsNode::publish_perceptions(const std::vector<std::shared_ptr<PerceptionHan
 
 void
 SensorsNode::check_data_age(
-  const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, crom::Time now)
+  const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, NavState & nav_state,
+  crom::Time now)
 {
   if (data_states_.size() != handlers.size()) {
     return;  // Reconfiguring.
@@ -325,13 +336,13 @@ SensorsNode::check_data_age(
     changed = true;
   }
   if (changed) {
-    report_data_age(handlers);
+    report_data_age(handlers, nav_state);
   }
 }
 
 void
 SensorsNode::report_data_age(
-  const std::vector<std::shared_ptr<PerceptionHandler>> & handlers)
+  const std::vector<std::shared_ptr<PerceptionHandler>> & handlers, NavState & nav_state)
 {
   using crom::diagnostic_msgs::msg::DiagnosticStatus;
   data_age_reported_ = true;
@@ -377,29 +388,28 @@ SensorsNode::report_data_age(
   if (diagnostics_) {
     diagnostics_->report(status);
   }
+  // In the NavState too, as every node of EasyNav leaves its diagnostics.
+  static const std::string kKey = "diagnostics.sensors";
+  static const std::string kGroup = "diagnostics";
+  nav_state.set(kKey, status);
+  nav_state.add_to_group(kGroup, kKey);
 }
 
 void
 SensorsNode::cycle(crom::Cycle & cycle)
 {
+  NavState & nav_state = nav_state_.begin();
   // The points of every sensor together, only while somebody looks.
   if (percept_pub_.readers() == 0) {
     return;
   }
-  // As published: copies of their own, and the empty ones of sensors grown old left out.
-  PointPerceptions points_perceptions;
-  {
-    for (auto & reader : fused_readers_) {
-      for (const auto & perception : reader.read(cycle.now())) {
-        if (perception && !perception->data.empty()) {points_perceptions.push_back(perception);}
-      }
-    }
-  }
+  // The values in the NavState themselves, not copies: still until the next cycle.
+  const PointPerceptions & points_perceptions = fused_reader_.read(nav_state);
   if (points_perceptions.empty()) {
     return;
   }
 
-  PointPerceptionsOpsView fused_view(std::move(points_perceptions));
+  PointPerceptionsOpsView fused_view(points_perceptions);
   const std::string robot_footprint_frame = get_tf_info().robot_footprint_frame;
   fused_view.fuse(tf_, robot_footprint_frame);
 

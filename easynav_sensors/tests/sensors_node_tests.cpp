@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -33,13 +34,15 @@
 #include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
-#include "easynav_sensors/PointPerceptionsReader.hpp"
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_sensors/SensorsNode.hpp"
 #include "easynav_sensors/types/OdometryPerception.hpp"
 #include "easynav_sensors/types/PointPerception.hpp"
 
 using crom::diagnostic_msgs::msg::DiagnosticArray;
 using crom::diagnostic_msgs::msg::DiagnosticStatus;
+using easynav::NavState;
+using easynav::PointPerception;
 using easynav::SensorsNode;
 using easynav::testing::in_cycles;
 using easynav::testing::in_rt_cycles;
@@ -90,6 +93,25 @@ protected:
     return now;
   }
 
+  // One real-time cycle of the node; whether it says a sensor that triggers has new data.
+  bool news(SensorsNode & node)
+  {
+    bool arrived = false;
+    in_rt_cycles(node, [&](crom::Cycle & cycle) {arrived = node.cycle_rt(cycle);});
+    return arrived;
+  }
+
+  // The NavState of `node` as a plugin of another node sees it at the start of a cycle.
+  NavState & seen(SensorsNode & node)
+  {
+    if (seen_of_ != &node) {
+      seen_.emplace(node.nav_state().main().view("reader"));
+      seen_of_ = &node;
+    }
+    seen_->begin_cycle();
+    return *seen_;
+  }
+
   // The last status of the sensors published on "/diagnostics", if any.
   std::optional<DiagnosticStatus> diagnostic()
   {
@@ -112,6 +134,8 @@ protected:
 
   easynav::testing::Domain domain_;
   SensorsNode * node_ {nullptr};
+  std::optional<NavState> seen_;
+  SensorsNode * seen_of_ {nullptr};
   // Whoever drives the sensors, in the test.
   crom::Component driver_ {"driver", "/", Parameters().arguments()};
   crom::In<DiagnosticArray> diagnostics_ {driver_.connect_in<DiagnosticArray>("/diagnostics")};
@@ -123,6 +147,8 @@ TEST_F(SensorsNodeTest, ItIsTheComponentSensorsNode)
   SensorsNode node(Parameters().arguments());
   EXPECT_EQ(node.name(), "sensors_node");
   EXPECT_EQ(node.state(), State::Unconfigured);
+  EXPECT_EQ(node.nav_state().main().owner(), "sensors_node");
+  EXPECT_EQ(node.nav_state().rt().owner(), "sensors_node");
 }
 
 TEST_F(SensorsNodeTest, WithoutSensorsItConfiguresAndReportsThatAllIsUpToDate)
@@ -130,10 +156,19 @@ TEST_F(SensorsNodeTest, WithoutSensorsItConfiguresAndReportsThatAllIsUpToDate)
   SensorsNode node(Parameters().arguments());
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
-  cycle_rt(node);
+  EXPECT_FALSE(seen(node).has("diagnostics.sensors")) << "nothing before the first cycle";
+  EXPECT_FALSE(news(node));
   ASSERT_TRUE(diagnostic());
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
+  // In the NavState too, in the group of the diagnostics.
+  ASSERT_TRUE(seen(node).has("diagnostics.sensors"));
+  const auto & status = seen(node).get<DiagnosticStatus>("diagnostics.sensors");
+  EXPECT_EQ(status, *diagnostic());
+  EXPECT_EQ(status.message, "Sensor data up to date");
+  EXPECT_EQ(
+    seen(node).get_group_keys("diagnostics"), (std::vector<std::string>{"diagnostics.sensors"}));
   in_cycles(node, [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
+  EXPECT_TRUE(easynav::get_by_type<PointPerception>(seen(node)).empty());
 }
 
 TEST_F(SensorsNodeTest, AForgetTimeThatIsNoneRefusesTheConfiguration)
@@ -164,6 +199,9 @@ TEST_F(SensorsNodeTest, ASensorThatCannotBeReadRefusesTheConfiguration)
     // A cloud with no room for it.
     Parameters().set("sensors", one).set("s1.topic", "t")
     .set("s1.type", "sensor_msgs/msg/PointCloud2").set("s1.capacity", 0),
+    // An odometry left under no key.
+    Parameters().set("sensors", one).set("s1.topic", "t").set("s1.type", "nav_msgs/msg/Odometry")
+    .set("s1.nav_state_key", ""),
   };
   for (std::size_t i = 0; i < wrong.size(); ++i) {
     SensorsNode node(wrong[i].arguments());
@@ -176,11 +214,14 @@ TEST_F(SensorsNodeTest, OneSensorThatFailsLeavesNoneConfigured)
 {
   SensorsNode node(
     with_laser().set("sensors", std::vector<std::string>{"laser1", "broken"})
+    .set("laser1.group", "front")
     .set("broken.topic", "t").set("broken.type", "no/such/Type").arguments());
   EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure));
-  // Nothing of the good one is left: a cycle reads nothing.
+  // Nothing of the good one is left: a cycle reads nothing, and its group was not made.
   cycle_rt(node);
   EXPECT_EQ(laser(), nullptr);
+  EXPECT_FALSE(seen(node).has("laser1"));
+  EXPECT_FALSE(seen(node).has_group("front"));
 }
 
 TEST_F(SensorsNodeTest, AScanIsReadInTheCycleAfterItArrives)
@@ -190,14 +231,16 @@ TEST_F(SensorsNodeTest, AScanIsReadInTheCycleAfterItArrives)
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
 
-  // Nothing arrived: the perception is there, with nothing in it.
+  // Nothing arrived: the perception is there, with nothing in it, and not in the NavState.
   cycle_rt(node);
   ASSERT_NE(laser(), nullptr);
   EXPECT_FALSE(laser()->valid);
   EXPECT_TRUE(laser()->data.empty());
+  EXPECT_FALSE(seen(node).has("laser1"));
   ASSERT_TRUE(diagnostic());
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::WARN);
   EXPECT_NE(diagnostic()->message.find("No data yet from: laser1"), std::string::npos);
+  EXPECT_EQ(seen(node).get<DiagnosticStatus>("diagnostics.sensors"), *diagnostic());
 
   const crom::Time taken = driver_.now();
   scans.set(scan_at(taken, 8));
@@ -207,6 +250,19 @@ TEST_F(SensorsNodeTest, AScanIsReadInTheCycleAfterItArrives)
   EXPECT_EQ(laser()->frame_id, "laser");
   EXPECT_EQ(laser()->stamp, taken);
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
+  EXPECT_EQ(seen(node).get<DiagnosticStatus>("diagnostics.sensors").level, DiagnosticStatus::OK);
+  // Under the name of the sensor in the NavState: a value of its own, not the handler's.
+  ASSERT_TRUE(seen(node).has("laser1"));
+  {
+    const auto & left = seen(node).get<PointPerception>("laser1");
+    EXPECT_NE(&left, laser().get());
+    EXPECT_TRUE(left.valid);
+    EXPECT_FALSE(left.new_data);
+    EXPECT_EQ(left.data.size(), 8u);
+    EXPECT_FLOAT_EQ(left.data.points[0].x, 1.0f);
+    EXPECT_EQ(left.frame_id, "laser");
+    EXPECT_EQ(left.stamp, taken);
+  }
 
   // Several between two cycles: the latest one is what there is.
   scans.set(scan_at(taken + 1ms, 3));
@@ -214,11 +270,45 @@ TEST_F(SensorsNodeTest, AScanIsReadInTheCycleAfterItArrives)
   cycle_rt(node);
   EXPECT_EQ(laser()->data.size(), 5u);
   EXPECT_EQ(laser()->stamp, taken + 2ms);
+  EXPECT_EQ(seen(node).get<PointPerception>("laser1").data.size(), 5u);
+  EXPECT_EQ(seen(node).get<PointPerception>("laser1").stamp, taken + 2ms);
   // Nothing new: what it had stays, the same object for whoever kept it.
   const auto before = laser();
   cycle_rt(node);
   EXPECT_EQ(laser(), before);
   EXPECT_EQ(laser()->data.size(), 5u);
+  EXPECT_EQ(seen(node).get<PointPerception>("laser1").data.size(), 5u);
+}
+
+TEST_F(SensorsNodeTest, CycleRtTellsWhetherASensorThatTriggersHasNewData)
+{
+  SensorsNode node(
+    with_laser().set("sensors", std::vector<std::string>{"laser1", "laser2", "wheels"})
+    .set("laser2.topic", "scan2").set("laser2.type", "sensor_msgs/msg/LaserScan")
+    .set("laser2.trigger", false)
+    .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry").arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
+  auto scans2 = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan2");
+  auto odometry = driver_.connect_out<crom::nav_msgs::msg::Odometry>("odom");
+
+  EXPECT_FALSE(news(node)) << "nothing arrived";
+  scans.set(scan_at(driver_.now()));
+  EXPECT_TRUE(news(node));
+  EXPECT_FALSE(news(node)) << "once per message";
+  // The sensor that does not trigger: its data is left all the same.
+  scans2.set(scan_at(driver_.now(), 3));
+  EXPECT_FALSE(news(node));
+  EXPECT_EQ(seen(node).get<PointPerception>("laser2").data.size(), 3u);
+  crom::nav_msgs::msg::Odometry odom;
+  odom.header.stamp = easynav::to_stamp(driver_.now());
+  odometry.set(odom);
+  EXPECT_TRUE(news(node)) << "odometry triggers too";
+  scans.set(scan_at(driver_.now()));
+  scans2.set(scan_at(driver_.now()));
+  EXPECT_TRUE(news(node)) << "one that triggers among those that arrived";
+  EXPECT_FALSE(news(node));
 }
 
 TEST_F(SensorsNodeTest, DataOlderThanTheForgetTimeIsNotValidUntilNewDataArrives)
@@ -232,18 +322,22 @@ TEST_F(SensorsNodeTest, DataOlderThanTheForgetTimeIsNotValidUntilNewDataArrives)
   scans.set(scan_at(driver_.now()));
   cycle_rt(node);
   ASSERT_TRUE(laser()->valid);
+  EXPECT_TRUE(seen(node).get<PointPerception>("laser1").valid);
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
 
   std::this_thread::sleep_for(80ms);
   cycle_rt(node);
   EXPECT_FALSE(laser()->valid) << "nobody uses it";
   EXPECT_EQ(laser()->data.size(), 8u) << "the data is still there";
+  EXPECT_FALSE(seen(node).get<PointPerception>("laser1").valid) << "nor in the NavState";
+  EXPECT_EQ(seen(node).get<PointPerception>("laser1").data.size(), 8u);
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::WARN);
   EXPECT_NE(diagnostic()->message.find("from: laser1"), std::string::npos);
   ASSERT_EQ(diagnostic()->values.size(), 2u);
   EXPECT_EQ(diagnostic()->values[0].key, "stale");
   EXPECT_EQ(diagnostic()->values[0].value, "laser1");
   EXPECT_EQ(diagnostic()->hardware_id, "sensors_node");
+  EXPECT_EQ(seen(node).get<DiagnosticStatus>("diagnostics.sensors"), *diagnostic());
   // Told once, not in every cycle.
   cycle_rt(node);
   cycle_rt(node);
@@ -253,7 +347,9 @@ TEST_F(SensorsNodeTest, DataOlderThanTheForgetTimeIsNotValidUntilNewDataArrives)
   scans.set(scan_at(driver_.now()));
   cycle_rt(node);
   EXPECT_TRUE(laser()->valid);
+  EXPECT_TRUE(seen(node).get<PointPerception>("laser1").valid);
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
+  EXPECT_EQ(seen(node).get<DiagnosticStatus>("diagnostics.sensors").level, DiagnosticStatus::OK);
 
   // A message that is already old when it arrives is not fresh data, however new it is.
   std::this_thread::sleep_for(80ms);
@@ -261,6 +357,8 @@ TEST_F(SensorsNodeTest, DataOlderThanTheForgetTimeIsNotValidUntilNewDataArrives)
   cycle_rt(node);
   EXPECT_EQ(laser()->data.size(), 3u) << "it is the latest there is";
   EXPECT_FALSE(laser()->valid);
+  EXPECT_EQ(seen(node).get<PointPerception>("laser1").data.size(), 3u);
+  EXPECT_FALSE(seen(node).get<PointPerception>("laser1").valid);
 }
 
 TEST_F(SensorsNodeTest, DataOfAnotherClockIsNotValidAndItIsSaidWhatToLookAt)
@@ -275,6 +373,7 @@ TEST_F(SensorsNodeTest, DataOfAnotherClockIsNotValidAndItIsSaidWhatToLookAt)
   scans.set(scan_at(crom::Time() + 5s));
   cycle_rt(node);
   EXPECT_FALSE(laser()->valid);
+  EXPECT_FALSE(seen(node).get<PointPerception>("laser1").valid);
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::WARN);
   EXPECT_NE(diagnostic()->message.find("different clocks"), std::string::npos);
   EXPECT_EQ(log.count({"No data for more than", "laser1", "crom clock"}), 1u);
@@ -284,13 +383,97 @@ TEST_F(SensorsNodeTest, DataOfAnotherClockIsNotValidAndItIsSaidWhatToLookAt)
   cycle_rt(node);
   EXPECT_EQ(laser()->data.size(), 4u);
   EXPECT_FALSE(laser()->valid);
+  EXPECT_FALSE(seen(node).get<PointPerception>("laser1").valid);
   // Slightly ahead (a sensor clock a bit fast) is still fresh, and the one far ahead does
   // not stay as if it were the newest: time went back to the present.
   scans.set(scan_at(driver_.now() + 10ms, 2));
   cycle_rt(node);
   EXPECT_EQ(laser()->data.size(), 2u);
   EXPECT_TRUE(laser()->valid);
+  EXPECT_EQ(seen(node).get<PointPerception>("laser1").data.size(), 2u);
+  EXPECT_TRUE(seen(node).get<PointPerception>("laser1").valid);
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
+}
+
+TEST_F(SensorsNodeTest, OnlyTheSilentSensorIsInvalidated)
+{
+  SensorsNode node(
+    with_laser().set("sensors", std::vector<std::string>{"laser1", "rear", "wheels"})
+    .set("rear.topic", "scan2").set("rear.type", "sensor_msgs/msg/LaserScan")
+    .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry")
+    .set("forget_time", 0.05).arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  auto front = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
+  auto rear = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan2");
+  const auto value = [&](const std::string & key) {
+      for (const auto & kv : seen(node).get<DiagnosticStatus>("diagnostics.sensors").values) {
+        if (kv.key == key) {return kv.value;}
+      }
+      return std::string("?");
+    };
+  front.set(scan_at(driver_.now()));
+  rear.set(scan_at(driver_.now()));
+  cycle_rt(node);
+  EXPECT_EQ(value("no_data"), "wheels") << "an odometry is checked too";
+  EXPECT_EQ(value("stale"), "");
+
+  // Only the front keeps publishing.
+  std::this_thread::sleep_for(80ms);
+  front.set(scan_at(driver_.now()));
+  cycle_rt(node);
+  EXPECT_TRUE(seen(node).get<PointPerception>("laser1").valid);
+  EXPECT_FALSE(seen(node).get<PointPerception>("rear").valid);
+  EXPECT_EQ(value("stale"), "rear");
+  EXPECT_EQ(value("no_data"), "wheels");
+  EXPECT_FALSE(seen(node).has("wheels")) << "no odometry arrived: none left";
+}
+
+TEST_F(SensorsNodeTest, TheDiagnosticIsOnlyWrittenOnChanges)
+{
+  SensorsNode node(with_laser().arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  cycle_rt(node);
+  auto marked = seen(node).get<DiagnosticStatus>("diagnostics.sensors");
+  marked.message = "marker";
+  // Written as the node itself: the only writer of the key.
+  NavState as_node = node.nav_state().main().view("sensors_node");
+  as_node.set("diagnostics.sensors", marked);
+
+  cycle_rt(node);
+  cycle_rt(node);
+  EXPECT_EQ(seen(node).get<DiagnosticStatus>("diagnostics.sensors").message, "marker")
+    << "unchanged: not written again";
+  // A change is written.
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
+  scans.set(scan_at(driver_.now()));
+  cycle_rt(node);
+  EXPECT_EQ(
+    seen(node).get<DiagnosticStatus>("diagnostics.sensors").message, "Sensor data up to date");
+}
+
+TEST_F(SensorsNodeTest, ReconfiguringStartsOver)
+{
+  SensorsNode node(with_laser().arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  cycle_rt(node);
+  ASSERT_EQ(seen(node).get<DiagnosticStatus>("diagnostics.sensors").level, DiagnosticStatus::WARN);
+
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Deactivate));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  // Marked, to see that it is reported again although nothing changed for the sensor.
+  auto marked = seen(node).get<DiagnosticStatus>("diagnostics.sensors");
+  marked.message = "marker";
+  NavState as_node = node.nav_state().main().view("sensors_node");
+  as_node.set("diagnostics.sensors", marked);
+  cycle_rt(node);
+  EXPECT_NE(
+    seen(node).get<DiagnosticStatus>("diagnostics.sensors").message.find("No data yet from"),
+    std::string::npos) << "reported again after reconfiguring";
 }
 
 TEST_F(SensorsNodeTest, OdometryIsKeptAsItIs)
@@ -325,7 +508,7 @@ TEST_F(SensorsNodeTest, OdometryIsKeptAsItIs)
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::OK);
 }
 
-TEST_F(SensorsNodeTest, OdometryStaysInItsHandlerUnlessAskedFor)
+TEST_F(SensorsNodeTest, OdometryIsStoredAsAnOdometryMessage)
 {
   SensorsNode node(
     Parameters().set("sensors", std::vector<std::string>{"wheels"})
@@ -333,30 +516,88 @@ TEST_F(SensorsNodeTest, OdometryStaysInItsHandlerUnlessAskedFor)
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   auto odometry = driver_.connect_out<crom::nav_msgs::msg::Odometry>("odom");
+  // The topic the port gave the robot pose on is no more.
   auto pose = driver_.connect_in<crom::nav_msgs::msg::Odometry>("odometry/filtered");
+
+  // Nothing arrived: nothing left.
+  cycle_rt(node);
+  EXPECT_FALSE(seen(node).has("wheels"));
+
   crom::nav_msgs::msg::Odometry odom;
+  odom.header.frame_id = "odom";
+  odom.child_frame_id = "base_footprint";
   odom.header.stamp = easynav::to_stamp(driver_.now());
+  odom.pose.pose.position.x = 1.25;
+  odom.pose.covariance[0] = 0.5;
+  odom.twist.twist.linear.x = 0.3;
   odometry.set(odom);
   cycle_rt(node);
-  EXPECT_EQ(pose.get(), nullptr);
+  // Under the name of the sensor: the message as it arrived, not the perception.
+  ASSERT_TRUE(seen(node).has("wheels"));
+  EXPECT_EQ(seen(node).get<crom::nav_msgs::msg::Odometry>("wheels"), odom);
+  EXPECT_TRUE(seen(node).keys_of<easynav::OdometryPerception>().empty());
+  EXPECT_FALSE(seen(node).has("robot_pose"));
   EXPECT_FALSE(pose.has_writer());
+  EXPECT_EQ(pose.get(), nullptr);
+}
+
+TEST_F(SensorsNodeTest, OdometryCanBeStoredUnderAnotherKey)
+{
+  SensorsNode node(
+    Parameters().set("sensors", std::vector<std::string>{"wheels"})
+    .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry")
+    .set("wheels.nav_state_key", "wheel_odometry").arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  auto odometry = driver_.connect_out<crom::nav_msgs::msg::Odometry>("odom");
+  crom::nav_msgs::msg::Odometry odom;
+  odom.header.stamp = easynav::to_stamp(driver_.now());
+  odom.pose.pose.position.y = -2.0;
+  odometry.set(odom);
+  cycle_rt(node);
+  ASSERT_TRUE(seen(node).has("wheel_odometry"));
+  EXPECT_DOUBLE_EQ(
+    seen(node).get<crom::nav_msgs::msg::Odometry>("wheel_odometry").pose.pose.position.y, -2.0);
+  EXPECT_FALSE(seen(node).has("wheels"));
+
+  // The key may be the name of the topic it comes from: a key is not a topic.
+  SensorsNode same(
+    Parameters().set("sensors", std::vector<std::string>{"wheels"})
+    .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry")
+    .set("wheels.nav_state_key", "odom").arguments());
+  ASSERT_TRUE(easynav::make_transition(same, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(same, crom::Transition::Activate));
+  odom.header.stamp = easynav::to_stamp(driver_.now());
+  odometry.set(odom);
+  cycle_rt(same);
+  EXPECT_TRUE(seen(same).has("odom"));
 }
 
 TEST_F(SensorsNodeTest, OdometryThatIsALocalizationIsGivenAsTheRobotPose)
 {
-  // What "nav_state_key: robot_pose" was: the sensor in the place of the localizer.
+  // "nav_state_key: robot_pose": the sensor in the place of the localizer.
   SensorsNode node(
     Parameters().set("sensors", std::vector<std::string>{"wheels"})
     .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry")
     .set("wheels.nav_state_key", "robot_pose").arguments());
+  // The state of the whole system: the localizer node left its first pose already.
+  NavState state;
+  node.use_nav_state(state);
+  NavState localizer = state.view("localizer_node");
+  crom::nav_msgs::msg::Odometry first;
+  first.header.frame_id = "first";
+  localizer.set("robot_pose", first);
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   auto odometry = driver_.connect_out<crom::nav_msgs::msg::Odometry>("odom");
-  auto pose = driver_.connect_in<crom::nav_msgs::msg::Odometry>("odometry/filtered");
+  const auto pose = [&]() -> const crom::nav_msgs::msg::Odometry & {
+      localizer.begin_cycle();
+      return localizer.get<crom::nav_msgs::msg::Odometry>("robot_pose");
+    };
 
   // Nothing arrived: nothing given.
   cycle_rt(node);
-  EXPECT_EQ(pose.get(), nullptr);
+  EXPECT_EQ(pose().header.frame_id, "first");
 
   crom::nav_msgs::msg::Odometry odom;
   odom.header.frame_id = "map";
@@ -366,79 +607,128 @@ TEST_F(SensorsNodeTest, OdometryThatIsALocalizationIsGivenAsTheRobotPose)
   odom.pose.covariance[0] = 0.5;
   odom.twist.twist.linear.x = 0.3;
   odometry.set(odom);
-  cycle_rt(node);
-  ASSERT_NE(pose.get(), nullptr);
-  EXPECT_EQ(*pose.get(), odom) << "as it arrived";
+  {
+    easynav::testing::LogCapture log;
+    cycle_rt(node);
+    EXPECT_EQ(log.count({"could not be left in the NavState"}, "ERROR"), 0u)
+      << "a key of two writers";
+  }
+  EXPECT_EQ(pose(), odom) << "as it arrived";
+  EXPECT_FALSE(state.view("reader").has("wheels"));
 
-  // Given once per message: its age stays that of the data, and a dead driver is seen.
+  // Given once per message: what another writer says meanwhile is not written over.
+  localizer.set("robot_pose", first);
   cycle_rt(node);
-  EXPECT_FALSE(pose.updated());
+  EXPECT_EQ(pose().header.frame_id, "first");
   odom.pose.pose.position.x = 1.5;
   odom.header.stamp = easynav::to_stamp(driver_.now());
   odometry.set(odom);
   cycle_rt(node);
-  ASSERT_TRUE(pose.updated());
-  EXPECT_DOUBLE_EQ(pose.get()->pose.pose.position.x, 1.5);
+  EXPECT_DOUBLE_EQ(pose().pose.pose.position.x, 1.5);
 }
 
-TEST_F(SensorsNodeTest, OdometryCanBeGivenOnAnyTopicButNotTheOneItComesFrom)
+TEST_F(SensorsNodeTest, AKeySomebodyElseWritesIsSaidAndTheOtherSensorsGoOn)
 {
   SensorsNode node(
-    Parameters().set("sensors", std::vector<std::string>{"wheels"})
-    .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry")
-    .set("wheels.nav_state_key", "wheel_odometry").arguments());
+    with_laser().set("sensors", std::vector<std::string>{"laser1", "laser2", "wheels"})
+    .set("laser2.topic", "scan2").set("laser2.type", "sensor_msgs/msg/LaserScan")
+    .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry").arguments());
+  NavState state;
+  node.use_nav_state(state);
+  // Another node took the name of a sensor, and a sensor would change the type of a key.
+  NavState other = state.view("planner_node");
+  other.set("laser1", PointPerception());
+  other.set("wheels", 7);
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
+  auto scans2 = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan2");
   auto odometry = driver_.connect_out<crom::nav_msgs::msg::Odometry>("odom");
-  auto given = driver_.connect_in<crom::nav_msgs::msg::Odometry>("wheel_odometry");
+  scans.set(scan_at(driver_.now(), 4));
+  scans2.set(scan_at(driver_.now(), 6));
   crom::nav_msgs::msg::Odometry odom;
   odom.header.stamp = easynav::to_stamp(driver_.now());
-  odom.pose.pose.position.y = -2.0;
   odometry.set(odom);
-  cycle_rt(node);
-  ASSERT_NE(given.get(), nullptr);
-  EXPECT_DOUBLE_EQ(given.get()->pose.pose.position.y, -2.0);
 
   easynav::testing::LogCapture log;
-  SensorsNode loop(
-    Parameters().set("sensors", std::vector<std::string>{"wheels"})
-    .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry")
-    .set("wheels.nav_state_key", "odom").arguments());
-  EXPECT_FALSE(easynav::make_transition(loop, crom::Transition::Configure));
-  EXPECT_EQ(log.count({"the topic it reads it from"}, "ERROR"), 1u);
+  EXPECT_NO_THROW(EXPECT_TRUE(news(node)));
+  EXPECT_EQ(
+    log.count(
+      {"The perception of [laser1] could not be left in the NavState", "planner_node"},
+      "ERROR"), 1u);
+  NavState reader = state.view("reader");
+  EXPECT_TRUE(reader.get<PointPerception>("laser1").data.empty()) << "as the other left it";
+  EXPECT_EQ(reader.get<int>("wheels"), 7);
+  EXPECT_EQ(reader.get<PointPerception>("laser2").data.size(), 6u);
+  // Its own perception is fresh all the same, and the diagnostics say so.
+  EXPECT_EQ(reader.get<DiagnosticStatus>("diagnostics.sensors").level, DiagnosticStatus::OK);
 }
 
-TEST_F(SensorsNodeTest, SensorsOfAGroupPublishOnTheTopicOfTheGroup)
+TEST_F(SensorsNodeTest, SensorsOfAGroupAreAGroupOfTheNavState)
 {
   SensorsNode node(
-    with_laser().set("sensors", std::vector<std::string>{"laser1", "laser2", "laser3", "wheels"})
+    with_laser().set("sensors", std::vector<std::string>{"laser2", "laser1", "laser3", "wheels"})
     .set("laser1.group", "front").set("laser2.group", "front")
     .set("laser2.topic", "scan2").set("laser2.type", "sensor_msgs/msg/LaserScan")
     .set("laser3.topic", "scan3").set("laser3.type", "sensor_msgs/msg/LaserScan")
     .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry").arguments());
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  // The group is there from the configuration, in the order of "sensors".
+  ASSERT_TRUE(seen(node).has_group("front"));
+  EXPECT_EQ(seen(node).get_group_keys("front"), (std::vector<std::string>{"laser2", "laser1"}));
+  EXPECT_EQ(seen(node).get_group_names(), (std::vector<std::string>{"front"}));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
-  easynav::PointPerceptionsReader front(driver_, "/perceptions/front");
-  easynav::PointPerceptionsReader others(driver_);
   auto scan1 = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
   auto scan2 = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan2");
   auto scan3 = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan3");
+  auto odometry = driver_.connect_out<crom::nav_msgs::msg::Odometry>("odom");
+
+  // No data yet: nothing to read of the group, and that is no error.
+  cycle_rt(node);
+  EXPECT_TRUE(easynav::get_group<PointPerception>(seen(node), "front").empty());
+  EXPECT_TRUE(easynav::get_no_group<PointPerception>(seen(node)).empty());
+
   const crom::Time taken = driver_.now();
   scan1.set(scan_at(taken, 2));
+  cycle_rt(node);
+  ASSERT_EQ(easynav::get_group<PointPerception>(seen(node), "front").size(), 1u)
+    << "the one that has data";
   scan2.set(scan_at(taken, 3));
   scan3.set(scan_at(taken, 4));
+  crom::nav_msgs::msg::Odometry odom;
+  odom.header.stamp = easynav::to_stamp(taken);
+  odometry.set(odom);
   cycle_rt(node);
-  EXPECT_EQ(front.read().size(), 2u) << "laser1 and laser2";
-  ASSERT_EQ(others.read().size(), 1u) << "laser3: no odometry among the points";
-  EXPECT_EQ(others.read().front()->data.size(), 4u);
+
+  NavState & nav_state = seen(node);
+  const auto front = easynav::get_group<PointPerception>(nav_state, "front");
+  ASSERT_EQ(front.size(), 2u) << "laser2 and laser1";
+  EXPECT_EQ(front[0]->data.size(), 3u);
+  EXPECT_EQ(front[1]->data.size(), 2u);
+  const auto others = easynav::get_no_group<PointPerception>(nav_state);
+  ASSERT_EQ(others.size(), 1u) << "laser3: no odometry among the points";
+  EXPECT_EQ(others.front()->data.size(), 4u);
+  EXPECT_EQ(easynav::get_by_type<PointPerception>(nav_state).size(), 3u);
+  EXPECT_EQ(easynav::get_point_perceptions(nav_state).size(), 1u);
+  EXPECT_EQ(easynav::get_point_perceptions(nav_state, "front").size(), 2u);
+  EXPECT_TRUE(easynav::get_point_perceptions(nav_state, "rear").empty()) << "no such group";
+  // Not copies: the values of the NavState themselves.
+  EXPECT_EQ(front[1].get(), &nav_state.get<PointPerception>("laser1"));
+  EXPECT_EQ(others[0].get(), &nav_state.get<PointPerception>("laser3"));
+  // The official way of reading a group works too (it copies).
+  EXPECT_EQ(nav_state.get_group<PointPerception>("front").size(), 2u);
 }
 
 TEST_F(SensorsNodeTest, ThePointsOfEverySensorArePublishedWhileSomebodyLooks)
 {
-  SensorsNode node(with_laser().arguments());
+  SensorsNode node(
+    with_laser().set("sensors", std::vector<std::string>{"laser1", "laser2"})
+    .set("laser2.topic", "scan2").set("laser2.type", "sensor_msgs/msg/LaserScan")
+    .set("laser2.group", "rear").set("forget_time", 0.5).arguments());
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
+  auto scans2 = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan2");
   auto told = driver_.tf_broadcaster();
   const crom::Time taken = driver_.now();
   // The laser is ahead of the robot.
@@ -464,279 +754,308 @@ TEST_F(SensorsNodeTest, ThePointsOfEverySensorArePublishedWhileSomebodyLooks)
   // The first ray looks ahead: one metre from a laser that is half a metre ahead.
   EXPECT_NEAR(points[0].x, 1.5f, 1e-5);
   EXPECT_NEAR(points[0].z, 0.2f, 1e-5);
+
+  // The sensors of a group are among them: every sensor of points.
+  scans2.set(scan_at(driver_.now(), 3));
+  cycle_rt(node);
+  in_cycles(node, [&](crom::Cycle & cycle) {node.cycle(cycle);}, 1);
+  ASSERT_NE(perceptions.get(), nullptr);
+  EXPECT_EQ(perceptions.get()->width, 4u + 3u);
+  // The points of one that grew old are not: only those of the other one.
+  std::this_thread::sleep_for(600ms);
+  scans2.set(scan_at(driver_.now(), 3));
+  cycle_rt(node);
+  in_cycles(node, [&](crom::Cycle & cycle) {node.cycle(cycle);}, 1);
+  EXPECT_EQ(perceptions.get()->width, 3u);
+  // The perceptions in the NavState are as they were: fusing changes nothing of them.
+  EXPECT_EQ(seen(node).get<PointPerception>("laser1").data.size(), 4u);
+  EXPECT_FLOAT_EQ(seen(node).get<PointPerception>("laser1").data.points[0].x, 1.0f);
 }
 
 TEST_F(SensorsNodeTest, EveryPathOfItsLifeCanBeRepeated)
 {
-  SensorsNode node(with_laser().arguments());
+  SensorsNode node(with_laser().set("laser1.group", "front").arguments());
   auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
   for (int i = 0; i < 3; ++i) {
     ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure)) << "round " << i;
     ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate)) << "round " << i;
+    EXPECT_EQ(seen(node).get_group_keys("front"), (std::vector<std::string>{"laser1"}));
     scans.set(scan_at(driver_.now(), 2 + i));
     cycle_rt(node);
     EXPECT_EQ(laser()->data.size(), 2u + i) << "round " << i;
+    EXPECT_TRUE(seen(node).get<PointPerception>("laser1").valid) << "round " << i;
+    EXPECT_EQ(seen(node).get<PointPerception>("laser1").data.size(), 2u + i) << "round " << i;
+    EXPECT_EQ(easynav::get_group<PointPerception>(seen(node), "front").size(), 1u);
     ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Deactivate)) << "round " << i;
     ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup)) << "round " << i;
+    // What it left is of no sensor any more: not valid, and in no group.
+    EXPECT_FALSE(seen(node).get<PointPerception>("laser1").valid) << "round " << i;
+    EXPECT_TRUE(seen(node).get_group_keys("front").empty()) << "round " << i;
+    EXPECT_TRUE(easynav::get_group<PointPerception>(seen(node), "front").empty());
   }
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   easynav::make_transition(node, crom::Transition::Shutdown);
   EXPECT_EQ(node.state(), State::Finalized);
   // Over: a cycle reads nothing, and no sensor is left.
-  in_rt_cycles(node, [&](crom::Cycle & cycle) {node.cycle_rt(cycle);});
+  in_rt_cycles(node, [&](crom::Cycle & cycle) {EXPECT_FALSE(node.cycle_rt(cycle));});
   EXPECT_EQ(node.get_perception("laser1"), nullptr);
+  EXPECT_FALSE(seen(node).get<PointPerception>("laser1").valid);
 }
 
-// ─── The perceptions on /perceptions/points ──────────────────────────────────────────────────
+// ─── The perceptions in the NavState ─────────────────────────────────────────────────────────
 
-TEST_F(SensorsNodeTest, EachSensorPublishesItsPerceptionAndReadersKeepTheLatestOfEach)
+TEST_F(SensorsNodeTest, EachSensorLeavesItsPerceptionAndReadersSeeTheLatestOfEach)
 {
   SensorsNode node(
     with_laser().set("sensors", std::vector<std::string>{"laser1", "laser2"})
     .set("laser2.topic", "scan2").set("laser2.type", "sensor_msgs/msg/LaserScan").arguments());
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
-  crom::Component consumer("consumer", "/", Parameters().arguments());
-  easynav::PointPerceptionsReader reader(consumer);
+  // What a plugin keeps, and reads in each of its updates.
+  easynav::PointPerceptionsReader reader;
   auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
   auto scans2 = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan2");
 
-  // Nothing yet: nothing published.
+  // Nothing yet: nothing left.
   cycle_rt(node);
-  EXPECT_TRUE(reader.read().empty());
+  EXPECT_TRUE(reader.read(seen(node)).empty());
 
   const crom::Time taken = driver_.now();
   scans.set(scan_at(taken, 8));
   cycle_rt(node);
-  ASSERT_EQ(reader.read().size(), 1u);
-  EXPECT_EQ(reader.read()[0]->data.size(), 8u);
-  EXPECT_EQ(reader.read()[0]->frame_id, "laser");
-  EXPECT_EQ(reader.read()[0]->stamp, taken);
-  EXPECT_TRUE(reader.read()[0]->valid);
+  ASSERT_EQ(reader.read(seen(node)).size(), 1u);
+  {
+    const easynav::PointPerceptions & one = reader.read(seen(node));
+    EXPECT_EQ(one[0]->data.size(), 8u);
+    EXPECT_EQ(one[0]->frame_id, "laser");
+    EXPECT_EQ(one[0]->stamp, taken);
+    EXPECT_TRUE(one[0]->valid);
+  }
 
   // The other one, each in its own: two perceptions, not one fused.
   auto scan2 = scan_at(taken + 1ms, 3);
   scan2.header.frame_id = "laser2";
   scans2.set(scan2);
   cycle_rt(node);
-  const auto & both = reader.read();
-  ASSERT_EQ(both.size(), 2u);
-  std::set<std::string> frames;
-  for (const auto & perception : both) {
-    frames.insert(perception->frame_id);
+  {
+    const auto & both = reader.read(seen(node));
+    ASSERT_EQ(both.size(), 2u);
+    EXPECT_EQ(both[0]->frame_id, "laser") << "sorted by the name of the sensor";
+    EXPECT_EQ(both[1]->frame_id, "laser2");
   }
-  EXPECT_EQ(frames, (std::set<std::string>{"laser", "laser2"}));
 
-  // Nothing new: nothing is published again, and the reader keeps both.
+  // Nothing new: nothing is set again, and the reader sees both.
   cycle_rt(node);
-  EXPECT_EQ(reader.read().size(), 2u);
+  EXPECT_EQ(reader.read(seen(node)).size(), 2u);
 
   // A new scan of the first one replaces its perception, not the other's.
   scans.set(scan_at(taken + 2ms, 5));
   cycle_rt(node);
-  ASSERT_EQ(reader.read().size(), 2u);
-  std::size_t points = 0;
-  for (const auto & perception : reader.read()) {
-    points += perception->data.size();
-  }
-  EXPECT_EQ(points, 5u + 3u);
+  const auto & both = reader.read(seen(node));
+  ASSERT_EQ(both.size(), 2u);
+  EXPECT_EQ(both[0]->data.size(), 5u);
+  EXPECT_EQ(both[1]->data.size(), 3u);
+  // The views of the official API over them, without copies.
+  easynav::PointPerceptionsOpsView view(both);
+  EXPECT_EQ(view.as_points().size(), 8u);
+  EXPECT_EQ(view.get_latest_stamp(), taken + 2ms);
+  EXPECT_EQ(view.get_perceptions()[0].get(), &seen_->get<PointPerception>("laser1"));
 }
 
-TEST_F(SensorsNodeTest, AReaderLeavesOutThePerceptionsOfAWriterThatFellSilent)
+TEST_F(SensorsNodeTest, AReaderKeepsWhatItReadUntilItsNextCycle)
 {
-  // Two sensors of points, as two writers: one goes on, the other one fell silent (a
-  // process that hangs) and cannot publish its empty cloud.
-  crom::Component consumer("consumer", "/", Parameters().arguments());
-  easynav::PointPerceptionsReader reader(consumer, easynav::kPointPerceptionsTopic, 100ms);
-  crom::Component silent("silent", "/", Parameters().arguments());
-  auto silent_out = silent.connect_out<crom::sensor_msgs::msg::PointCloud2>(
-    easynav::kPointPerceptionsTopic, crom::Options::with_capacity(1024 * 1024));
-  auto alive = driver_.connect_out<crom::sensor_msgs::msg::PointCloud2>(
-    easynav::kPointPerceptionsTopic, crom::Options::with_capacity(1024 * 1024));
-  const crom::Time start = driver_.now();
-  auto cloud = easynav::points_to_rosmsg(pcl::PointCloud<pcl::PointXYZ>(3, 1));
-  cloud.header.frame_id = "silent";
-  cloud.header.stamp = easynav::to_stamp(start);
-  silent_out.set(cloud);
-  cloud = easynav::points_to_rosmsg(pcl::PointCloud<pcl::PointXYZ>(5, 1));
-  cloud.header.frame_id = "alive";
-  cloud.header.stamp = easynav::to_stamp(start + 150ms);
-  alive.set(cloud);
+  SensorsNode node(with_laser().arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
+  const crom::Time taken = driver_.now();
+  scans.set(scan_at(taken, 8));
+  cycle_rt(node);
 
-  // Without an instant: everything there is.
-  EXPECT_EQ(reader.read().size(), 2u);
-  // At an instant: only what is at most 100 ms old then.
-  ASSERT_EQ(reader.read(start + 160ms).size(), 1u);
-  EXPECT_EQ(reader.read(start + 160ms)[0]->frame_id, "alive");
-  EXPECT_EQ(reader.read(start + 50ms).size(), 2u) << "both recent at that instant";
-  EXPECT_EQ(reader.read(start + 100ms).size(), 2u) << "exactly 100 ms is still in";
-  EXPECT_TRUE(reader.read(start + 300ms).empty()) << "both old";
-  // The latest of each is still kept: a new one of the silent writer counts again.
-  cloud.header.frame_id = "silent";
-  cloud.header.stamp = easynav::to_stamp(start + 290ms);
-  silent_out.set(cloud);
-  ASSERT_EQ(reader.read(start + 300ms).size(), 1u);
-  EXPECT_EQ(reader.read(start + 300ms)[0]->frame_id, "silent");
-
-  // An age that is no age is refused.
-  EXPECT_THROW(
-    easynav::PointPerceptionsReader(consumer, easynav::kPointPerceptionsTopic, 0ms),
-    std::invalid_argument);
-  EXPECT_THROW(
-    easynav::PointPerceptionsReader(consumer, easynav::kPointPerceptionsTopic, -1ms),
-    std::invalid_argument);
-}
-
-TEST_F(SensorsNodeTest, AReaderLeavesOutPerceptionsOfAnotherClockAndSaysWhy)
-{
-  crom::Component consumer("consumer", "/", Parameters().arguments());
-  easynav::PointPerceptionsReader reader(consumer, easynav::kPointPerceptionsTopic, 100ms);
-  auto out = driver_.connect_out<crom::sensor_msgs::msg::PointCloud2>(
-    easynav::kPointPerceptionsTopic, crom::Options::with_capacity(1024 * 1024));
-  auto cloud = easynav::points_to_rosmsg(pcl::PointCloud<pcl::PointXYZ>(3, 1));
-  cloud.header.frame_id = "laser";
-  const crom::Time now = crom::Time() + 2h;
-
-  // Stamped by a simulator (seconds since it started) and read on the system clock.
-  cloud.header.stamp = easynav::to_stamp(crom::Time() + 5s);
-  out.set(cloud);
-  {
-    easynav::testing::LogCapture log;
-    EXPECT_TRUE(reader.read(now).empty());
-    EXPECT_TRUE(reader.read(now).empty());
-    EXPECT_EQ(log.count({"/perceptions/points", "left out", "different clocks", "crom clock"}), 1u)
-      << "said once a second, with what to look at";
+  // The update of a plugin starts: what it reads holds still while the sensors go on.
+  NavState & nav_state = seen(node);
+  const easynav::PointPerceptions perceptions = easynav::get_no_group<PointPerception>(nav_state);
+  ASSERT_EQ(perceptions.size(), 1u);
+  for (std::size_t rays = 1; rays <= 5; ++rays) {
+    scans.set(scan_at(taken + std::chrono::milliseconds(rays), rays));
+    cycle_rt(node);
+    EXPECT_EQ(perceptions[0]->data.size(), 8u) << rays;
+    EXPECT_EQ(perceptions[0]->stamp, taken) << rays;
+    EXPECT_EQ(nav_state.get<PointPerception>("laser1").data.size(), 8u) << rays;
   }
-  // The other way round: stamped ahead of now, by more than it may be old.
-  cloud.header.stamp = easynav::to_stamp(now + 2h);
-  out.set(cloud);
-  EXPECT_TRUE(reader.read(now).empty()) << "no clock of ours is there yet";
-  cloud.header.stamp = easynav::to_stamp(now + 150ms);
-  out.set(cloud);
-  EXPECT_TRUE(reader.read(now).empty()) << "150 ms ahead: more than 100 ms";
-  cloud.header.stamp = easynav::to_stamp(now + 100ms);
-  out.set(cloud);
-  EXPECT_EQ(reader.read(now).size(), 1u) << "a sensor slightly ahead is still in";
-
-  // Just old, not of another clock, a second later: said without the hint.
-  const crom::Time later = now + 1100ms;
-  cloud.header.stamp = easynav::to_stamp(later - 300ms);
-  out.set(cloud);
-  easynav::testing::LogCapture log;
-  EXPECT_TRUE(reader.read(later).empty());
-  EXPECT_EQ(log.count({"/perceptions/points", "0.30 s old", "left out"}), 1u);
-  EXPECT_EQ(log.count({"different clocks"}), 0u);
+  // Its next update: the latest.
+  EXPECT_EQ(seen(node).get<PointPerception>("laser1").data.size(), 5u);
 }
 
-TEST_F(SensorsNodeTest, APerceptionThatGrowsOldGoesOutEmptyOnceAndBackWithNewData)
+TEST_F(SensorsNodeTest, APerceptionThatGrowsOldIsLeftNotValidOnceAndBackWithNewData)
 {
   SensorsNode node(with_laser().set("forget_time", 0.05).arguments());
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
-  crom::Component consumer("consumer", "/", Parameters().arguments());
-  auto raw = consumer.connect_in<crom::sensor_msgs::msg::PointCloud2>("/perceptions/points");
-  easynav::PointPerceptionsReader reader(consumer);
   auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
+  // Written as the node: a mark that stays while the node does not set the key again.
+  NavState as_node = node.nav_state().main().view("sensors_node");
+  PointPerception mark;
+  mark.frame_id = "mark";
+  const auto marked = [&] {return seen(node).get<PointPerception>("laser1").frame_id == "mark";};
 
   scans.set(scan_at(driver_.now()));
   cycle_rt(node);
-  ASSERT_TRUE(raw.updated());
-  EXPECT_EQ(raw.get()->width, 8u);
-  ASSERT_EQ(reader.read().size(), 1u);
-  EXPECT_EQ(reader.read()[0]->data.size(), 8u);
+  EXPECT_EQ(seen(node).get<PointPerception>("laser1").data.size(), 8u);
+  as_node.set("laser1", mark);
+  cycle_rt(node);
+  EXPECT_TRUE(marked()) << "set with new data, not in every cycle";
 
   // Old: its points are not used any more, said once.
   std::this_thread::sleep_for(80ms);
   cycle_rt(node);
-  ASSERT_TRUE(raw.updated());
-  EXPECT_EQ(raw.get()->width, 0u);
-  EXPECT_EQ(raw.get()->header.frame_id, "laser");
-  ASSERT_EQ(reader.read().size(), 1u);
-  EXPECT_TRUE(reader.read()[0]->data.empty());
+  EXPECT_FALSE(marked());
+  EXPECT_FALSE(seen(node).get<PointPerception>("laser1").valid);
+  EXPECT_EQ(seen(node).get<PointPerception>("laser1").frame_id, "laser");
+  as_node.set("laser1", mark);
   cycle_rt(node);
-  EXPECT_FALSE(raw.updated()) << "empty once, not in every cycle";
+  cycle_rt(node);
+  EXPECT_TRUE(marked()) << "not valid once, not in every cycle";
+  // Whoever takes the points of the valid ones gets none.
+  scans.set(scan_at(driver_.now() - 60ms, 4));
+  cycle_rt(node);
+  EXPECT_FALSE(marked()) << "new data, although old already";
+  EXPECT_FALSE(seen(node).get<PointPerception>("laser1").valid);
+  const auto old = easynav::get_no_group<PointPerception>(seen(node));
+  EXPECT_TRUE(easynav::PointPerceptionsOpsView(old).as_points().empty());
 
   // New data: the points again.
   scans.set(scan_at(driver_.now(), 4));
   cycle_rt(node);
-  ASSERT_TRUE(raw.updated());
-  EXPECT_EQ(raw.get()->width, 4u);
-  EXPECT_EQ(reader.read()[0]->data.size(), 4u);
+  EXPECT_TRUE(seen(node).get<PointPerception>("laser1").valid);
+  const auto fresh = easynav::get_no_group<PointPerception>(seen(node));
+  EXPECT_EQ(easynav::PointPerceptionsOpsView(fresh).as_points().size(), 4u);
 }
 
-TEST_F(SensorsNodeTest, WhileARequiredSensorHasNoRecentDataNoPerceptionIsPublished)
+TEST_F(SensorsNodeTest, WhileARequiredSensorHasNoRecentDataNoPerceptionIsUsable)
 {
-  // Two lasers: the first one required. Without it nothing is published, so that the
-  // perceptions age and a controller with a contract on them is held.
-  auto two = Parameters().set("sensors", std::vector<std::string>{"laser1", "laser2"})
+  // Two lasers and an odometry: the first laser required. Without it no perception is left
+  // (they age), and those there are not valid: who needs them recent is held.
+  auto two = Parameters().set("sensors", std::vector<std::string>{"laser1", "laser2", "wheels"})
     .set("laser1.topic", "scan").set("laser1.type", "sensor_msgs/msg/LaserScan")
     .set("laser1.required", true)
     .set("laser2.topic", "scan2").set("laser2.type", "sensor_msgs/msg/LaserScan")
-    .set("forget_time", 0.05);
+    .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry")
+    .set("forget_time", 0.2);
   SensorsNode node(two.arguments());
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
-  crom::Component consumer("consumer", "/", Parameters().arguments());
-  auto raw = consumer.connect_in<crom::sensor_msgs::msg::PointCloud2>("/perceptions/points");
   auto required = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
   auto other = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan2");
-  const auto drain = [&] {
-      std::size_t n = 0;
-      raw.drain([&](const crom::sensor_msgs::msg::PointCloud2 &, const crom::SampleInfo &) {++n;});
-      return n;
+  auto odometry = driver_.connect_out<crom::nav_msgs::msg::Odometry>("odom");
+  const auto odom_at = [&](double x) {
+      crom::nav_msgs::msg::Odometry odom;
+      odom.header.stamp = easynav::to_stamp(driver_.now());
+      odom.pose.pose.position.x = x;
+      return odom;
+    };
+  const auto laser1 = [&]() -> const PointPerception & {
+      return seen(node).get<PointPerception>("laser1");
+    };
+  const auto laser2 = [&]() -> const PointPerception & {
+      return seen(node).get<PointPerception>("laser2");
+    };
+  const auto wheels_x = [&] {
+      return seen(node).get<crom::nav_msgs::msg::Odometry>("wheels").pose.pose.position.x;
     };
 
-  // Only the other one has data: the required one has none yet, and nothing goes out.
+  // Only the others have data: the required one has none yet, and nothing is left.
   easynav::testing::LogCapture log;
   other.set(scan_at(driver_.now()));
-  cycle_rt(node);
-  EXPECT_EQ(drain(), 0u) << "nothing without the required sensor";
+  odometry.set(odom_at(1.0));
+  EXPECT_TRUE(news(node)) << "what runs next is told all the same";
+  EXPECT_FALSE(seen(node).has("laser1"));
+  EXPECT_FALSE(seen(node).has("laser2")) << "nothing without the required sensor";
+  EXPECT_FALSE(seen(node).has("wheels"));
   EXPECT_EQ(log.count({"Required sensor [laser1] has no recent data"}, "ERROR"), 1u);
 
-  // Both: both go out.
+  // The required one arrives: all of them are left, also what arrived before and is recent.
   required.set(scan_at(driver_.now()));
-  other.set(scan_at(driver_.now(), 4));
   cycle_rt(node);
-  EXPECT_EQ(drain(), 2u);
+  EXPECT_TRUE(laser1().valid);
+  ASSERT_TRUE(seen(node).has("laser2"));
+  EXPECT_TRUE(laser2().valid);
+  EXPECT_EQ(laser2().data.size(), 8u);
+  other.set(scan_at(driver_.now(), 4));
+  odometry.set(odom_at(2.0));
+  cycle_rt(node);
+  EXPECT_EQ(laser2().data.size(), 4u);
+  EXPECT_DOUBLE_EQ(wheels_x(), 2.0);
 
-  // The required one stops: once it is old, nothing goes out, whatever the other says.
-  std::this_thread::sleep_for(80ms);
+  // The required one stops: once it is old none is valid, whatever the other says, and
+  // from then on nothing new is left: they age.
+  std::this_thread::sleep_for(300ms);
   other.set(scan_at(driver_.now(), 6));
   cycle_rt(node);
-  cycle_rt(node);
-  EXPECT_EQ(drain(), 0u) << "the other one is not enough";
+  EXPECT_FALSE(laser1().valid);
+  EXPECT_FALSE(laser2().valid) << "the other one is not enough";
+  const crom::Time last = laser2().stamp;
+  for (std::size_t rays = 7; rays <= 9; ++rays) {
+    other.set(scan_at(driver_.now(), rays));
+    odometry.set(odom_at(3.0));
+    cycle_rt(node);
+    EXPECT_FALSE(laser1().valid);
+    EXPECT_FALSE(laser2().valid);
+    EXPECT_EQ(laser2().stamp, last) << "left as not valid once: it ages";
+    EXPECT_DOUBLE_EQ(wheels_x(), 2.0);
+  }
+  EXPECT_TRUE(
+    easynav::PointPerceptionsOpsView(
+      easynav::get_no_group<PointPerception>(seen(node))).as_points().empty());
+  // The handler of the other one has its data, and the diagnostics blame only the silent one.
+  EXPECT_TRUE(node.get_perception("laser2")->valid);
+  EXPECT_EQ(seen(node).get<DiagnosticStatus>("diagnostics.sensors").values[0].value, "laser1");
 
-  // It comes back: everything goes out again.
+  // It comes back: everything is usable again, with the latest of each.
   required.set(scan_at(driver_.now()));
+  cycle_rt(node);
+  EXPECT_TRUE(laser1().valid);
+  EXPECT_TRUE(laser2().valid) << "without new data of its own: what it had is recent";
+  EXPECT_EQ(laser2().data.size(), 9u);
+  EXPECT_DOUBLE_EQ(wheels_x(), 3.0);
   other.set(scan_at(driver_.now(), 5));
+  odometry.set(odom_at(4.0));
   cycle_rt(node);
-  EXPECT_EQ(drain(), 2u);
+  EXPECT_EQ(laser2().data.size(), 5u);
+  EXPECT_DOUBLE_EQ(wheels_x(), 4.0);
 
-  // The other one, not required, stops: the required one goes on (and the other one says
-  // once that its points are not used any more).
-  std::this_thread::sleep_for(80ms);
+  // The other one, not required, stops: the required one goes on, and only the other one is
+  // left as not valid.
+  std::this_thread::sleep_for(300ms);
   required.set(scan_at(driver_.now()));
   cycle_rt(node);
-  EXPECT_EQ(drain(), 2u) << "the required one, and the other one empty";
+  EXPECT_TRUE(laser1().valid);
+  EXPECT_FALSE(laser2().valid);
   required.set(scan_at(driver_.now(), 3));
   cycle_rt(node);
-  EXPECT_EQ(drain(), 1u);
+  EXPECT_EQ(laser1().data.size(), 3u);
+  EXPECT_TRUE(laser1().valid);
 }
 
-TEST_F(SensorsNodeTest, ASensorOfAGroupPublishesOnTheTopicOfItsGroup)
+TEST_F(SensorsNodeTest, ASensorOfAGroupIsNotAmongThoseWithoutGroup)
 {
   SensorsNode node(with_laser().set("laser1.group", "low").arguments());
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
-  crom::Component consumer("consumer", "/", Parameters().arguments());
-  easynav::PointPerceptionsReader ungrouped(consumer);
-  easynav::PointPerceptionsReader low(consumer, "/perceptions/low");
+  easynav::PointPerceptionsReader ungrouped;
+  easynav::PointPerceptionsReader low("low");
+  easynav::PointPerceptionsReader high("high");
+  easynav::PointPerceptionsReader all = easynav::PointPerceptionsReader::by_type();
   auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
   scans.set(scan_at(driver_.now()));
   cycle_rt(node);
-  EXPECT_TRUE(ungrouped.read().empty());
-  ASSERT_EQ(low.read().size(), 1u);
-  EXPECT_EQ(low.read()[0]->data.size(), 8u);
+  NavState & nav_state = seen(node);
+  EXPECT_TRUE(ungrouped.read(nav_state).empty());
+  ASSERT_EQ(low.read(nav_state).size(), 1u);
+  EXPECT_EQ(low.read(nav_state)[0]->data.size(), 8u);
+  EXPECT_TRUE(high.read(nav_state).empty());
+  ASSERT_EQ(all.read(nav_state).size(), 1u);
+  EXPECT_EQ(all.read(nav_state)[0].get(), low.read(nav_state)[0].get()) << "the same value";
 }
 
 TEST_F(SensorsNodeTest, AReaderMadeLaterGetsWhatTheSensorsLastSaid)
@@ -748,8 +1067,30 @@ TEST_F(SensorsNodeTest, AReaderMadeLaterGetsWhatTheSensorsLastSaid)
   scans.set(scan_at(driver_.now()));
   cycle_rt(node);
 
-  crom::Component consumer("consumer", "/", Parameters().arguments());
-  easynav::PointPerceptionsReader reader(consumer);
-  ASSERT_EQ(reader.read().size(), 1u);
-  EXPECT_EQ(reader.read()[0]->data.size(), 8u);
+  NavState late = node.nav_state().main().view("late_node");
+  easynav::PointPerceptionsReader reader;
+  ASSERT_EQ(reader.read(late).size(), 1u);
+  EXPECT_EQ(reader.read(late)[0]->data.size(), 8u);
+}
+
+TEST_F(SensorsNodeTest, TheNodesOfASystemShareTheStateTheyAreGiven)
+{
+  NavState state;
+  SensorsNode node(with_laser().arguments());
+  node.use_nav_state(state);
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
+  scans.set(scan_at(driver_.now(), 6));
+  cycle_rt(node);
+  NavState controller = state.view("controller_node");
+  ASSERT_TRUE(controller.has("laser1"));
+  EXPECT_EQ(controller.get<PointPerception>("laser1").data.size(), 6u);
+  // Only the sensors node writes the perceptions.
+  EXPECT_THROW(controller.set("laser1", PointPerception()), std::runtime_error);
+  // What the TUI shows of it.
+  const std::string shown = state.debug_string();
+  EXPECT_NE(shown.find("laser1 = {"), std::string::npos) << shown;
+  EXPECT_NE(shown.find("PointPerception with 6 points in frame [laser]"), std::string::npos)
+    << shown;
 }
