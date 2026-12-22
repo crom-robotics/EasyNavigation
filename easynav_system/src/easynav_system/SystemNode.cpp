@@ -493,10 +493,11 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
 
   // The loops run until something ends them. What ends them may be a reconfiguration
   // asked by the recovery system: it is applied here, with no cycle in progress, and the
-  // loops run again, with the rates of the new configuration.
+  // loops run again, with the rates of the new configuration. Not once the program was
+  // asked to stop (Ctrl-C): nothing is reconfigured then.
   std::string failure;
   std::uint64_t cycles_done = 0;
-  while (true) {
+  while (crom::ok()) {
     std::optional<std::uint64_t> cycles_left;
     if (max_cycles) {
       cycles_left = *max_cycles > cycles_done ? *max_cycles - cycles_done : 0;
