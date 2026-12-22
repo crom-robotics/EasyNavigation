@@ -422,6 +422,30 @@ def _fake_crom(tmp_path, body):
     return str(program)
 
 
+def test_trace_stats_reads_the_answer_of_crom_with_its_version(tmp_path):
+    stats = TraceStats('/robot1')
+    answer = {'version': 1, 'spans': SPANS}
+    stats.program = _fake_crom(tmp_path, "echo '" + json.dumps(answer) + "'")
+    assert [s['span'] for s in stats.poll()] == [
+        '/robot1/controller_node:rt', '/robot1/planner_node:astar.update']
+    assert stats.error is None
+    # What crom says on its error output (spans overwritten) is not part of the answer.
+    stats.program = _fake_crom(
+        tmp_path, "echo 'crom: 13 spans were overwritten' >&2; echo '" + json.dumps(answer) + "'")
+    assert len(stats.poll()) == 2 and stats.error is None
+
+
+def test_trace_stats_an_answer_without_spans_is_told_not_shown(tmp_path):
+    stats = TraceStats()
+    for wrong in ('{"version": 1}', '{"version": 1, "spans": 3}', '[1, 2]', '"text"',
+                  '[{"hz": 2.0}]'):
+        stats.program = _fake_crom(tmp_path, f"echo '{wrong}'")
+        assert stats.poll() == [], wrong
+        assert 'not JSON' in stats.error, wrong
+    stats.program = _fake_crom(tmp_path, "echo '{\"version\": 1, \"spans\": []}'")
+    assert stats.poll() == [] and stats.error is None
+
+
 def test_trace_stats_asks_crom_and_tells_when_it_cannot(tmp_path):
     stats = TraceStats('/robot1')
     stats.program = _fake_crom(tmp_path, "echo '" + json.dumps(SPANS) + "'")

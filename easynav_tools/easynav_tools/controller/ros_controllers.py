@@ -456,11 +456,23 @@ class TraceStats(CromAsker):
         if answer is None:
             return []
         try:
-            spans = json.loads(answer)
+            spans = self.spans_of(json.loads(answer))
         except ValueError as e:
             self.error = f'crom trace stats: not JSON ({e})'
             return []
         return self.of_namespace(spans, self.namespace)
+
+    @staticmethod
+    def spans_of(answer):
+        """Give the spans of what `crom trace stats --json` says: {"version", "spans"}."""
+        if isinstance(answer, dict):
+            spans = answer.get('spans')
+        else:
+            spans = answer  # Before the answers of crom had a version: the list itself.
+        if not isinstance(spans, list) or not all(
+                isinstance(s, dict) and 'span' in s for s in spans):
+            raise ValueError('no list of spans in it')
+        return spans
 
     @staticmethod
     def of_namespace(spans, namespace: str):

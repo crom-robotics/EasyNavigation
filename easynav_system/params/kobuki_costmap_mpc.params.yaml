@@ -104,4 +104,42 @@ system_node:
 recovery_node:
   ros__parameters:
     recovery_manager:
-      plugin: easynav_recovery/DummyRecoveryManager
+      # The recovery system: problems are detected as diagnostics (evaluators) and each one
+      # is handled by the first mitigation, by priority, that can and has not failed on it.
+      # `crom ps` shows its two stages; "recovery_status" and "mitigation", what it does.
+      plugin: easynav_diagnostic_recovery/DiagnosticRecoveryManager
+      freq: 10.0
+      # In every real-time cycle, whoever commands the robot.
+      safety_reflex_types: [collision]
+      collision:
+        plugin: easynav_diagnostic_recovery/CollisionSafetyReflex
+      evaluator_types: [no_path, obstacle_close, controller_stuck, amcl_convergence]
+      no_path:
+        plugin: easynav_diagnostic_recovery/NoPathEvaluator
+      obstacle_close:
+        plugin: easynav_diagnostic_recovery/ObstacleTooCloseEvaluator
+      controller_stuck:
+        plugin: easynav_diagnostic_recovery/ControllerStuckEvaluator
+      amcl_convergence:
+        plugin: easynav_costmap_localizer/AmclConvergenceEvaluator
+      mitigation_types: [retreat, amcl_relocalize, advance, rotate, human_assistance, cancel_mission]
+      retreat:
+        plugin: easynav_diagnostic_recovery/SafeRetreatRecovery
+        priority: 10
+      amcl_relocalize:
+        plugin: easynav_costmap_localizer/AmclRelocalizeMitigation
+        priority: 10
+      advance:
+        plugin: easynav_diagnostic_recovery/AdvanceRecovery
+        priority: 10
+      rotate:
+        plugin: easynav_diagnostic_recovery/RotateRecovery
+        priority: 50
+      # When nothing else resolved it: a person, and then the mission is given up.
+      human_assistance:
+        plugin: easynav_diagnostic_recovery/HumanAssistanceRecovery
+        priority: 1000
+        timeout: 30.0
+      cancel_mission:
+        plugin: easynav_diagnostic_recovery/CancelMissionRecovery
+        priority: 2000
