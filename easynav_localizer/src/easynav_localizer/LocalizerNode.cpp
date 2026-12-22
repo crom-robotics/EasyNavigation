@@ -12,9 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <chrono>
 #include <iomanip>
-#include <optional>
 #include <sstream>
 
 #include "crom/nav_msgs/msg/odometry.hpp"
@@ -27,10 +25,19 @@ namespace easynav
 {
 LocalizerNode::LocalizerNode(const NodeArguments & arguments)
 : crom::Component(make_component("localizer_node", arguments)),
-  localizer_(*this, "easynav_core", "easynav::LocalizerMethodBase", "localizer_types"),
-  pose_rt_out_(connect_out<crom::nav_msgs::msg::Odometry>("odometry/filtered")),
-  pose_out_(connect_out<crom::nav_msgs::msg::Odometry>("odometry/filtered"))
+  localizer_(*this, "easynav_core", "easynav::LocalizerMethodBase", "localizer_types")
 {
+  // How the pose of the robot ("robot_pose") is shown in the navigation state.
+  NavState::register_printer<crom::nav_msgs::msg::Odometry>(
+    [](const crom::nav_msgs::msg::Odometry & odom) {
+      const auto & position = odom.pose.pose.position;
+      std::ostringstream ret;
+      ret << std::fixed << std::setprecision(3);
+      ret << "{" << to_time(odom.header.stamp).seconds() << " } Odometry with pose: (x: " <<
+        position.x << ", y: " << position.y << ", z: " << position.z << ", yaw: " <<
+        get_yaw(odom.pose.pose.orientation) << ")";
+      return ret.str();
+    });
 }
 
 LocalizerNode::~LocalizerNode()
@@ -65,67 +72,30 @@ LocalizerNode::on_configure()
 bool
 LocalizerNode::on_cleanup()
 {
+  // The pose stays in the navigation state: the next localizer starts from it.
   localizer_.release();
-  last_rt_stamp_.reset();
-  last_stamp_.reset();
   return true;
 }
 
 void
 LocalizerNode::cycle_rt(crom::Cycle & cycle)
 {
-  // The time started again (a simulator, a recording): the last stamp is of another time.
-  if (cycle.time_reset()) {last_rt_stamp_.reset();}
+  NavState & nav_state = nav_state_.begin_rt();
   // get() returns a copy, so the plugin stays alive for this call even if
   // it is released meanwhile.
   auto localizer_method = localizer_.get();
   if (localizer_method == nullptr) {return;}
 
-  if (const auto pose = localizer_method->internal_update_rt(cycle)) {
-    give(*pose, true);
-  }
+  localizer_method->internal_update_rt(cycle, nav_state);
 }
 
 void
 LocalizerNode::cycle(crom::Cycle & cycle)
 {
-  if (cycle.time_reset()) {last_stamp_.reset();}
+  NavState & nav_state = nav_state_.begin();
   auto localizer_method = localizer_.get();
   if (localizer_method == nullptr) {return;}
 
-  if (const auto pose = localizer_method->internal_update(cycle)) {
-    give(*pose, false);
-  }
-}
-
-void
-LocalizerNode::give(const crom::nav_msgs::msg::Odometry & pose, bool realtime)
-{
-  auto & out = realtime ? pose_rt_out_ : pose_out_;
-  if (!LocalizerMethodBase::is_valid_pose(pose)) {
-    // A pose that is not one is not given as the robot's: the last one ages, and who needs
-    // a fresh one knows.
-    static crom::Throttle rarely(std::chrono::seconds(1));
-    if (rarely()) {
-      error(
-        "The localizer gave a pose that is not valid (frame '%s'): not published",
-        pose.header.frame_id.c_str());
-    }
-    return;
-  }
-  // Only what is new: a pose with the stamp already published says nothing more, and
-  // publishing it again would make stale data look fresh.
-  auto & last = realtime ? last_rt_stamp_ : last_stamp_;
-  const crom::Time stamp = to_time(pose.header.stamp);
-  if (last && stamp <= *last) {
-    return;
-  }
-  try {
-    out.set(pose);
-    last = stamp;
-  } catch (const crom::Error & e) {
-    static crom::Throttle rarely(std::chrono::seconds(1));
-    if (rarely()) {error("Pose not published on /odometry/filtered: %s", e.what());}
-  }
+  localizer_method->internal_update(cycle, nav_state);
 }
 }  // namespace easynav

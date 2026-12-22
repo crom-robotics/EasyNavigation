@@ -55,16 +55,18 @@ public:
    *
    * This dummy version performs no actual computation.
    *
+   * @param nav_state The current navigation state.
    */
-  void update_rt(crom::Cycle & cycle) override;
+  void update_rt(NavState & nav_state) override;
 
   /**
    * @brief Update the localization using the current navigation state.
    *
    * This dummy version performs no actual computation.
    *
+   * @param nav_state The current navigation state.
    */
-  void update(crom::Cycle & cycle) override;
+  void update(NavState & nav_state) override;
 
 private:
   // Tells where the odometry frame is in the map: the identity. One for each of the two
