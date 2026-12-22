@@ -16,6 +16,8 @@ set(msg_files
   "msg/Costmap.msg"
   "msg/NavigationControl.msg"
   "msg/NavigationState.msg"
+  "msg/RecoveryNotice.msg"
+  "msg/RecoveryStatus.msg"
   "msg/GoalManagerInfo.msg"
   "msg/Heartbeat.msg"
   "msg/SafetyStatus.msg"
