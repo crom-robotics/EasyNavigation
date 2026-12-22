@@ -25,6 +25,7 @@
 
 #include "easynav_common/Time.hpp"
 #include "easynav_common/Transforms.hpp"
+#include "easynav_core/VelocityCommand.hpp"
 #include "easynav_sensors/PointPerceptionsReader.hpp"
 
 namespace easynav
@@ -144,10 +145,8 @@ void
 StringViews::add(const std::string & topic)
 {
   auto in = std::make_shared<crom::In<T>>(component_.connect_in<T>(topic));
-  crom::Options latched;
-  latched.transient_local = true;
   views_.push_back(
-    View{topic, [in](bool again) -> std::optional<std::string> {
+    View{[in](bool again) -> std::optional<std::string> {
         const bool fresh = in->updated();
         const T * message = in->get();
         if (message == nullptr || (!fresh && !again)) {
@@ -155,10 +154,12 @@ StringViews::add(const std::string & topic)
         }
         return to_text(*message);
       },
-      component_.connect_out<crom::std_msgs::msg::String>(topic + kStringViewSuffix, latched)});
+      TextView(component_, topic)});
 }
 
-StringViews::StringViews(crom::Component & component, bool stamped_cmd_vel)
+StringViews::StringViews(
+  crom::Component & component, bool stamped_cmd_vel,
+  const std::vector<std::string> & perception_topics)
 : component_(component)
 {
   // Relative: in the namespace of the component, as the topics they show.
@@ -174,19 +175,20 @@ StringViews::StringViews(crom::Component & component, bool stamped_cmd_vel)
   } else {
     add<crom::geometry_msgs::msg::Twist>("cmd_vel");
   }
-  add<crom::geometry_msgs::msg::TwistStamped>("cmd_vel_takeover");
-  add<crom::geometry_msgs::msg::TwistStamped>("cmd_vel_override");
+  // Who proposes what: the controller, and the recovery system above it.
+  add<crom::geometry_msgs::msg::TwistStamped>(kControllerVelocityTopic);
+  add<crom::geometry_msgs::msg::TwistStamped>(kTakeoverVelocityTopic);
+  add<crom::geometry_msgs::msg::TwistStamped>(kOverrideVelocityTopic);
 
-  // One writer per sensor: what each one has now.
-  auto points = std::make_shared<PointPerceptionsReader>(component_);
-  crom::Options latched;
-  latched.transient_local = true;
-  views_.push_back(
-    View{kPointPerceptionsTopic, [points](bool) -> std::optional<std::string> {
-        return to_text(points->read());
-      },
-      component_.connect_out<crom::std_msgs::msg::String>(
-        std::string(kPointPerceptionsTopic) + kStringViewSuffix, latched)});
+  // One writer per sensor, on the topic of its group: what each one has now.
+  for (const auto & topic : perception_topics) {
+    auto points = std::make_shared<PointPerceptionsReader>(component_, topic);
+    views_.push_back(
+      View{[points](bool) -> std::optional<std::string> {
+          return to_text(points->read());
+        },
+        TextView(component_, topic)});
+  }
 }
 
 void
@@ -195,23 +197,14 @@ StringViews::update(crom::Cycle & cycle)
   auto traced = cycle.span("stringviews");
   for (auto & view : views_) {
     // Nobody reads it: nothing is formatted. A reader that just came gets the last text.
-    const std::size_t readers = view.out.readers();
-    const bool newcomer = readers > view.readers;
-    view.readers = readers;
-    if (readers == 0) {
-      continue;
-    }
     try {
-      if (auto text = view.render(newcomer)) {
-        crom::std_msgs::msg::String message;
-        message.data = std::move(*text);
-        view.out.set(message);
-      }
+      view.out.show(view.render);
     } catch (const std::exception & e) {
       // For people: what cannot be shown now is shown in a later cycle.
       static crom::Throttle rarely(std::chrono::seconds(5));
       if (rarely()) {
-        component_.warn("The view of %s could not be written: %s", view.topic.c_str(), e.what());
+        component_.warn(
+          "The view of %s could not be written: %s", view.out.topic().c_str(), e.what());
       }
     }
   }
@@ -222,7 +215,7 @@ StringViews::topics() const
 {
   std::vector<std::string> topics;
   for (const auto & view : views_) {
-    topics.push_back(view.topic);
+    topics.push_back(view.out.topic());
   }
   return topics;
 }

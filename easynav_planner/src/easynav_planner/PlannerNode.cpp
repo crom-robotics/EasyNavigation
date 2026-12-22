@@ -61,8 +61,7 @@ bool
 PlannerNode::on_configure()
 {
   if (!planner_.configure()) {return false;}
-  diagnostics_.emplace(
-    connect_out<crom::diagnostic_msgs::msg::DiagnosticArray>("diagnostics"));
+  diagnostics_.emplace(*this);
   plan_.emplace(
     connect_out<crom::nav_msgs::msg::Path>("plan",
       // Bounded and reserved whole: the real-time controller reads it (D-85).
@@ -88,6 +87,9 @@ PlannerNode::cycle(crom::Cycle & cycle)
   planner_method->internal_update(cycle);
   if (auto path = planner_method->take_path()) {
     give(std::move(*path));
+  }
+  if (diagnostics_) {
+    diagnostics_->publish(cycle.now());
   }
 }
 
@@ -150,10 +152,9 @@ PlannerNode::check_path(crom::nav_msgs::msg::Path & path)
     error(status.message);
   }
   if (diagnostics_) {
-    crom::diagnostic_msgs::msg::DiagnosticArray array;
-    array.header.stamp = to_stamp(now());
-    array.status.push_back(status);
-    diagnostics_->set(array);
+    // Sent now; the cycle sends it again every second, for who arrives later.
+    diagnostics_->report(status);
+    diagnostics_->publish(now());
   }
 }
 

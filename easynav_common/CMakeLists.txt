@@ -9,7 +9,9 @@ find_package(ament_cmake REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(crom_cpp REQUIRED)
 find_package(crom_builtin_interfaces REQUIRED)
+find_package(crom_diagnostic_msgs REQUIRED)
 find_package(crom_geometry_msgs REQUIRED)
+find_package(crom_std_msgs REQUIRED)
 find_package(Eigen3 REQUIRED NO_MODULE)
 
 add_library(${PROJECT_NAME} INTERFACE)
@@ -21,7 +23,9 @@ target_include_directories(${PROJECT_NAME} INTERFACE
 target_link_libraries(${PROJECT_NAME} INTERFACE
   crom::crom
   crom::builtin_interfaces
+  crom::diagnostic_msgs
   crom::geometry_msgs
+  crom::std_msgs
   ament_index_cpp::ament_index_cpp
   Eigen3::Eigen
 )
@@ -50,7 +54,9 @@ ament_export_dependencies(
   ament_index_cpp
   crom_cpp
   crom_builtin_interfaces
+  crom_diagnostic_msgs
   crom_geometry_msgs
+  crom_std_msgs
   Eigen3
 )
 ament_package()

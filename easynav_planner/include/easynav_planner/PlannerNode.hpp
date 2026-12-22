@@ -22,6 +22,8 @@
 #include <optional>
 
 #include "crom/diagnostic_msgs/msg/diagnostic_array.hpp"
+
+#include "easynav_common/Diagnostics.hpp"
 #include "crom/nav_msgs/msg/path.hpp"
 
 #include "easynav_core/Transitions.hpp"
@@ -80,7 +82,7 @@ private:
 
   std::optional<crom::Out<crom::nav_msgs::msg::Path>> plan_;
   // What goes wrong, for whoever looks: "diagnostics".
-  std::optional<crom::Out<crom::diagnostic_msgs::msg::DiagnosticArray>> diagnostics_;
+  std::optional<Diagnostics> diagnostics_;
 
   // Nothing until the first path that is not finite.
   std::optional<bool> last_path_finite_;

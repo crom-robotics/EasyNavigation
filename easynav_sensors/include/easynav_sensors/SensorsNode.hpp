@@ -29,6 +29,8 @@
 #include "pluginlib/class_loader.hpp"
 
 #include "crom/diagnostic_msgs/msg/diagnostic_array.hpp"
+
+#include "easynav_common/Diagnostics.hpp"
 #include "crom/sensor_msgs/msg/point_cloud2.hpp"
 
 #include "easynav_core/Transitions.hpp"
@@ -73,6 +75,13 @@ public:
   /// whoever looks.
   void cycle(crom::Cycle & cycle);
 
+  /// @brief The topic the sensors of \p group write their points on: "perceptions/<group>",
+  /// and "perceptions/points" for those without a group.
+  [[nodiscard]] static std::string perception_topic(const std::string & group)
+  {
+    return group.empty() ? std::string(kPointPerceptionsTopic) : "perceptions/" + group;
+  }
+
   /// @brief The perception the handler of \p sensor keeps, or nullptr if no such sensor is
   /// configured.
   [[nodiscard]] std::shared_ptr<PerceptionBase> get_perception(const std::string & sensor);
@@ -103,7 +112,7 @@ private:
   // Whether some data is stamped hours away from now: another clock.
   bool other_clock_ {false};
   // How up to date the sensors are, when it changes: "diagnostics".
-  std::optional<crom::Out<crom::diagnostic_msgs::msg::DiagnosticArray>> diagnostics_;
+  std::optional<Diagnostics> diagnostics_;
   bool data_age_reported_ {false};
 
   // The points of every sensor, in the frame of the robot, for whoever looks: fused from

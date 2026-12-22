@@ -163,6 +163,8 @@ private:
   // One of the two, by "use_cmd_vel_stamped". Written by the real-time loop, and by
   // stop_robot() in a transition, when no step of it runs (CROM D-87): one voice, no lock.
   std::optional<crom::Out<crom::geometry_msgs::msg::TwistStamped>> vel_pub_stamped_;
+  // What the plugin commands, as it gives it: for people, only while somebody reads it.
+  std::optional<crom::Out<crom::geometry_msgs::msg::TwistStamped>> controller_pub_;
   std::optional<crom::Out<crom::geometry_msgs::msg::Twist>> vel_pub_;
 
   VelocityMux mux_;

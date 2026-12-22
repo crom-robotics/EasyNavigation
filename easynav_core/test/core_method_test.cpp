@@ -264,6 +264,33 @@ TEST_F(CoreMethodTest, ItsUpdatesAreTracedWithItsName)
   EXPECT_EQ(method.update_span().str(), "other.update");
 }
 
+TEST_F(CoreMethodTest, APluginHasItsOwnLinesForPeople)
+{
+  auto & component = node();
+  MockMethod method;
+  method.initialize(component, "mpc");
+  auto view = method.text_view("horizon");
+  EXPECT_EQ(view.topic(), component.name() + "/mpc/horizon");
+  // Nobody reads it: the text is not even made.
+  int made = 0;
+  const auto text = [&](bool) {
+      ++made;
+      return std::optional<std::string>("20 steps of 0.1 s");
+    };
+  EXPECT_FALSE(view.show(text));
+  EXPECT_EQ(made, 0);
+  crom::Component outside("outside", "/", easynav::testing::Parameters().arguments());
+  auto in = outside.connect_in<crom::std_msgs::msg::String>(
+    component.node_namespace() + (component.node_namespace() == "/" ? "" : "/") +
+    component.name() + "/mpc/horizon/stringview");
+  EXPECT_TRUE(view.show(text));
+  ASSERT_NE(in.get(), nullptr);
+  EXPECT_EQ(in.get()->data, "20 steps of 0.1 s");
+  // Two lines of a plugin are two views.
+  auto other = method.text_view("cost");
+  EXPECT_EQ(other.topic(), component.name() + "/mpc/cost");
+}
+
 TEST_F(CoreMethodTest, InitializeGivesItsComponentItsNameAndItsParameters)
 {
   auto & component = node();

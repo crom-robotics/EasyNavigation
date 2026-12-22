@@ -160,8 +160,7 @@ SensorsNode::on_configure()
     // Preallocated: checked every RT cycle.
     data_states_.assign(handler_list_.size(), DataState::NO_DATA);
     data_age_reported_ = false;
-    diagnostics_.emplace(
-      connect_out<crom::diagnostic_msgs::msg::DiagnosticArray>("diagnostics"));
+    diagnostics_.emplace(*this);
     // A writer of its own for each sensor of points, on the topic of its group.
     perception_outs_.clear();
     perception_outs_.resize(handler_list_.size());
@@ -176,7 +175,7 @@ SensorsNode::on_configure()
         param(handler_list_[i]->get_sensor_name() + ".group", std::string()).get();
       perception_outs_[i].emplace(
         connect_out<crom::sensor_msgs::msg::PointCloud2>(
-          group.empty() ? std::string(kPointPerceptionsTopic) : "perceptions/" + group,
+          perception_topic(group),
           crom::Options::with_capacity(PointPerceptionHandler::kCloudCapacity).as_fixed()));
     }
   }
@@ -222,6 +221,10 @@ SensorsNode::cycle_rt(crom::Cycle & cycle)
   }
 
   check_data_age(handler_list_, cycle.now());
+  if (diagnostics_) {
+    // What changed, and everything again every second for who arrives later.
+    diagnostics_->publish(cycle.now());
+  }
   publish_perceptions(handler_list_);
 }
 
@@ -369,10 +372,7 @@ SensorsNode::report_data_age(
   status.values.push_back(no_data_kv);
 
   if (diagnostics_) {
-    crom::diagnostic_msgs::msg::DiagnosticArray array;
-    array.header.stamp = to_stamp(now());
-    array.status.push_back(status);
-    diagnostics_->set(array);
+    diagnostics_->report(status);
   }
 }
 

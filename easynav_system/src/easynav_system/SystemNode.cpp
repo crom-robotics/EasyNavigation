@@ -119,8 +119,21 @@ SystemNode::on_configure()
   configure_robot_geometry();
 
   if (stringview_freq_ > 0.0) {
+    // The points of the sensors: a topic for each group of them.
+    std::set<std::string> perceptions;
+    const std::vector<std::string> sensors =
+      sensors_node_->param("sensors", std::vector<std::string>{}).get();
+    for (const auto & sensor : sensors) {
+      perceptions.insert(
+        SensorsNode::perception_topic(
+          sensors_node_->param(sensor + ".group", std::string()).get()));
+    }
+    if (perceptions.empty()) {
+      perceptions.insert(kPointPerceptionsTopic);
+    }
     views_ = std::make_unique<StringViews>(
-      *this, controller_node_->param("use_cmd_vel_stamped", false).get());
+      *this, controller_node_->param("use_cmd_vel_stamped", false).get(),
+      std::vector<std::string>(perceptions.begin(), perceptions.end()));
   }
 
   // Kept across cleanup and configure: a reconfiguration does not lose the mission.

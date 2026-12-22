@@ -37,13 +37,12 @@
 #include "crom/nav_msgs/msg/odometry.hpp"
 #include "crom/nav_msgs/msg/path.hpp"
 
+#include "easynav_common/TextView.hpp"
+#include "easynav_sensors/PointPerceptionsReader.hpp"
 #include "easynav_sensors/types/PointPerception.hpp"
 
 namespace easynav
 {
-
-/// @brief The suffix of the topics with the text of another one.
-constexpr char kStringViewSuffix[] = "/stringview";
 
 /// @name What each kind of message says, for people (the printers of the NavState).
 /// @{
@@ -72,7 +71,11 @@ class StringViews
 public:
   /// @param component Whose namespace the topics are in.
   /// @param stamped_cmd_vel Whether the command goes out on "cmd_vel_stamped".
-  StringViews(crom::Component & component, bool stamped_cmd_vel);
+  /// @param perception_topics The topics the sensors write their points on, one per group
+  /// ("perceptions/points" for the sensors without one).
+  StringViews(
+    crom::Component & component, bool stamped_cmd_vel,
+    const std::vector<std::string> & perception_topics = {kPointPerceptionsTopic});
 
   /// @brief Writes the views somebody reads, of what changed. In a cycle that is not
   /// real-time: it formats text.
@@ -84,12 +87,10 @@ public:
 private:
   struct View
   {
-    std::string topic;
     // The text of what arrived since the last call; empty if nothing did. With `again`,
     // the last there is, new or not (for a reader that just came).
     std::function<std::optional<std::string>(bool again)> render;
-    crom::Out<crom::std_msgs::msg::String> out;
-    std::size_t readers {0};
+    TextView out;
   };
 
   template<typename T>

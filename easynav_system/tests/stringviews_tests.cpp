@@ -168,8 +168,8 @@ TEST_F(StringViewsTest, TheTopicsOfWhatWasTheNavState)
   crom::Component plain("system_node", "/", Parameters().arguments());
   const auto topics = easynav::StringViews(plain, false).topics();
   for (const std::string topic : {"odometry/filtered", "goals", "plan", "map",
-      "global_costmap/costmap_raw", "navigation_state", "cmd_vel", "cmd_vel_takeover",
-      "cmd_vel_override", "perceptions/points"})
+      "global_costmap/costmap_raw", "navigation_state", "cmd_vel", "cmd_vel_controller",
+      "cmd_vel_takeover", "cmd_vel_override", "perceptions/points"})
   {
     EXPECT_NE(std::find(topics.begin(), topics.end(), topic), topics.end()) << topic;
   }
@@ -180,4 +180,73 @@ TEST_F(StringViewsTest, TheTopicsOfWhatWasTheNavState)
   const auto with_stamp = easynav::StringViews(stamped, true).topics();
   EXPECT_NE(std::find(with_stamp.begin(), with_stamp.end(), "cmd_vel_stamped"), with_stamp.end());
   EXPECT_EQ(std::find(with_stamp.begin(), with_stamp.end(), "cmd_vel"), with_stamp.end());
+}
+
+TEST_F(StringViewsTest, EachGroupOfSensorsHasItsView)
+{
+  crom::Component system("system_node", "/robot1", Parameters().arguments());
+  easynav::StringViews views(system, false, {"perceptions/front", "perceptions/points"});
+  const auto topics = views.topics();
+  EXPECT_NE(std::find(topics.begin(), topics.end(), "perceptions/front"), topics.end());
+  EXPECT_NE(std::find(topics.begin(), topics.end(), "perceptions/points"), topics.end());
+
+  crom::Component lasers("lasers", "/robot1", Parameters().arguments());
+  auto front = lasers.connect_out<crom::sensor_msgs::msg::PointCloud2>(
+    "perceptions/front", crom::Options::with_capacity(1024 * 1024));
+  auto other = lasers.connect_out<crom::sensor_msgs::msg::PointCloud2>(
+    "perceptions/points", crom::Options::with_capacity(1024 * 1024));
+  auto cloud = easynav::points_to_rosmsg(pcl::PointCloud<pcl::PointXYZ>(7, 1));
+  cloud.header.frame_id = "front_laser";
+  front.set(cloud);
+  cloud = easynav::points_to_rosmsg(pcl::PointCloud<pcl::PointXYZ>(3, 1));
+  cloud.header.frame_id = "camera";
+  other.set(cloud);
+
+  auto front_view = lasers.connect_in<crom::std_msgs::msg::String>(
+    "/robot1/perceptions/front/stringview");
+  auto points_view = lasers.connect_in<crom::std_msgs::msg::String>(
+    "/robot1/perceptions/points/stringview");
+  easynav::testing::in_cycles(system, [&](crom::Cycle & c) {views.update(c);});
+  ASSERT_NE(front_view.get(), nullptr);
+  ASSERT_NE(points_view.get(), nullptr);
+  // Each view says only the sensors of its group.
+  EXPECT_TRUE(contains(front_view.get()->data, "1 sensors")) << front_view.get()->data;
+  EXPECT_TRUE(contains(front_view.get()->data, "with 7 points in frame [front_laser]"));
+  EXPECT_FALSE(contains(front_view.get()->data, "camera"));
+  EXPECT_TRUE(contains(points_view.get()->data, "with 3 points in frame [camera]"));
+  EXPECT_FALSE(contains(points_view.get()->data, "front_laser"));
+}
+
+TEST_F(StringViewsTest, WhatTheControllerCommandsBeforeAnybodyElseHasItsSay)
+{
+  crom::Component system("system_node", "/", Parameters().arguments());
+  easynav::StringViews views(system, false);
+  crom::Component controller("controller_node", "/", Parameters().arguments());
+  auto command = controller.connect_out<crom::geometry_msgs::msg::TwistStamped>(
+    "cmd_vel_controller");
+  auto view = controller.connect_in<crom::std_msgs::msg::String>("/cmd_vel_controller/stringview");
+  crom::geometry_msgs::msg::TwistStamped twist;
+  twist.header.stamp = easynav::to_stamp(crom::Time::from_nanoseconds(2'500'000'000));
+  twist.twist.linear.x = 0.25;
+  twist.twist.angular.z = -0.5;
+  command.set(twist);
+  easynav::testing::in_cycles(system, [&](crom::Cycle & c) {views.update(c);});
+  ASSERT_NE(view.get(), nullptr);
+  EXPECT_EQ(view.get()->data, "{ 2.500 } Twist with (0.25, 0, 0) (0, 0, -0.5)");
+}
+
+TEST_F(StringViewsTest, TextThatDoesNotChangeIsNotWrittenAgain)
+{
+  crom::Component system("system_node", "/", Parameters().arguments());
+  easynav::StringViews views(system, false);
+  crom::Component lasers("lasers", "/", Parameters().arguments());
+  auto front = lasers.connect_out<crom::sensor_msgs::msg::PointCloud2>(
+    "/perceptions/points", crom::Options::with_capacity(1024 * 1024));
+  front.set(easynav::points_to_rosmsg(pcl::PointCloud<pcl::PointXYZ>(5, 1)));
+  auto view = lasers.connect_in<crom::std_msgs::msg::String>("/perceptions/points/stringview");
+  easynav::testing::in_cycles(system, [&](crom::Cycle & c) {views.update(c);});
+  ASSERT_NE(view.get(), nullptr);
+  // The same sensors with the same points: the text of the view is the same.
+  easynav::testing::in_cycles(system, [&](crom::Cycle & c) {views.update(c);});
+  EXPECT_FALSE(view.updated());
 }

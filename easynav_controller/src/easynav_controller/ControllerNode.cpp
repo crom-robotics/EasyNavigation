@@ -143,6 +143,11 @@ ControllerNode::on_configure()
   } else {
     vel_pub_.emplace(connect_out<crom::geometry_msgs::msg::Twist>("cmd_vel"));
   }
+  // Written from the real-time cycle: bounded (a twist and the name of a frame), so
+  // reserved whole.
+  controller_pub_.emplace(
+    connect_out<crom::geometry_msgs::msg::TwistStamped>(
+      kControllerVelocityTopic, crom::Options::with_capacity(512).as_fixed()));
   takeover_in_.emplace(
     connect_in<crom::geometry_msgs::msg::TwistStamped>(kTakeoverVelocityTopic, internal_input()));
   override_in_.emplace(
@@ -220,6 +225,9 @@ ControllerNode::cycle_rt(crom::Cycle & cycle)
   const crom::Time stamp = to_time(cmd->header.stamp);
   if (last_controller_stamp_ && stamp == *last_controller_stamp_) {return std::nullopt;}
   last_controller_stamp_ = stamp;
+  if (controller_pub_ && controller_pub_->readers() > 0) {
+    controller_pub_->set(*cmd);
+  }
   mux_.propose(VelocitySource::CONTROLLER, *cmd);
   return cmd;
 }

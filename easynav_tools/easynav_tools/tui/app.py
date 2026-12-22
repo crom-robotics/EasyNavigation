@@ -30,6 +30,7 @@ from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.widgets import Footer, Label, RichLog, Static, Switch, Tab, Tabs
 
 from ..controller.ros_controllers import (
+    CromPs,
     DiagnosticsProcessor,
     EasyNavControlProcessor,
     GoalManagerInfoProcessor,
@@ -48,7 +49,7 @@ if os.path.isdir(_vendor_dir) and _vendor_dir not in sys.path:
 
 
 class EasyNavTabbedApp(App):
-    """TUI with Tabs: 'Status' (Navigation Status + Time stats) and 'Commanding'."""
+    """TUI with Tabs: 'Status' (navigation, diagnostics, NavState, times), 'Commanding', 'CROM'."""
 
     CSS = """
     Screen {
@@ -77,7 +78,7 @@ class EasyNavTabbedApp(App):
         layout: vertical;
     }
 
-    /* Right 65%: Time stats */
+    /* Right 65%: NavState on top (2/3), Time stats below (1/3) */
     #right_col {
         width: 65%;
         height: 100%;
@@ -118,14 +119,18 @@ class EasyNavTabbedApp(App):
 
     /* Left column: Navigation Status takes what its sub-boxes need; Diagnostics (a per-key
        state snapshot) and Mitigation (a scrolling narrative log) share the rest below it.
-       Right column: Time stats. */
+       Right column: NavState and Time stats. */
     #diagnostics_block { height: 1fr; }
     #mitigation_block { height: 1fr; }
+    #navstate_block { height: 2fr; }
     #timestats_block { height: 1fr; }
 
     #diagnostics_wrap { height: 100%; }
     #mitigation_wrap { height: 100%; }
+    #navstate_wrap { height: 100%; }
     #timestats_wrap { height: 100%; }
+
+    #navstate_scroll { height: 1fr; width: 100%; }
 
     #rl_mitigation { height: 1fr; width: 100%; }
 
@@ -143,7 +148,7 @@ class EasyNavTabbedApp(App):
         overflow: auto;
     }
 
-    #page_navstate {
+    #page_crom {
         border: round;
         padding: 1 2;
         width: 100%;
@@ -156,7 +161,7 @@ class EasyNavTabbedApp(App):
         ('ctrl+c', 'quit', 'Salir'),
         ('1', 'show_status', 'Tab Status'),
         ('2', 'show_commanding', 'Tab Commanding'),
-        ('3', 'show_navstate', 'Tab NavState'),
+        ('3', 'show_crom', 'Tab CROM'),
     ]
 
     def __init__(self, **kwargs):
@@ -190,6 +195,7 @@ class EasyNavTabbedApp(App):
         # Switch state and buffers
         self.diagnostics_enabled = True
         self.mitigation_enabled = True
+        self.navstate_enabled = True
         self.timestats_enabled = True
         self._last_diagnostics_text: Text | str = ''
         self._last_timestats_text: Text | str = ''
@@ -203,14 +209,18 @@ class EasyNavTabbedApp(App):
         self.trace_stats = TraceStats(namespace=self.node.get_namespace())
 
         # What was the NavState: every "<topic>/stringview", in the order of the topics.
-        self.page_navstate: Static | None = None
+        self.st_navstate: Static | None = None
         self.stringviews = StringViewsProcessor(self.node, self._update_navstate)
+
+        # How each component runs (rates, held, late and skipped cycles), as CROM counts it.
+        self.page_crom: Static | None = None
+        self.crom_ps = CromPs(namespace=self.node.get_namespace())
 
     def compose(self) -> ComposeResult:
         yield Tabs(
             Tab('Status', id='tab_status'),
             Tab('Commanding', id='tab_commanding'),
-            Tab('NavState', id='tab_navstate'),
+            Tab('CROM', id='tab_crom'),
             id='tabs',
         )
 
@@ -273,8 +283,21 @@ class EasyNavTabbedApp(App):
                                     max_lines=500)
                                 yield self.rl_mitigation
 
-                    # RIGHT column: Time stats
+                    # RIGHT column: NavState, then Time stats
                     with Vertical(id='right_col'):
+                        # NavState (switch inside border): the text of every topic of what
+                        # was the NavState, and of whatever else writes a "stringview".
+                        with Vertical(id='navstate_block', classes='titled'):
+                            with Vertical(id='navstate_wrap', classes='box'):
+                                with Horizontal(classes='hdr'):
+                                    yield Label('NavState', classes='title')
+                                    yield Static('', classes='spacer')
+                                    yield Switch(value=True, id='sw_navstate')
+                                with VerticalScroll(id='navstate_scroll'):
+                                    self.st_navstate = Static(
+                                        StringViewsProcessor.render({}), markup=True)
+                                    yield self.st_navstate
+
                         # Time stats (switch inside border)
                         with Vertical(id='timestats_block', classes='titled'):
                             with Vertical(id='timestats_wrap', classes='box'):
@@ -295,10 +318,10 @@ class EasyNavTabbedApp(App):
             )
             yield self.page_commanding
 
-            # NavState page: the text of every topic of what was the NavState
-            with VerticalScroll(id='page_navstate'):
-                self.page_navstate = Static(StringViewsProcessor.render({}), markup=True)
-                yield self.page_navstate
+            # CROM page: every component and cycle of EasyNav, as `crom ps` counts them
+            with VerticalScroll(id='page_crom'):
+                self.page_crom = Static(Text(CromPs.text(None, self.crom_ps.error), no_wrap=True))
+                yield self.page_crom
 
         yield Footer()
 
@@ -320,6 +343,11 @@ class EasyNavTabbedApp(App):
         # NavState: new "<topic>/stringview" topics are looked for once a second
         self.stringviews.discover()
         self.set_interval(1.0, self.stringviews.discover)
+        # Diagnostics: again once a second, so that what nobody repeats is seen to be old
+        self.set_interval(1.0, self._update_diagnostics)
+        # CROM: `crom ps`, asked in a thread of its own once a second
+        self.crom_ps.start()
+        self.set_interval(1.0, self._poll_crom_ps)
 
     # ---------- Tabs <-> Pages ----------
     def on_tabs_tab_activated(self, event: Tabs.TabActivated) -> None:
@@ -327,8 +355,8 @@ class EasyNavTabbedApp(App):
             self._show_page('status')
         elif event.tab.id == 'tab_commanding':
             self._show_page('commanding')
-        elif event.tab.id == 'tab_navstate':
-            self._show_page('navstate')
+        elif event.tab.id == 'tab_crom':
+            self._show_page('crom')
 
     def action_show_status(self) -> None:
         self.query_one(Tabs).active = 'tab_status'
@@ -338,18 +366,32 @@ class EasyNavTabbedApp(App):
         self.query_one(Tabs).active = 'tab_commanding'
         self._show_page('commanding')
 
-    def action_show_navstate(self) -> None:
-        self.query_one(Tabs).active = 'tab_navstate'
-        self._show_page('navstate')
+    def action_show_crom(self) -> None:
+        self.query_one(Tabs).active = 'tab_crom'
+        self._show_page('crom')
 
     def _show_page(self, which: str) -> None:
         self.query_one('#page_status', Container).display = which == 'status'
         self.query_one('#page_commanding', Static).display = which == 'commanding'
-        self.query_one('#page_navstate', VerticalScroll).display = which == 'navstate'
+        self.query_one('#page_crom', VerticalScroll).display = which == 'crom'
 
     def _update_navstate(self) -> None:
-        if self.page_navstate is not None:
-            self.page_navstate.update(StringViewsProcessor.render(self.stringviews.texts))
+        if self.st_navstate is not None and self.navstate_enabled:
+            self.st_navstate.update(StringViewsProcessor.render(self.stringviews.texts))
+
+    def _update_diagnostics(self) -> None:
+        processor = self.subs.get('diagnostics')
+        if processor is None:
+            return
+        self._last_diagnostics_text = processor.text()
+        if self.diagnostics_enabled and self.st_diagnostics is not None:
+            self.st_diagnostics.update(self._last_diagnostics_text)
+
+    def _poll_crom_ps(self) -> None:
+        """Show what `crom ps` said last."""
+        table = self.crom_ps.latest()
+        if self.page_crom is not None and (table is not None or self.crom_ps.error):
+            self.page_crom.update(Text(CromPs.text(table, self.crom_ps.error), no_wrap=True))
 
     # ---------- Switch handling ----------
     def on_switch_changed(self, event: Switch.Changed) -> None:
@@ -390,6 +432,13 @@ class EasyNavTabbedApp(App):
                         sub.destroy()
                     except Exception:
                         pass
+
+        elif event.switch.id == 'sw_navstate':
+            # The views are latched and cheap: they stay subscribed, only the panel empties.
+            self.navstate_enabled = event.value
+            if self.st_navstate:
+                self.st_navstate.update(
+                    StringViewsProcessor.render(self.stringviews.texts) if event.value else '')
 
         elif event.switch.id == 'sw_timestats':
             self.timestats_enabled = event.value
@@ -453,10 +502,8 @@ class EasyNavTabbedApp(App):
         self._update_twist_box()
 
     def diagnostics_callback(self, msg) -> None:
-        text = DiagnosticsProcessor.msg2text(msg)
-        self._last_diagnostics_text = text
-        if self.diagnostics_enabled and self.st_diagnostics is not None:
-            self.st_diagnostics.update(text)
+        # Every status known, not only those of this message: each writer says its own.
+        self._update_diagnostics()
 
     def mitigation_callback(self, msg) -> None:
         if not self.mitigation_enabled or self.rl_mitigation is None:
@@ -485,6 +532,7 @@ class EasyNavTabbedApp(App):
 
     def _ros_shutdown(self) -> None:
         self.trace_stats.stop()
+        self.crom_ps.stop()
         if rclpy.ok():
             try:
                 self.node.destroy_node()

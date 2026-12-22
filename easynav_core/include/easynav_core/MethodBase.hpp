@@ -24,6 +24,7 @@
 
 #include "crom/crom.hpp"
 
+#include "easynav_common/TextView.hpp"
 #include "easynav_common/types/RobotGeometry.hpp"
 
 namespace easynav
@@ -83,6 +84,15 @@ public:
 
   /// @brief The name of a topic of this plugin: "<node>/<plugin>/<name>".
   [[nodiscard]] std::string topic(const std::string & name) const;
+
+  /**
+   * @brief A line of this plugin for people, on "<node>/<plugin>/<name>/stringview": what a
+   * printer of the NavState was. The TUI and `ros2 easynav nav_state` show it with the rest.
+   *
+   * Kept by the plugin and shown from its update that is not real-time
+   * (`view.show([&](bool) {...})`): the text is only made while somebody reads it.
+   */
+  [[nodiscard]] TextView text_view(const std::string & name) const;
 
   /// @brief The transforms as the cycles that are not real-time see them. For update().
   [[nodiscard]] crom::Tf & get_tf();

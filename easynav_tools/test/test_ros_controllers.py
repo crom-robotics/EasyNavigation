@@ -16,14 +16,18 @@
 
 import json
 import math
+import time
 
 from builtin_interfaces.msg import Duration
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from easynav_interfaces.msg import GoalManagerInfo, NavigationControl
 from easynav_tools.cli.verb_utils import bbcode_to_ansi
 from easynav_tools.controller.ros_controllers import (
     _fmt_duration,
     _fmt_pose,
     _quat_to_yaw,
+    CromPs,
+    DiagnosticsProcessor,
     EasyNavControlProcessor,
     GoalManagerInfoProcessor,
     StringViewsProcessor,
@@ -455,3 +459,150 @@ def test_stringviews_text_is_not_taken_as_markup():
 
 def test_stringviews_says_it_waits_when_there_are_none():
     assert 'stringview' in StringViewsProcessor.render({})
+
+
+def test_stringviews_for_a_terminal_keeps_the_text_as_it_is():
+    text = StringViewsProcessor.render({'/x/stringview': 'in frame [map]'}, markup=False)
+    assert text == '/x\nin frame [map]'
+
+
+# ─────────────────────────────────────────────────────────────────────
+# DiagnosticsProcessor: every writer says its own statuses
+# ─────────────────────────────────────────────────────────────────────
+
+def _diagnostics(*statuses):
+    msg = DiagnosticArray()
+    for name, level, message, values in statuses:
+        status = DiagnosticStatus()
+        status.name = name
+        status.level = level
+        status.message = message
+        status.values = [KeyValue(key=k, value=v) for k, v in values.items()]
+        msg.status.append(status)
+    return msg
+
+
+def _diagnostics_processor():
+    processor = DiagnosticsProcessor.__new__(DiagnosticsProcessor)
+    processor.statuses = {}
+    processor.callback = None
+    return processor
+
+
+def test_diagnostics_says_it_waits_when_there_are_none():
+    assert 'No diagnostics' in _diagnostics_processor().text()
+    assert 'No diagnostics' in DiagnosticsProcessor.msg2text(DiagnosticArray())
+
+
+def test_diagnostics_of_one_writer_do_not_replace_those_of_another():
+    processor = _diagnostics_processor()
+    processor.merge(_diagnostics(('sensors', DiagnosticStatus.OK, 'all fresh', {})), now=0.0)
+    processor.merge(_diagnostics(('localizer', DiagnosticStatus.OK, 'converged', {})), now=1.0)
+    processor.merge(_diagnostics(('path', DiagnosticStatus.OK, 'valid', {})), now=1.0)
+    text = processor.text(now=1.0)
+    assert 'sensors' in text and 'localizer' in text and 'path' in text
+    assert len(text.splitlines()) == 3
+
+
+def test_diagnostics_a_new_status_takes_the_place_of_the_one_with_its_name():
+    processor = _diagnostics_processor()
+    processor.merge(_diagnostics(('sensors', DiagnosticStatus.OK, 'all fresh', {})), now=0.0)
+    processor.merge(_diagnostics(('sensors', DiagnosticStatus.ERROR, 'laser stale', {})), now=1.0)
+    text = processor.text(now=1.0)
+    assert 'laser stale' in text and 'all fresh' not in text
+    assert len(text.splitlines()) == 1
+
+
+def test_diagnostics_the_worst_first_then_by_name():
+    processor = _diagnostics_processor()
+    processor.merge(_diagnostics(
+        ('b_ok', DiagnosticStatus.OK, '', {}),
+        ('a_ok', DiagnosticStatus.OK, '', {}),
+        ('warned', DiagnosticStatus.WARN, '', {}),
+        ('failed', DiagnosticStatus.ERROR, '', {}),
+        ('stale', DiagnosticStatus.STALE, '', {})), now=0.0)
+    names = [line.split('[', 3)[3].split(']')[0] for line in processor.text(now=0.0).splitlines()]
+    assert names == ['stale', 'failed', 'warned', 'a_ok', 'b_ok']
+
+
+def test_diagnostics_show_their_values_and_text_is_not_taken_as_markup():
+    processor = _diagnostics_processor()
+    processor.merge(_diagnostics(
+        ('localizer', DiagnosticStatus.WARN, 'in [map]', {'covariance_trace': '0.3'})), now=0.0)
+    text = processor.text(now=0.0)
+    assert '[yellow]WARN[/yellow]' in text
+    assert 'covariance_trace=0.3' in text
+    assert '\\[localizer]' in text and 'in \\[map]' in text
+
+
+def test_diagnostics_what_nobody_repeats_is_shown_as_old():
+    processor = _diagnostics_processor()
+    processor.merge(_diagnostics(('sensors', DiagnosticStatus.OK, 'all fresh', {})), now=0.0)
+    assert 'ago' not in processor.text(now=DiagnosticsProcessor.OLD_AFTER)
+    assert 'last said 8 s ago' in processor.text(now=8.0)
+    processor.merge(_diagnostics(('sensors', DiagnosticStatus.OK, 'all fresh', {})), now=9.0)
+    assert 'ago' not in processor.text(now=10.0)
+
+
+# ─────────────────────────────────────────────────────────────────────
+# CromPs: how each component runs
+# ─────────────────────────────────────────────────────────────────────
+
+PS = """COMPONENT              WHERE  PID  STATE  IN  OUT  SRV  RETRY  CYCLE
+/robot1/controller_node  local  7    alive  3   2    -    0      running rt80: 30.0 Hz
+/robot1/system_node      local  7    alive  1   4    -    0      running: 200.0 Hz
+  it waited 1.8ms for 'particles', held by slow
+/robot2/system_node      local  9    alive  1   4    -    0      running: 200.0 Hz
+  something of robot2
+/talker                  local  3    alive  0   1    -    0      -
+"""
+
+
+def test_crom_ps_everything_without_a_namespace():
+    assert CromPs.of_namespace(PS, '') == PS.rstrip('\n')
+
+
+def test_crom_ps_only_the_components_of_its_namespace_with_their_lines():
+    lines = CromPs.of_namespace(PS, '/robot1').splitlines()
+    assert lines[0].startswith('COMPONENT')
+    assert [line.split()[0] for line in lines[1:3]] == [
+        '/robot1/controller_node', '/robot1/system_node']
+    assert lines[3].strip().startswith('it waited')
+    assert len(lines) == 4
+
+
+def test_crom_ps_a_namespace_that_is_only_a_prefix_of_another_is_not_it():
+    assert len(CromPs.of_namespace(PS, '/robot').splitlines()) == 1
+
+
+def test_crom_ps_asks_crom_and_tells_when_it_cannot(tmp_path):
+    ps = CromPs('/robot2')
+    script = tmp_path / 'ps.txt'
+    script.write_text(PS)
+    ps.program = _fake_crom(tmp_path, f'cat {script}')
+    assert '/robot2/system_node' in ps.poll() and '/robot1' not in ps.poll()
+    assert ps.error is None
+    ps.program = _fake_crom(tmp_path, 'echo "no domain" >&2; exit 1')
+    assert ps.poll() == '' and ps.error == 'no domain'
+    assert CromPs.text(ps.poll(), ps.error) == 'no domain'
+    ps.program = None
+    assert ps.poll() == ''
+
+
+def test_crom_ps_says_when_nothing_runs():
+    assert 'Nothing runs' in CromPs.text('')
+    assert 'Nothing runs' in CromPs.text(None)
+    assert CromPs.text('a table') == 'a table'
+
+
+def test_crom_asker_keeps_the_last_answer_for_the_screen(tmp_path):
+    ps = CromPs()
+    assert ps.latest() is None
+    ps.program = _fake_crom(tmp_path, 'echo COMPONENT')
+    ps.period = 0.01
+    ps.start()
+    deadline = time.monotonic() + 5.0
+    while ps.latest() is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    ps.stop()
+    assert ps.latest() == 'COMPONENT'

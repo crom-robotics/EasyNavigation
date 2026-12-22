@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 
@@ -238,33 +239,79 @@ DIAG_LEVEL_MAP: dict[int, tuple[str, str]] = {
 
 
 class DiagnosticsProcessor():
+    """
+    Show every diagnostic of EasyNav: the last status of each name, whoever wrote it.
+
+    'diagnostics' has several writers (sensors, planner, localizer, recovery), each with
+    the statuses it knows: a message never replaces what the others said.
+    """
+
+    # A status nobody repeated for this long is shown as old (writers repeat theirs).
+    OLD_AFTER = 5.0
 
     def __init__(self, node, callback):
         self.node = node
+        self.callback = callback
+        # name -> (status, when it arrived, by time.monotonic())
+        self.statuses: dict = {}
         self.diagnostics_sub = node.create_subscription(
             DiagnosticArray,
             'diagnostics',
-            callback,
+            self._on_message,
             10)
 
         self.diagnostics_sub
 
+    def _on_message(self, msg: DiagnosticArray) -> None:
+        self.merge(msg)
+        if self.callback:
+            self.callback(msg)
+
+    def merge(self, msg: DiagnosticArray, now: float | None = None) -> None:
+        """Keep the statuses of `msg`, each in the place of the one with its name."""
+        now = time.monotonic() if now is None else now
+        for status in msg.status:
+            self.statuses[status.name] = (status, now)
+
+    def text(self, now: float | None = None) -> str:
+        """Render every status known: the worst first, then by name."""
+        return self.render(self.statuses, time.monotonic() if now is None else now)
+
     @staticmethod
-    def msg2text(msg: DiagnosticArray) -> str:
-        if not msg.status:
+    def status2text(status: DiagnosticStatus, age: float | None = None) -> str:
+        label, color = DIAG_LEVEL_MAP.get(status.level, (str(status.level), 'white'))
+        hw = f' ({status.hardware_id})' if status.hardware_id else ''
+        values = ''
+        if status.values:
+            values = ' {' + ', '.join(f'{v.key}={v.value}' for v in status.values) + '}'
+        # Only the severity label is markup: ROS text may contain brackets.
+        text = escape(f'[{status.name}]{hw}: {status.message}{values}')
+        old = f' [dim](last said {age:.0f} s ago)[/dim]' if age is not None else ''
+        return f'[{color}]{label}[/{color}] {text}{old}'
+
+    @classmethod
+    def render(cls, statuses: dict, now: float | None = None) -> str:
+        if not statuses:
             return 'No diagnostics yet…'
 
+        def level_of(status) -> int:
+            level = status.level
+            return level if isinstance(level, int) else int.from_bytes(level, 'little')
+
         lines = []
-        for status in msg.status:
-            label, color = DIAG_LEVEL_MAP.get(status.level, (str(status.level), 'white'))
-            hw = f' ({status.hardware_id})' if status.hardware_id else ''
-            values = ''
-            if status.values:
-                values = ' {' + ', '.join(f'{v.key}={v.value}' for v in status.values) + '}'
-            # Only the severity label is markup: ROS text may contain brackets.
-            text = escape(f'[{status.name}]{hw}: {status.message}{values}')
-            lines.append(f'[{color}]{label}[/{color}] {text}')
+        for name in sorted(statuses, key=lambda n: (-level_of(statuses[n][0]), n)):
+            status, when = statuses[name]
+            age = None if now is None else now - when
+            lines.append(cls.status2text(
+                status, age if age is not None and age > cls.OLD_AFTER else None))
         return '\n'.join(lines)
+
+    @classmethod
+    def msg2text(cls, msg: DiagnosticArray) -> str:
+        """Render the statuses of one message alone."""
+        if not msg.status:
+            return 'No diagnostics yet…'
+        return '\n'.join(cls.status2text(status) for status in msg.status)
 
     def destroy(self):
         self.node.destroy_subscription(self.diagnostics_sub)
@@ -329,31 +376,29 @@ def _crom_program() -> str | None:
     return None
 
 
-class TraceStats:
+class CromAsker:
     """
-    Tell what each step and span of EasyNav took, as `crom trace stats --json` says.
+    Ask the `crom` command something again and again, in a thread of its own.
 
-    CROM traces every step of every component and the spans inside them (each plugin's
-    update, each costmap filter). Asked in a thread of its own, once a second, over the
-    last `window` seconds, so the screen never waits for it. Only the spans of the
-    components in `namespace` (all of them for '/').
+    The screen never waits for it: it shows what `latest()` gives, the last answer read.
+    A subclass says what is asked and what is made of the answer, in `poll()`.
     """
 
-    def __init__(self, namespace: str = '/', window: float = 2.0, period: float = 1.0):
+    def __init__(self, namespace: str = '/', period: float = 1.0):
         self.namespace = namespace.rstrip('/') if namespace not in ('', '/') else ''
-        self.window = window
         self.period = period
         self.program = _crom_program()
         self.error: str | None = (
             None if self.program else 'crom not found: source the workspace of CROM')
-        self._rows = None
+        self._value = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
 
     def start(self) -> None:
         if self._thread is None and self.program:
-            self._thread = threading.Thread(target=self._loop, name='trace_stats', daemon=True)
+            self._thread = threading.Thread(
+                target=self._loop, name=type(self).__name__, daemon=True)
             self._thread.start()
 
     def stop(self) -> None:
@@ -361,36 +406,60 @@ class TraceStats:
 
     def _loop(self) -> None:
         while not self._stop.is_set():
-            rows = self.poll()
+            value = self.poll()
             with self._lock:
-                self._rows = rows
+                self._value = value
             self._stop.wait(self.period)
 
     def latest(self):
-        """Return the last rows read; None before the first answer."""
+        """Return the last answer read; None before the first."""
         with self._lock:
-            return self._rows
+            return self._value
+
+    def ask(self, *arguments: str) -> str | None:
+        """Run `crom <arguments>` now and give what it wrote; None (and `error`) if it failed."""
+        if not self.program:
+            return None
+        what = 'crom ' + ' '.join(arguments[:2])
+        try:
+            done = subprocess.run(
+                [self.program, *arguments], capture_output=True, text=True, timeout=5.0)
+        except (OSError, subprocess.SubprocessError) as e:
+            self.error = f'{what}: {e}'
+            return None
+        if done.returncode != 0:
+            self.error = (done.stderr or done.stdout).strip() or f'{what} failed'
+            return None
+        self.error = None
+        return done.stdout
+
+    def poll(self):
+        raise NotImplementedError
+
+
+class TraceStats(CromAsker):
+    """
+    Tell what each step and span of EasyNav took, as `crom trace stats --json` says.
+
+    CROM traces every step of every component and the spans inside them (each plugin's
+    update, each costmap filter). Asked once a second, over the last `window` seconds.
+    Only the spans of the components in `namespace` (all of them for '/').
+    """
+
+    def __init__(self, namespace: str = '/', window: float = 2.0, period: float = 1.0):
+        super().__init__(namespace, period)
+        self.window = window
 
     def poll(self):
         """Ask `crom` now (it does not wait: it reads what the components kept)."""
-        if not self.program:
+        answer = self.ask('trace', 'stats', '--json', '--seconds', str(self.window))
+        if answer is None:
             return []
         try:
-            done = subprocess.run(
-                [self.program, 'trace', 'stats', '--json', '--seconds', str(self.window)],
-                capture_output=True, text=True, timeout=5.0)
-        except (OSError, subprocess.SubprocessError) as e:
-            self.error = f'crom trace stats: {e}'
-            return []
-        if done.returncode != 0:
-            self.error = (done.stderr or done.stdout).strip() or 'crom trace stats failed'
-            return []
-        try:
-            spans = json.loads(done.stdout)
+            spans = json.loads(answer)
         except ValueError as e:
             self.error = f'crom trace stats: not JSON ({e})'
             return []
-        self.error = None
         return self.of_namespace(spans, self.namespace)
 
     @staticmethod
@@ -430,6 +499,51 @@ class TraceStats:
         return '\n'.join(lines)
 
 
+# ---------- How each component runs, as CROM counts it ----------
+
+class CromPs(CromAsker):
+    """
+    Tell how each component of EasyNav runs, as `crom ps` says.
+
+    One line per component and per cycle of it: its state, its rate, the steps it made,
+    the ones held by a contract, late or skipped, how long a step takes, and whether it
+    runs in real time. What the rate monitor and the real-time diagnostics said before.
+    """
+
+    def poll(self):
+        answer = self.ask('ps')
+        if answer is None:
+            return ''
+        return self.of_namespace(answer, self.namespace)
+
+    @staticmethod
+    def of_namespace(table: str, namespace: str) -> str:
+        """Return the heading and the lines of the components in `namespace` ('' for all)."""
+        lines = table.splitlines()
+        if not namespace or not lines:
+            return table.rstrip('\n')
+        kept = [lines[0]]
+        mine = False
+        for line in lines[1:]:
+            if line[:1].isspace():
+                # A line that goes on with the component above.
+                if mine:
+                    kept.append(line)
+                continue
+            mine = line.startswith(namespace + '/')
+            if mine:
+                kept.append(line)
+        return '\n'.join(kept)
+
+    @staticmethod
+    def text(table: str | None, error: str | None = None) -> str:
+        if error:
+            return error
+        if not table:
+            return 'Nothing runs yet'
+        return table
+
+
 # ---------- What was the NavState: every "<topic>/stringview" ----------
 
 STRINGVIEW_SUFFIX = '/stringview'
@@ -467,14 +581,22 @@ class StringViewsProcessor:
             self.callback()
 
     @staticmethod
-    def render(texts: dict) -> str:
-        """Render every view, in the order of the names of their topics."""
+    def render(texts: dict, markup: bool = True) -> str:
+        """
+        Render every view, in the order of the names of their topics.
+
+        With `markup`, for a screen that takes it (the names in bold, the text escaped);
+        without, the text as it is, for a terminal.
+        """
         if not texts:
             return 'Waiting for "<topic>/stringview" topics…'
         blocks = []
         for topic in sorted(texts):
-            blocks.append(f'[b]{escape(topic[:-len(STRINGVIEW_SUFFIX)])}[/b]\n'
-                          f'{escape(texts[topic])}')
+            name = topic[:-len(STRINGVIEW_SUFFIX)]
+            if markup:
+                blocks.append(f'[b]{escape(name)}[/b]\n{escape(texts[topic])}')
+            else:
+                blocks.append(f'{name}\n{texts[topic]}')
         return '\n\n'.join(blocks)
 
     def destroy(self) -> None:
