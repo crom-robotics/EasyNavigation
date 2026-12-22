@@ -13,16 +13,14 @@
 // limitations under the License.
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <iterator>
-#include <utility>
+#include <string>
 
 #include "crom/diagnostic_msgs/msg/diagnostic_status.hpp"
-#include "crom/diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "crom/nav_msgs/msg/path.hpp"
 
-#include "easynav_common/Time.hpp"
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_planner/PlannerNode.hpp"
 
 namespace easynav
@@ -62,17 +60,13 @@ PlannerNode::on_configure()
 {
   if (!planner_.configure()) {return false;}
   diagnostics_.emplace(*this);
-  plan_.emplace(
-    connect_out<crom::nav_msgs::msg::Path>("plan",
-      // Bounded and reserved whole: the real-time controller reads it (D-85).
-      crom::Options::with_capacity(kPlanCapacity).as_fixed()));
   return true;
 }
 
 bool
 PlannerNode::on_cleanup()
 {
-  plan_.reset();
+  // The path stays in the navigation state: who reads it keeps the last one.
   diagnostics_.reset();
   planner_.release();
   return true;
@@ -81,49 +75,29 @@ PlannerNode::on_cleanup()
 void
 PlannerNode::cycle(crom::Cycle & cycle)
 {
+  NavState & nav_state = nav_state_.begin();
   auto planner_method = planner_.get();
   if (planner_method == nullptr) {return;}
 
-  planner_method->internal_update(cycle);
-  if (auto path = planner_method->take_path()) {
-    give(std::move(*path));
-  }
+  planner_method->internal_update(cycle, nav_state);
+  check_path(nav_state, cycle.now());
   if (diagnostics_) {
+    // Again every second, for who arrives later.
     diagnostics_->publish(cycle.now());
   }
 }
 
 void
-PlannerNode::give(crom::nav_msgs::msg::Path path)
-{
-  check_path(path);
-  publish(path);
-}
-
-void
-PlannerNode::publish(const crom::nav_msgs::msg::Path & path)
-{
-  if (!plan_) {return;}
-  try {
-    plan_->set(path);
-  } catch (const crom::Error & e) {
-    // The previous path must not stay as if it were current: nothing to follow.
-    static crom::Throttle rarely(std::chrono::seconds(1));
-    if (rarely()) {
-      error(
-        "Path of %zu poses not published on /plan (%s): controllers stop", path.poses.size(),
-          e.what());
-    }
-    crom::nav_msgs::msg::Path empty;
-    empty.header = path.header;
-    plan_->set(empty);
-  }
-}
-
-void
-PlannerNode::check_path(crom::nav_msgs::msg::Path & path)
+PlannerNode::check_path(NavState & nav_state, crom::Time now)
 {
   using crom::diagnostic_msgs::msg::DiagnosticStatus;
+  using crom::nav_msgs::msg::Path;
+  static const std::string path_key = "path";
+  static const std::string diagnostic_key = "diagnostics.path";
+  static const std::string diagnostics_group = "diagnostics";
+  if (!nav_state.has(path_key)) {return;}
+
+  const Path & path = nav_state.get<Path>(path_key);
   const bool finite = std::all_of(
     path.poses.begin(), path.poses.end(), [](const crom::geometry_msgs::msg::PoseStamped & p) {
       const auto & q = p.pose;
@@ -133,7 +107,10 @@ PlannerNode::check_path(crom::nav_msgs::msg::Path & path)
       return std::all_of(std::begin(values), std::end(values), is_finite);
     });
   if (!finite) {
-    path.poses.clear();  // Nothing to follow: controllers stop.
+    // Nothing to follow: controllers stop. A new value: the one set is never changed.
+    Path empty;
+    empty.header = path.header;
+    nav_state.set(path_key, empty);
   }
 
   // Nothing to report until something goes wrong; then, only changes.
@@ -151,10 +128,11 @@ PlannerNode::check_path(crom::nav_msgs::msg::Path & path)
     status.message = "The planner produced a non-finite path: discarded";
     error(status.message);
   }
+  nav_state.set(diagnostic_key, status);
+  nav_state.add_to_group(diagnostics_group, diagnostic_key);
   if (diagnostics_) {
-    // Sent now; the cycle sends it again every second, for who arrives later.
     diagnostics_->report(status);
-    diagnostics_->publish(now());
+    diagnostics_->publish(now);
   }
 }
 
