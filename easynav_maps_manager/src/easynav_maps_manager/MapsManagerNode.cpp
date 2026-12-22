@@ -55,6 +55,7 @@ MapsManagerNode::on_configure()
 bool
 MapsManagerNode::on_cleanup()
 {
+  // The maps stay in the navigation state: who reads them keeps the last ones.
   maps_managers_.release();
   return true;
 }
@@ -62,9 +63,10 @@ MapsManagerNode::on_cleanup()
 void
 MapsManagerNode::cycle(crom::Cycle & cycle)
 {
+  NavState & nav_state = nav_state_.begin();
   // get_all() returns a copy, so the plugins stay alive for the whole cycle.
   for (auto & map_manager : maps_managers_.get_all()) {
-    map_manager->internal_update(cycle);
+    map_manager->internal_update(cycle, nav_state);
   }
 }
 

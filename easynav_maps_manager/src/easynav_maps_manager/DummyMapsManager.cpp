@@ -28,8 +28,7 @@ void DummyMapsManager::on_initialize()
 }
 
 void
-DummyMapsManager::update(
-  [[maybe_unused]] crom::Cycle & cycle)
+DummyMapsManager::update([[maybe_unused]] NavState & nav_state)
 {
   // Busy wait to simulate processing time
   namespace chr = std::chrono;

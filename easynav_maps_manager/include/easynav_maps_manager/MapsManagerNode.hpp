@@ -18,8 +18,8 @@
 #ifndef EASYNAV_MAPS_MANAGER__MAPSMANAGERNODE_HPP_
 #define EASYNAV_MAPS_MANAGER__MAPSMANAGERNODE_HPP_
 
-#include <optional>
-
+#include "easynav_common/NodeNavState.hpp"
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/MapsManagerBase.hpp"
 #include "easynav_core/Transitions.hpp"
 #include "easynav_core/PluginSwitcher.hpp"
@@ -33,7 +33,8 @@ namespace easynav
  *
  * It loads the maps manager plugins "map_types" names ("<name>.plugin" is the class of each)
  * and runs every one of them, in that order, in each cycle of its stage. The rate of the
- * stage is the highest "<name>.freq" of them.
+ * stage is the highest "<name>.freq" of them. The plugins leave their maps in the navigation
+ * state: "map", and others of their own.
  */
 class MapsManagerNode : public crom::Component
 {
@@ -52,6 +53,13 @@ public:
   /// (Hz). Known from the parameters before the plugins are loaded: the rate of its stage.
   [[nodiscard]] double get_frequency() const {return maps_managers_.frequency("freq");}
 
+  /// @brief Makes `state` the navigation state it works on: the one of the whole system.
+  /// Before it is configured.
+  void use_nav_state(const NavState & state) {nav_state_.use(state);}
+
+  /// @brief Its views of the navigation state: one per cycle, written as "maps_manager_node".
+  [[nodiscard]] NodeNavState & nav_state() {return nav_state_;}
+
   /// @brief One cycle: every maps manager updates its maps.
   void cycle(crom::Cycle & cycle);
 
@@ -61,6 +69,9 @@ protected:
 
 private:
   PluginSwitcher<MapsManagerBase> maps_managers_;
+
+  // Outlives the plugins: the maps are there after a configure again.
+  NodeNavState nav_state_ {"maps_manager_node"};
 };
 
 }  // namespace easynav
