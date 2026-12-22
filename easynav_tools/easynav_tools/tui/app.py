@@ -35,7 +35,7 @@ from ..controller.ros_controllers import (
     EasyNavControlProcessor,
     GoalManagerInfoProcessor,
     MitigationProcessor,
-    StringViewsProcessor,
+    NavStateProcessor,
     TraceStats,
     TwistProcessor,
     TwistStampedProcessor,
@@ -198,6 +198,7 @@ class EasyNavTabbedApp(App):
         self.navstate_enabled = True
         self.timestats_enabled = True
         self._last_diagnostics_text: Text | str = ''
+        self._last_navstate_text: Text | str = ''
         self._last_timestats_text: Text | str = ''
 
         # Cached last twist texts
@@ -208,9 +209,8 @@ class EasyNavTabbedApp(App):
         # "-r __ns:=..." the TUI was launched with: only that EasyNav's spans are shown.
         self.trace_stats = TraceStats(namespace=self.node.get_namespace())
 
-        # What was the NavState: every "<topic>/stringview", in the order of the topics.
+        # The NavState: the text EasyNav writes on 'easynav_navstate' while it is read.
         self.st_navstate: Static | None = None
-        self.stringviews = StringViewsProcessor(self.node, self._update_navstate)
 
         # How each component runs (rates, held, late and skipped cycles), as CROM counts it.
         self.page_crom: Static | None = None
@@ -285,8 +285,7 @@ class EasyNavTabbedApp(App):
 
                     # RIGHT column: NavState, then Time stats
                     with Vertical(id='right_col'):
-                        # NavState (switch inside border): the text of every topic of what
-                        # was the NavState, and of whatever else writes a "stringview".
+                        # NavState (switch inside border): every key and its value
                         with Vertical(id='navstate_block', classes='titled'):
                             with Vertical(id='navstate_wrap', classes='box'):
                                 with Horizontal(classes='hdr'):
@@ -294,8 +293,8 @@ class EasyNavTabbedApp(App):
                                     yield Static('', classes='spacer')
                                     yield Switch(value=True, id='sw_navstate')
                                 with VerticalScroll(id='navstate_scroll'):
-                                    self.st_navstate = Static(
-                                        StringViewsProcessor.render({}), markup=True)
+                                    self._last_navstate_text = self._render_navstate(None)
+                                    self.st_navstate = Static(self._last_navstate_text)
                                     yield self.st_navstate
 
                         # Time stats (switch inside border)
@@ -340,9 +339,9 @@ class EasyNavTabbedApp(App):
         # Time stats: from `crom trace stats`, asked in a thread of its own once a second
         self.trace_stats.start()
         self.set_interval(1.0, self._poll_time_stats_log)
-        # NavState: new "<topic>/stringview" topics are looked for once a second
-        self.stringviews.discover()
-        self.set_interval(1.0, self.stringviews.discover)
+        # create NavState sub if switch is ON
+        if self.query_one('#sw_navstate', Switch).value:
+            self.subs['navstate'] = NavStateProcessor(self.node, self.navstate_callback)
         # Diagnostics: again once a second, so that what nobody repeats is seen to be old
         self.set_interval(1.0, self._update_diagnostics)
         # CROM: `crom ps`, asked in a thread of its own once a second
@@ -374,10 +373,6 @@ class EasyNavTabbedApp(App):
         self.query_one('#page_status', Container).display = which == 'status'
         self.query_one('#page_commanding', Static).display = which == 'commanding'
         self.query_one('#page_crom', VerticalScroll).display = which == 'crom'
-
-    def _update_navstate(self) -> None:
-        if self.st_navstate is not None and self.navstate_enabled:
-            self.st_navstate.update(StringViewsProcessor.render(self.stringviews.texts))
 
     def _update_diagnostics(self) -> None:
         processor = self.subs.get('diagnostics')
@@ -417,7 +412,7 @@ class EasyNavTabbedApp(App):
         elif event.switch.id == 'sw_mitigation':
             self.mitigation_enabled = event.value
             if event.value:
-                # ON: (re)create subscriber. Unlike Diagnostics there is no single
+                # ON: (re)create subscriber. Unlike Diagnostics/NavState there is no single
                 # "last text" to restore -- Mitigation is a running log, not a state snapshot --
                 # so it simply starts collecting new lines again.
                 self.subs['mitigation'] = MitigationProcessor(
@@ -434,11 +429,24 @@ class EasyNavTabbedApp(App):
                         pass
 
         elif event.switch.id == 'sw_navstate':
-            # The views are latched and cheap: they stay subscribed, only the panel empties.
             self.navstate_enabled = event.value
-            if self.st_navstate:
-                self.st_navstate.update(
-                    StringViewsProcessor.render(self.stringviews.texts) if event.value else '')
+            if event.value:
+                # ON: (re)create subscriber and restore last content
+                if 'navstate' not in self.subs:
+                    self.subs['navstate'] = NavStateProcessor(
+                        self.node, self.navstate_callback)
+                if self.st_navstate:
+                    self.st_navstate.update(self._last_navstate_text)
+            else:
+                # OFF: clear UI and destroy subscriber: EasyNav stops writing the text
+                if self.st_navstate:
+                    self.st_navstate.update('')
+                sub = self.subs.pop('navstate', None)
+                if sub is not None and hasattr(sub, 'destroy'):
+                    try:
+                        sub.destroy()
+                    except Exception:
+                        pass
 
         elif event.switch.id == 'sw_timestats':
             self.timestats_enabled = event.value
@@ -455,6 +463,14 @@ class EasyNavTabbedApp(App):
         except (KeyboardInterrupt, ExternalShutdownException):
             pass
 
+    def set_navstate_text(self, text: str | None) -> None:
+        self._last_navstate_text = self._render_navstate(text)
+        if self.st_navstate is not None:
+            if self.navstate_enabled:
+                self.st_navstate.update(self._last_navstate_text)
+            else:
+                self.st_navstate.update('')
+
     def set_time_stats_rows(self, rows) -> None:
         table = self._render_time_stats_table(rows, self.trace_stats.error)
         self._last_timestats_text = table
@@ -465,6 +481,11 @@ class EasyNavTabbedApp(App):
                 self.st_timestats.update('')
 
     # ---------- Formatting helpers ----------
+
+    @staticmethod
+    def _render_navstate(text: str | None) -> Text:
+        # A Text, never markup: the values name frames in brackets ("[map]").
+        return Text(NavStateProcessor.render(text))
 
     @staticmethod
     def _render_time_stats_table(rows, error=None) -> Text:
@@ -500,6 +521,9 @@ class EasyNavTabbedApp(App):
     def twist_stamped_callback(self, msg) -> None:
         self._last_twiststamped_text = TwistStampedProcessor.msg2text(msg)
         self._update_twist_box()
+
+    def navstate_callback(self, msg) -> None:
+        self.set_navstate_text(NavStateProcessor.msg2text(msg))
 
     def diagnostics_callback(self, msg) -> None:
         # Every status known, not only those of this message: each writer says its own.

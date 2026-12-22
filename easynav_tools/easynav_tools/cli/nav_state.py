@@ -21,42 +21,45 @@ from rclpy.executors import ExternalShutdownException
 from ros2cli.node.strategy import add_arguments, NodeStrategy
 from ros2cli.verb import VerbExtension
 
-from ..controller.ros_controllers import StringViewsProcessor
+from ..controller.ros_controllers import NavStateProcessor
 
 
 class NavStateVerb(VerbExtension):
-    """Print what EasyNav knows (every "<topic>/stringview") for a given duration."""
+    """Print NavState for a given duration."""
 
     def add_arguments(self, parser, cli_name):
         add_arguments(parser)
         parser.add_argument('--duration', type=float, default=5000.0, help='Seconds to run')
 
     @staticmethod
-    def show(texts: dict) -> None:
-        # As it is: the texts name frames in brackets, which are not markup.
+    def show(text: str | None) -> None:
+        # As it is: the values name frames in brackets, which are not markup.
         sys.stdout.write('\033[1;1H\033[J')
         sys.stdout.write('EasyNav NavState:\n\n')
-        sys.stdout.write(StringViewsProcessor.render(texts, markup=False))
+        sys.stdout.write(NavStateProcessor.render(text))
         sys.stdout.flush()
+
+    def navstate_callback(self, msg):
+        self.show(NavStateProcessor.msg2text(msg))
 
     def main(self, *, args):
         with NodeStrategy(args) as node:
+            navstate_sub = None
             try:
-                views = StringViewsProcessor(node, lambda: self.show(views.texts))
-                self.show(views.texts)
+                navstate_sub = NavStateProcessor(node, self.navstate_callback)
+                # Until EasyNav writes: said, not a blank screen.
+                self.show(navstate_sub.text)
 
                 t_end = time.time() + args.duration
-                next_discovery = 0.0
                 while time.time() < t_end:
-                    # The views appear as EasyNav configures: looked for once a second.
-                    if time.time() >= next_discovery:
-                        views.discover()
-                        next_discovery = time.time() + 1.0
                     rclpy.spin_once(node, timeout_sec=0.1)
 
             except (KeyboardInterrupt, ExternalShutdownException):
                 pass
             finally:
+                # No reader left: EasyNav stops making the text.
+                if navstate_sub is not None:
+                    navstate_sub.destroy()
                 sys.stdout.write('\n')
                 sys.stdout.flush()
             return 0

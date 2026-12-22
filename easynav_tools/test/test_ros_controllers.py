@@ -30,13 +30,14 @@ from easynav_tools.controller.ros_controllers import (
     DiagnosticsProcessor,
     EasyNavControlProcessor,
     GoalManagerInfoProcessor,
-    StringViewsProcessor,
+    NavStateProcessor,
     TraceStats,
     TwistProcessor,
     TwistStampedProcessor,
 )
 from geometry_msgs.msg import Pose, PoseStamped, Quaternion, Twist, TwistStamped
 from nav_msgs.msg import Goals
+from std_msgs.msg import String
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -461,33 +462,131 @@ def test_trace_stats_asks_crom_and_tells_when_it_cannot(tmp_path):
 
 
 # ─────────────────────────────────────────────────────────────────────
-# StringViewsProcessor: what was the NavState
+# NavStateProcessor: the text of 'easynav_navstate'
 # ─────────────────────────────────────────────────────────────────────
 
-def test_stringviews_in_the_order_of_their_topics():
-    text = StringViewsProcessor.render({
-        '/plan/stringview': 'Path with 3 poses',
-        '/goals/stringview': 'Goals 1 with :',
-        '/odometry/filtered/stringview': 'Odometry with pose: (x: 1.000)',
-    })
-    order = [text.index(name) for name in (
-        '[b]/goals[/b]', '[b]/odometry/filtered[/b]', '[b]/plan[/b]')]
-    assert order == sorted(order)
-    assert 'Path with 3 poses' in text
+class _FakeNode:
+    """Keeps what was subscribed and destroyed, without a graph."""
+
+    def __init__(self):
+        self.subscriptions = []
+        self.destroyed = []
+
+    def create_subscription(self, msg_type, topic, callback, qos):
+        sub = {'type': msg_type, 'topic': topic, 'callback': callback, 'qos': qos}
+        self.subscriptions.append(sub)
+        return sub
+
+    def destroy_subscription(self, sub):
+        self.destroyed.append(sub)
 
 
-def test_stringviews_text_is_not_taken_as_markup():
-    text = StringViewsProcessor.render({'/x/stringview': 'in frame [map]'})
-    assert 'in frame \\[map]' in text
+# What debug_string() of the NavState writes: "key = value" lines sorted by key.
+NAVSTATE_TEXT = (
+    'cmd_vel = <geometry_msgs::msg::TwistStamped>\n'
+    'goals = Goals 2 in frame [map]:\n'
+    '  0: (1.000, 2.000, 0.000)\n'
+    '  1: (3.000, 4.000, 1.571)\n'
+    'navigation_state = 1\n'
+    'robot_pose = Odometry with pose: (x: 1.000, y: 2.000, yaw: 0.500) in [map]\n'
+)
 
 
-def test_stringviews_says_it_waits_when_there_are_none():
-    assert 'stringview' in StringViewsProcessor.render({})
+def test_navstate_msg2text_is_the_text_of_the_message():
+    assert NavStateProcessor.msg2text(String(data=NAVSTATE_TEXT)) == NAVSTATE_TEXT
+    assert NavStateProcessor.msg2text(String()) == ''
 
 
-def test_stringviews_for_a_terminal_keeps_the_text_as_it_is():
-    text = StringViewsProcessor.render({'/x/stringview': 'in frame [map]'}, markup=False)
-    assert text == '/x\nin frame [map]'
+def test_navstate_subscribes_to_the_one_topic_in_the_namespace_of_the_node():
+    node = _FakeNode()
+    NavStateProcessor(node, lambda msg: None)
+    assert len(node.subscriptions) == 1
+    sub = node.subscriptions[0]
+    # Relative: in the namespace of EasyNav, where the tool was sent with __ns.
+    assert sub['topic'] == 'easynav_navstate'
+    assert sub['type'] is String
+
+
+def test_navstate_no_text_before_the_first_message():
+    processor = NavStateProcessor(_FakeNode(), None)
+    assert processor.text is None
+    assert NavStateProcessor.render(processor.text) == NavStateProcessor.WAITING
+    assert 'easynav_navstate' in NavStateProcessor.WAITING
+
+
+def test_navstate_keeps_the_last_text_and_tells_its_callback():
+    node = _FakeNode()
+    seen = []
+    processor = NavStateProcessor(node, seen.append)
+    deliver = node.subscriptions[0]['callback']
+    first, second = String(data='a = 1\n'), String(data='b = 2\n')
+    deliver(first)
+    assert processor.text == 'a = 1\n' and seen == [first]
+    deliver(second)
+    # The new text takes the place of the previous: nothing of it stays.
+    assert processor.text == 'b = 2\n' and seen == [first, second]
+    assert 'a = 1' not in NavStateProcessor.render(processor.text)
+
+
+def test_navstate_without_a_callback_still_keeps_the_text():
+    node = _FakeNode()
+    processor = NavStateProcessor(node)
+    node.subscriptions[0]['callback'](String(data='a = 1\n'))
+    assert processor.text == 'a = 1\n'
+
+
+def test_navstate_an_empty_text_is_said_not_shown_as_nothing():
+    for empty in ('', '\n', '  \n\n'):
+        assert NavStateProcessor.render(empty) == NavStateProcessor.EMPTY, repr(empty)
+    assert NavStateProcessor.EMPTY != NavStateProcessor.WAITING
+
+
+def test_navstate_one_key():
+    assert NavStateProcessor.render('navigation_state = 0\n') == 'navigation_state = 0'
+
+
+def test_navstate_many_keys_stay_in_the_order_they_came():
+    text = ''.join(f'key_{i:03d} = {i}\n' for i in range(200))
+    lines = NavStateProcessor.render(text).split('\n')
+    assert len(lines) == 200
+    assert lines == sorted(lines)
+    assert lines[0] == 'key_000 = 0' and lines[-1] == 'key_199 = 199'
+
+
+def test_navstate_multi_line_values_keep_their_lines_and_indentation():
+    lines = NavStateProcessor.render(NAVSTATE_TEXT).split('\n')
+    at = lines.index('goals = Goals 2 in frame [map]:')
+    assert lines[at + 1] == '  0: (1.000, 2.000, 0.000)'
+    assert lines[at + 2] == '  1: (3.000, 4.000, 1.571)'
+    assert lines[at + 3] == 'navigation_state = 1'
+
+
+def test_navstate_text_is_kept_as_it_is_brackets_and_all():
+    text = 'frame = [map]\nodd = [red]x[/red] [/] [b \\[ é ñ → \\\nt = <std::vector<int>>\n'
+    assert NavStateProcessor.render(text) == text[:-1]
+    # A key whose type has no printer shows as its type.
+    assert '<geometry_msgs::msg::TwistStamped>' in NavStateProcessor.render(NAVSTATE_TEXT)
+
+
+def test_navstate_only_the_ending_new_lines_are_dropped():
+    assert NavStateProcessor.render('\n  a = 1\n\nb = 2\n\n\n') == '\n  a = 1\n\nb = 2'
+    assert NavStateProcessor.render('a = 1') == 'a = 1'
+
+
+def test_navstate_a_very_long_text_is_not_cut():
+    text = ''.join(f'key_{i:06d} = ' + 'x' * 90 + '\n' for i in range(20000))
+    assert len(text) > 2_000_000
+    assert NavStateProcessor.render(text) == text[:-1]
+    one_line = 'k = ' + 'y' * 1_000_000
+    assert NavStateProcessor.render(one_line) == one_line
+
+
+def test_navstate_destroy_stops_reading():
+    node = _FakeNode()
+    processor = NavStateProcessor(node, None)
+    processor.destroy()
+    # Without a reader EasyNav stops making the text.
+    assert node.destroyed == [node.subscriptions[0]]
 
 
 # ─────────────────────────────────────────────────────────────────────

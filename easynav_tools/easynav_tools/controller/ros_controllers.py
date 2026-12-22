@@ -27,8 +27,6 @@ from geometry_msgs.msg import Twist, TwistStamped
 
 from rcl_interfaces.msg import Log
 
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-
 from rich.markup import escape
 
 from std_msgs.msg import String
@@ -227,6 +225,52 @@ class GoalManagerInfoProcessor():
             first_goal_line = 'First goal: —'
 
         return '\n'.join([status_line, pos_line, ang_line, goals_line, first_goal_line])
+
+
+class NavStateProcessor():
+    """
+    Show the navigation state of EasyNav: the text of 'easynav_navstate'.
+
+    EasyNav writes there every key of its NavState and its value, one per line and sorted
+    by key, only while somebody reads it: destroy() stops that reading.
+    """
+
+    WAITING = 'Waiting for "easynav_navstate"…'
+    EMPTY = 'NavState is empty'
+
+    def __init__(self, node, callback=None):
+        self.node = node
+        self.callback = callback
+        # The last text read; None before the first.
+        self.text: str | None = None
+        self.navstate_sub = node.create_subscription(
+            String,
+            'easynav_navstate',
+            self._on_message,
+            10)
+
+        self.navstate_sub
+
+    def _on_message(self, msg: String) -> None:
+        self.text = msg.data
+        if self.callback:
+            self.callback(msg)
+
+    @staticmethod
+    def msg2text(msg: String) -> str:
+        return msg.data
+
+    @classmethod
+    def render(cls, text: str | None) -> str:
+        """Give what a person reads: the text as it is, or why there is none."""
+        if text is None:
+            return cls.WAITING
+        if not text.strip():
+            return cls.EMPTY
+        return text.rstrip('\n')
+
+    def destroy(self):
+        self.node.destroy_subscription(self.navstate_sub)
 
 
 # Mapping of DiagnosticStatus.level (uint8) to (label, color)
@@ -554,64 +598,3 @@ class CromPs(CromAsker):
         if not table:
             return 'Nothing runs yet'
         return table
-
-
-# ---------- What was the NavState: every "<topic>/stringview" ----------
-
-STRINGVIEW_SUFFIX = '/stringview'
-
-
-class StringViewsProcessor:
-    """
-    Show the text of what EasyNav knows: every topic that ends in "/stringview".
-
-    EasyNav writes on "<topic>/stringview" what each of its topics says (what the NavState
-    printers said), latched and only while somebody reads it. They are found as they appear
-    and shown in the order of their names.
-    """
-
-    def __init__(self, node, callback=None):
-        self.node = node
-        self.callback = callback
-        self.texts: dict[str, str] = {}
-        self.subs = {}
-        self.qos = QoSProfile(
-            depth=1, reliability=ReliabilityPolicy.RELIABLE,
-            durability=DurabilityPolicy.TRANSIENT_LOCAL)
-
-    def discover(self) -> None:
-        """Subscribe to the views that appeared since the last call."""
-        for name, types in self.node.get_topic_names_and_types():
-            if name.endswith(STRINGVIEW_SUFFIX) and name not in self.subs and \
-                    'std_msgs/msg/String' in types:
-                self.subs[name] = self.node.create_subscription(
-                    String, name, lambda msg, topic=name: self._on_text(topic, msg), self.qos)
-
-    def _on_text(self, topic: str, msg: String) -> None:
-        self.texts[topic] = msg.data
-        if self.callback:
-            self.callback()
-
-    @staticmethod
-    def render(texts: dict, markup: bool = True) -> str:
-        """
-        Render every view, in the order of the names of their topics.
-
-        With `markup`, for a screen that takes it (the names in bold, the text escaped);
-        without, the text as it is, for a terminal.
-        """
-        if not texts:
-            return 'Waiting for "<topic>/stringview" topics…'
-        blocks = []
-        for topic in sorted(texts):
-            name = topic[:-len(STRINGVIEW_SUFFIX)]
-            if markup:
-                blocks.append(f'[b]{escape(name)}[/b]\n{escape(texts[topic])}')
-            else:
-                blocks.append(f'{name}\n{texts[topic]}')
-        return '\n\n'.join(blocks)
-
-    def destroy(self) -> None:
-        for sub in self.subs.values():
-            self.node.destroy_subscription(sub)
-        self.subs.clear()
