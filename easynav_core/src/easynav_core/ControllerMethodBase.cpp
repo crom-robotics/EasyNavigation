@@ -126,7 +126,17 @@ ControllerMethodBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_sta
     crom::geometry_msgs::msg::TwistStamped zero_speed;
     zero_speed.header.stamp = to_stamp(cycle.now());
     zero_speed.header.frame_id = get_tf_info().robot_frame;
-    nav_state.set("cmd_vel", zero_speed);
+    try {
+      nav_state.set("cmd_vel", zero_speed);
+    } catch (const std::exception & refused) {
+      // Failing safe must not fail: said, and the node's own timeout stops the robot.
+      static crom::Throttle seldom(1s);
+      if (seldom()) {
+        get_component().error(
+          "Controller [%s] could not leave a stop command: %s", get_plugin_name().c_str(),
+          refused.what());
+      }
+    }
   }
 }
 
