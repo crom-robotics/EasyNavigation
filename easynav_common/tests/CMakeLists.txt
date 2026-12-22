@@ -21,3 +21,6 @@ target_link_libraries(navstate_tests ${PROJECT_NAME})
 
 ament_add_gtest(textview_tests textview_tests.cpp)
 target_link_libraries(textview_tests ${PROJECT_NAME})
+
+ament_add_gtest(cycles_tests cycles_tests.cpp)
+target_link_libraries(cycles_tests ${PROJECT_NAME})
