@@ -562,7 +562,7 @@ SystemNode::make_abort_mailbox()
   abort_receiver_.reset();
   abort_sender_.reset();
   aborts_.reset();
-  aborts_.emplace("aborts", 8, crom::std_msgs::msg::String{}, 512);
+  aborts_.emplace("aborts", 8);
   abort_sender_.emplace(aborts_->sender());
   abort_receiver_.emplace(aborts_->receiver());
 }

@@ -1,0 +1,529 @@
+// Copyright 2026 Intelligent Robotics Lab
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/// \file
+/// \brief The navigation state: a typed blackboard the parts of EasyNav share, by key.
+
+#ifndef EASYNAV_COMMON__TYPES__NAVSTATE_HPP_
+#define EASYNAV_COMMON__TYPES__NAVSTATE_HPP_
+
+#include <cxxabi.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cstdlib>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <typeinfo>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "crom/crom.hpp"
+
+namespace easynav
+{
+
+/// \brief The name of a C++ type as people write it.
+inline std::string demangle(const char * name)
+{
+  int status = 0;
+  char * text = abi::__cxa_demangle(name, nullptr, nullptr, &status);
+  std::string out = (status == 0 && text != nullptr) ? text : name;
+  std::free(text);
+  return out;
+}
+
+/**
+ * @class NavState
+ * @brief The navigation state: values of any type, by key, shared by all the parts of
+ * EasyNav in one process.
+ *
+ * A NavState object is a view of a state. view() makes another view of the same state for
+ * a part (a node and one of its cycles): the views share the values, and each one keeps
+ * still, until its begin_cycle(), the values it has read, so that a step works on one
+ * coherent set whatever the other threads write meanwhile. A view is used by one thread.
+ *
+ * - A key has one type, that of its first set(), and one writer, the owner of the view
+ *   that first set it (unless allow_any_writer() opened it). Anything else throws.
+ * - get() of a key nobody set throws: ask has() first.
+ * - A value set is never changed afterwards: a new set() publishes a new one.
+ *
+ * Each key is a crom::Shared: reading never waits and never copies, and a writer in a
+ * real-time step allocates nothing once its key is warm. Only finding a key for the first
+ * time, and writing one, take a lock (a crom::Guarded: it inherits priority).
+ */
+class NavState
+{
+public:
+  /// @brief An empty state, and the view of nobody in particular.
+  NavState()
+  : state_(std::make_shared<State>())
+  {
+    register_basic_printers();
+  }
+
+  virtual ~NavState() = default;
+
+  // A view is moved, never copied: its readers are its own.
+  NavState(NavState &&) = default;
+  NavState & operator=(NavState &&) = default;
+
+  /// @brief Another view of this state, for `owner` (a node): what it sets is its own.
+  [[nodiscard]] NavState view(const std::string & owner) const
+  {
+    return NavState(state_, owner);
+  }
+
+  /// @brief Who this view writes as.
+  [[nodiscard]] const std::string & owner() const {return owner_;}
+
+  /// @brief Forgets the values this view keeps still: the next get() of each key gives its
+  /// latest value. At the start of every cycle of the part that owns the view.
+  void begin_cycle() {++cycle_;}
+
+  /// @brief Lets every view set `key`, not only the first that does. For the few keys that
+  /// are orders several parts give.
+  void allow_any_writer(const std::string & key)
+  {
+    state_->index.with([&](Index & index) {index.open.push_back(key);});
+  }
+
+  /// @brief Sets the value of `key`, by copy.
+  /// @throws std::runtime_error If the key has another type or another writer.
+  template<typename T>
+  void set(const std::string & key, const T & value)
+  {
+    entry_to_write<T>(key).publish(
+      [&](Slot<T> & slot) {
+        slot.pointer.reset();
+        if (slot.value) {
+          *slot.value = value;
+        } else {
+          slot.value.emplace(value);
+        }
+      });
+  }
+
+  /// @brief Sets the value of `key` to the object `value` points to, without a copy.
+  /// Whoever keeps the pointer must not change the object afterwards.
+  /// @throws std::runtime_error If the key has another type or another writer.
+  template<typename T>
+  void set(const std::string & key, const std::shared_ptr<T> value)
+  {
+    entry_to_write<std::remove_const_t<T>>(key).publish(
+      [&](Slot<std::remove_const_t<T>> & slot) {slot.pointer = value;});
+  }
+
+  /// @brief The value of `key`: the same one until begin_cycle(), whoever sets it meanwhile.
+  /// @throws std::runtime_error If nobody set the key, or its type is not `T`.
+  template<typename T>
+  const T & get(const std::string & key) const
+  {
+    return slot_of<T>(key, "get").get();
+  }
+
+  /// @brief A copy of the value of `key`.
+  /// @throws std::runtime_error As get().
+  template<typename T>
+  T get_safe(const std::string & key) const
+  {
+    return get<T>(key);
+  }
+
+  /// @brief The value of `key`, to keep beyond the cycle: the object it was set to by
+  /// pointer, or a copy of the value it was set to.
+  /// @throws std::runtime_error As get().
+  template<typename T>
+  std::shared_ptr<const T> get_ptr(const std::string & key) const
+  {
+    const Slot<T> & slot = slot_of<T>(key, "get_ptr");
+    return slot.pointer ? slot.pointer : std::make_shared<const T>(*slot.value);
+  }
+
+  /// @brief Whether somebody set `key`.
+  [[nodiscard]] bool has(const std::string & key) const
+  {
+    const Entry * entry = find(key);
+    return entry != nullptr && entry->set.load();
+  }
+
+  /// @brief The keys whose value is of type `T`, sorted.
+  template<typename T>
+  [[nodiscard]] std::vector<std::string> keys_of() const
+  {
+    std::vector<std::string> keys = state_->index.with(
+      [&](Index & index) {
+        std::vector<std::string> found;
+        for (const auto & [key, entry] : index.entries) {
+          if (entry->type == typeid(T).hash_code() && entry->set.load()) {found.push_back(key);}
+        }
+        return found;
+      });
+    std::sort(keys.begin(), keys.end());
+    return keys;
+  }
+
+  /// @brief Makes `group_key` the group of `keys`: get_group() gives their values together.
+  void set_group(const std::string & group_key, const std::vector<std::string> & keys)
+  {
+    state_->index.with([&](Index & index) {index.groups[group_key] = keys;});
+  }
+
+  /// @brief Adds `key` to the group `group_key` (made if missing). Nothing if it is there.
+  void add_to_group(const std::string & group_key, const std::string & key)
+  {
+    state_->index.with(
+      [&](Index & index) {
+        auto & members = index.groups[group_key];
+        if (std::find(members.begin(), members.end(), key) == members.end()) {
+          members.push_back(key);
+        }
+      });
+  }
+
+  /// @brief Whether there is a group `group_key`.
+  [[nodiscard]] bool has_group(const std::string & group_key) const
+  {
+    return state_->index.with(
+      [&](Index & index) {return index.groups.find(group_key) != index.groups.end();});
+  }
+
+  /// @brief The keys of the group `group_key`; none if there is no such group.
+  [[nodiscard]] std::vector<std::string> get_group_keys(const std::string & group_key) const
+  {
+    return state_->index.with(
+      [&](Index & index) {
+        const auto it = index.groups.find(group_key);
+        return it == index.groups.end() ? std::vector<std::string>() : it->second;
+      });
+  }
+
+  /// @brief The values of the keys of the group `group_key`, in its order.
+  /// @throws std::runtime_error If there is no such group, or as get() for one of its keys.
+  template<typename T>
+  std::vector<std::shared_ptr<const T>> get_group(const std::string & group_key) const
+  {
+    if (!has_group(group_key)) {
+      throw std::runtime_error("Group key not found in get_group: " + group_key);
+    }
+    std::vector<std::shared_ptr<const T>> values;
+    for (const std::string & key : get_group_keys(group_key)) {
+      values.push_back(get_ptr<T>(key));
+    }
+    return values;
+  }
+
+  /// @brief Says how values of type `T` are shown by debug_string().
+  template<typename T>
+  static void register_printer(std::function<std::string(const T &)> printer)
+  {
+    auto & registry = printer_registry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    registry.printers[typeid(T).hash_code()] = [printer](const void * value) {
+        return printer(*static_cast<const T *>(value));
+      };
+  }
+
+  /// @brief Every key and its value, one per line, sorted by key: with the printer of its
+  /// type if there is one, its type otherwise.
+  [[nodiscard]] std::string debug_string() const
+  {
+    std::vector<std::string> keys = state_->index.with(
+      [&](Index & index) {
+        std::vector<std::string> found;
+        found.reserve(index.entries.size());
+        for (const auto & [key, entry] : index.entries) {
+          if (entry->set.load()) {found.push_back(key);}
+        }
+        return found;
+      });
+    std::sort(keys.begin(), keys.end());
+    std::ostringstream out;
+    for (const std::string & key : keys) {
+      Seen & seen = seen_of(key);
+      Printer printer;
+      {
+        auto & registry = printer_registry();
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        const auto it = registry.printers.find(seen.entry->type);
+        if (it != registry.printers.end()) {printer = it->second;}
+      }
+      out << key << " = " <<
+        (printer ? printer(value_of(seen)) : "<" + seen.entry->type_name + ">") << "\n";
+    }
+    return out.str();
+  }
+
+  /// @brief The printers of the plain types: numbers, texts, lists of texts.
+  static void register_basic_printers()
+  {
+    static std::once_flag once;
+    std::call_once(
+      once, [] {
+        register_printer<int>([](const int & v) {return std::to_string(v);});
+        register_printer<float>([](const float & v) {return std::to_string(v);});
+        register_printer<double>([](const double & v) {return std::to_string(v);});
+        register_printer<std::string>([](const std::string & v) {return v;});
+        register_printer<bool>([](const bool & v) {return std::string(v ? "true" : "false");});
+        register_printer<char>([](const char & v) {return std::string(1, v);});
+        register_printer<std::vector<std::string>>(
+          [](const std::vector<std::string> & v) {
+            std::ostringstream out;
+            out << v.size() << " [";
+            for (std::size_t i = 0; i < v.size(); ++i) {
+              out << (i > 0 ? ", " : "") << v[i];
+            }
+            out << "]";
+            return out.str();
+          });
+      });
+  }
+
+private:
+  // What a key holds: a value of its own, or an object somebody else made.
+  template<typename T>
+  struct Slot
+  {
+    std::optional<T> value;
+    std::shared_ptr<const T> pointer;
+    [[nodiscard]] const T & get() const {return pointer ? *pointer : *value;}
+  };
+
+  // What a view uses to read a key: its own reader of the crom::Shared of the key.
+  struct Reader
+  {
+    virtual ~Reader() = default;
+    // The latest value (a Slot<T>), taken now and kept until the next call.
+    virtual const void * latest() = 0;
+    // The value inside a Slot<T>.
+    virtual const void * value(const void * slot) const = 0;
+  };
+
+  // A key: its type, its writer and the crom::Shared that holds its value.
+  struct Entry
+  {
+    virtual ~Entry() = default;
+    virtual std::unique_ptr<Reader> reader() = 0;
+    std::size_t type {0};
+    std::string type_name;
+    std::string writer;
+    std::atomic<bool> set {false};
+  };
+
+  template<typename T>
+  struct TypedReader : Reader
+  {
+    explicit TypedReader(crom::SharedReader<Slot<T>> reader)
+    : reader(std::move(reader)) {}
+    const void * latest() override {return reader.get();}
+    const void * value(const void * slot) const override
+    {
+      const Slot<T> * typed = static_cast<const Slot<T> *>(slot);
+      return &typed->get();
+    }
+    crom::SharedReader<Slot<T>> reader;
+  };
+
+  template<typename T>
+  struct TypedEntry : Entry
+  {
+    explicit TypedEntry(const std::string & key)
+    : shared("nav_state." + key), writer_of(lock_name(key), shared.writer()) {}
+
+    // The name of a guarded state is made of letters, digits and "_".
+    static std::string lock_name(const std::string & key)
+    {
+      std::string name = "nav_state_" + key;
+      for (char & c : name) {
+        if (std::isalnum(static_cast<unsigned char>(c)) == 0) {c = '_';}
+      }
+      return name;
+    }
+
+    std::unique_ptr<Reader> reader() override
+    {
+      // Readers are made one at a time: the core takes them in order.
+      std::lock_guard<std::mutex> lock(making_reader);
+      return std::make_unique<TypedReader<T>>(shared.reader());
+    }
+
+    // Fills the next value in place and makes it the latest. One writer at a time: the two
+    // cycles of a node, or the parts that share an open key, may write from two threads.
+    template<typename Fill>
+    void publish(Fill && fill)
+    {
+      writer_of.with([&](crom::SharedWriter<Slot<T>> & writer) {writer.fill(fill);});
+      set.store(true);
+    }
+
+    crom::Shared<Slot<T>> shared;
+    crom::Guarded<crom::SharedWriter<Slot<T>>> writer_of;
+    std::mutex making_reader;
+  };
+
+  // The keys there are. Entries are never removed: a pointer to one is good for ever.
+  struct Index
+  {
+    std::unordered_map<std::string, std::shared_ptr<Entry>> entries;
+    std::unordered_map<std::string, std::vector<std::string>> groups;
+    std::vector<std::string> open;  // Keys any view may set.
+  };
+
+  struct State
+  {
+    crom::Guarded<Index> index {"nav_state", Index{}};
+  };
+
+  // A key as this view has it: its entry, its reader, and the value it keeps this cycle.
+  struct Seen
+  {
+    Entry * entry {nullptr};
+    std::unique_ptr<Reader> reader;
+    const void * slot {nullptr};
+    std::uint64_t cycle {0};
+  };
+
+  NavState(std::shared_ptr<State> state, std::string owner)
+  : state_(std::move(state)), owner_(std::move(owner)) {}
+
+  // The entry of `key`, if there is one. Found once under the lock, remembered by the view.
+  Entry * find(const std::string & key) const
+  {
+    const auto known = seen_.find(key);
+    if (known != seen_.end()) {
+      return known->second.entry;
+    }
+    const std::shared_ptr<Entry> entry = state_->index.with(
+      [&](Index & index) {
+        const auto it = index.entries.find(key);
+        return it == index.entries.end() ? std::shared_ptr<Entry>() : it->second;
+      });
+    if (entry == nullptr) {
+      return nullptr;
+    }
+    seen_[key].entry = entry.get();
+    return entry.get();
+  }
+
+  // The entry of `key`, to set a `T` as this view: made if it is new.
+  template<typename T>
+  TypedEntry<T> & entry_to_write(const std::string & key)
+  {
+    Entry * entry = find(key);
+    if (entry == nullptr) {
+      // Made outside the lock, and dropped if another view made it meanwhile.
+      auto made = std::make_shared<TypedEntry<T>>(key);
+      made->type = typeid(T).hash_code();
+      made->type_name = demangle(typeid(T).name());
+      made->writer = owner_;
+      state_->index.with([&](Index & index) {index.entries.emplace(key, made);});
+      entry = find(key);
+    }
+    if (entry->type != typeid(T).hash_code()) {
+      throw std::runtime_error(
+              "Type mismatch in set(\"" + key + "\")\n  stored type   : " + entry->type_name +
+              "\n  provided type : " + demangle(typeid(T).name()));
+    }
+    if (entry->writer != owner_ && !open(key)) {
+      throw std::runtime_error(
+              "Another writer in set(\"" + key + "\"): it is written by '" + entry->writer +
+              "', not by '" + owner_ + "'");
+    }
+    return static_cast<TypedEntry<T> &>(*entry);
+  }
+
+  [[nodiscard]] bool open(const std::string & key) const
+  {
+    return state_->index.with(
+      [&](Index & index) {
+        return std::find(index.open.begin(), index.open.end(), key) != index.open.end();
+      });
+  }
+
+  // What this view has of `key`, which somebody set.
+  Seen & seen_of(const std::string & key) const
+  {
+    find(key);
+    return seen_.at(key);
+  }
+
+  // The value (a Slot<T>) this view keeps of a key this cycle, taken now if it has none.
+  const void * slot_now(Seen & seen) const
+  {
+    if (seen.slot == nullptr || seen.cycle != cycle_) {
+      if (seen.reader == nullptr) {
+        seen.reader = seen.entry->reader();
+      }
+      seen.slot = seen.reader->latest();
+      seen.cycle = cycle_;
+    }
+    return seen.slot;
+  }
+
+  const void * value_of(Seen & seen) const
+  {
+    // The reader is made by the first look.
+    const void * slot = slot_now(seen);
+    return seen.reader->value(slot);
+  }
+
+  template<typename T>
+  const Slot<T> & slot_of(const std::string & key, const char * call) const
+  {
+    Entry * entry = find(key);
+    if (entry == nullptr || !entry->set.load()) {
+      throw std::runtime_error(std::string("Key not found in ") + call + ": " + key);
+    }
+    if (entry->type != typeid(T).hash_code()) {
+      throw std::runtime_error(
+              std::string("Type mismatch in ") + call + "(\"" + key + "\")\n  stored type   : " +
+              entry->type_name + "\n  requested type: " + demangle(typeid(T).name()));
+    }
+    return *static_cast<const Slot<T> *>(slot_now(seen_.at(key)));
+  }
+
+  using Printer = std::function<std::string(const void *)>;
+
+  struct PrinterRegistry
+  {
+    std::mutex mutex;
+    std::unordered_map<std::size_t, Printer> printers;
+  };
+
+  // Never destroyed: plugins register printers whose code is in their own library, unloaded
+  // before the static destructors of this one run.
+  static PrinterRegistry & printer_registry()
+  {
+    static PrinterRegistry * const registry = new PrinterRegistry();
+    return *registry;
+  }
+
+  std::shared_ptr<State> state_;
+  std::string owner_;
+  std::uint64_t cycle_ {1};
+  // The keys this view has used: only its thread touches them.
+  mutable std::unordered_map<std::string, Seen> seen_;
+};
+
+}  // namespace easynav
+
+#endif  // EASYNAV_COMMON__TYPES__NAVSTATE_HPP_
