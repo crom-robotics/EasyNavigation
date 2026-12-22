@@ -157,6 +157,36 @@ TEST(NavStateTest, AViewKeepsStillWhatItReadUntilItsNextCycle)
   EXPECT_EQ(reader.get<int>("map"), 20);
 }
 
+TEST(NavStateTest, AViewSeesAtOnceWhatItSetsItself)
+{
+  NavState state;
+  NavState maps = state.view("maps_manager_node");
+  NavState planner = state.view("planner_node");
+  maps.set("map", 1);
+  EXPECT_EQ(maps.get<int>("map"), 1);
+  EXPECT_EQ(planner.get<int>("map"), 1);
+  // Read and then written in the same cycle: its own value, by copy or by pointer.
+  maps.set("map", 2);
+  EXPECT_EQ(maps.get<int>("map"), 2);
+  maps.set("map", std::make_shared<int>(3));
+  EXPECT_EQ(maps.get<int>("map"), 3);
+  EXPECT_EQ(*maps.get_ptr<int>("map"), 3);
+  // Another view still keeps what it read, until its next cycle.
+  EXPECT_EQ(planner.get<int>("map"), 1);
+  planner.begin_cycle();
+  EXPECT_EQ(planner.get<int>("map"), 3);
+  // A key written before it is ever read.
+  maps.set("map.base", 7);
+  maps.set("map.base", 8);
+  EXPECT_EQ(maps.get<int>("map.base"), 8);
+  // What another view of the same owner sets is seen from the next cycle, as anybody's.
+  NavState maps_rt = state.view("maps_manager_node");
+  maps_rt.set("map", 9);
+  EXPECT_EQ(maps.get<int>("map"), 3);
+  maps.begin_cycle();
+  EXPECT_EQ(maps.get<int>("map"), 9);
+}
+
 TEST(NavStateTest, APointerGotOutlivesTheCycleAndTheValue)
 {
   NavState state;

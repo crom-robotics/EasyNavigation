@@ -60,7 +60,8 @@ inline std::string demangle(const char * name)
  * A NavState object is a view of a state. view() makes another view of the same state for
  * a part (a node and one of its cycles): the views share the values, and each one keeps
  * still, until its begin_cycle(), the values it has read, so that a step works on one
- * coherent set whatever the other threads write meanwhile. A view is used by one thread.
+ * coherent set whatever the other threads write meanwhile (what it sets itself, it sees at
+ * once). A view is used by one thread.
  *
  * - A key has one type, that of its first set(), and one writer, the owner of the view
  *   that first set it (unless allow_any_writer() opened it). Anything else throws.
@@ -121,6 +122,7 @@ public:
           slot.value.emplace(value);
         }
       });
+    wrote(key);
   }
 
   /// @brief Sets the value of `key` to the object `value` points to, without a copy.
@@ -131,6 +133,7 @@ public:
   {
     entry_to_write<std::remove_const_t<T>>(key).publish(
       [&](Slot<std::remove_const_t<T>> & slot) {slot.pointer = value;});
+    wrote(key);
   }
 
   /// @brief The value of `key`: the same one until begin_cycle(), whoever sets it meanwhile.
@@ -449,6 +452,15 @@ private:
               "', not by '" + owner_ + "'");
     }
     return static_cast<TypedEntry<T> &>(*entry);
+  }
+
+  // This view set `key`: it sees its own value from now on, not the one it kept.
+  void wrote(const std::string & key)
+  {
+    const auto known = seen_.find(key);
+    if (known != seen_.end()) {
+      known->second.slot = nullptr;
+    }
   }
 
   [[nodiscard]] bool open(const std::string & key) const
