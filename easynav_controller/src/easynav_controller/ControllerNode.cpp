@@ -23,7 +23,8 @@
 
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
 
-#include "easynav_common/InternalTopics.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
+
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
 #include "easynav_controller/ControllerNode.hpp"
@@ -42,6 +43,17 @@ constexpr double kMaxSmootherStep = 0.1;
 constexpr double kStopPeriod = 0.02;
 /// @brief Extra time allowed for the braking ramp over the theoretical one (s).
 constexpr double kStopMargin = 0.2;
+
+// Built once: read in every RT cycle, where no memory may be allocated.
+const std::string kCmdVel {"cmd_vel"};  // NOLINT(runtime/string)
+const std::string kRobotPose {"robot_pose"};  // NOLINT(runtime/string)
+
+/// @brief A twist as the dump of the navigation state shows it.
+void print(std::ostream & out, const crom::geometry_msgs::msg::Twist & twist)
+{
+  out << "Twist with (" << twist.linear.x << ", " << twist.linear.y << ", " << twist.linear.z <<
+    ") (" << twist.angular.x << ", " << twist.angular.y << ", " << twist.angular.z << ")";
+}
 
 /// @brief Whether every component of \p t is exactly zero.
 bool is_zero(const crom::geometry_msgs::msg::Twist & t)
@@ -81,11 +93,27 @@ bool is_finite(const crom::geometry_msgs::msg::Twist & t)
 
 ControllerNode::ControllerNode(const NodeArguments & arguments)
 : crom::Component(make_component("controller_node", arguments)),
-  pose_contract_(connect_in<crom::nav_msgs::msg::Odometry>("odometry/filtered", internal_input())),
-  perceptions_contract_(
-    connect_in<crom::sensor_msgs::msg::PointCloud2>("perceptions/points", internal_input())),
   controller_(*this, "easynav_core", "easynav::ControllerMethodBase", "controller_types")
 {
+  NavState::register_printer<crom::geometry_msgs::msg::TwistStamped>(
+    [](const crom::geometry_msgs::msg::TwistStamped & twist) {
+      std::ostringstream ret;
+      ret << "{ " << to_time(twist.header.stamp).seconds() << "} ";
+      print(ret, twist.twist);
+      return ret.str();
+    });
+  // "cmd_vel.proposal.<source>": its number is in "<key>.taken" once the mux took it.
+  NavState::register_printer<VelocityProposal>(
+    [](const VelocityProposal & proposal) {
+      std::ostringstream ret;
+      ret << "{ " << to_time(proposal.cmd.header.stamp).seconds() << "} #" << proposal.number <<
+        " ";
+      print(ret, proposal.cmd.twist);
+      return ret.str();
+    });
+  NavState::register_printer<std::uint64_t>(
+    [](const std::uint64_t & number) {return std::to_string(number);});
+
   read_parameters();
 }
 
@@ -100,7 +128,7 @@ ControllerNode::on_transition(crom::Transition transition)
   switch (transition) {
     case crom::Transition::Configure:
       return configure_or_undo([this] {return on_configure();}, [this] {on_cleanup();});
-    case crom::Transition::Activate: return true;
+    case crom::Transition::Activate: return on_activate();
     case crom::Transition::Deactivate: return on_deactivate();
     case crom::Transition::Cleanup: return on_cleanup();
     // The error processing of ROS 2 (a fault): what was configured goes, as a cleanup.
@@ -126,14 +154,10 @@ ControllerNode::on_configure()
     error("Invalid parameter: pose_max_age = %f (> 0)", pose_max_age_);
     return false;
   }
-  pose_contract_.set_max_age(crom::Duration::from_seconds(pose_max_age_).to_chrono());
   if (!std::isfinite(perceptions_max_age_) || perceptions_max_age_ < 0.0) {
     error("Invalid parameter: perceptions_max_age = %f (>= 0, 0: none)", perceptions_max_age_);
     return false;
   }
-  perceptions_contract_.set_max_age(
-    perceptions_max_age_ > 0.0 ?
-    std::optional(crom::Duration::from_seconds(perceptions_max_age_).to_chrono()) : std::nullopt);
 
   vel_pub_.reset();
   vel_pub_stamped_.reset();
@@ -143,25 +167,19 @@ ControllerNode::on_configure()
   } else {
     vel_pub_.emplace(connect_out<crom::geometry_msgs::msg::Twist>("cmd_vel"));
   }
-  // Written from the real-time cycle: bounded (a twist and the name of a frame), so
-  // reserved whole.
-  controller_pub_.emplace(
-    connect_out<crom::geometry_msgs::msg::TwistStamped>(
-      kControllerVelocityTopic, crom::Options::with_capacity(512).as_fixed()));
-  takeover_in_.emplace(
-    connect_in<crom::geometry_msgs::msg::TwistStamped>(kTakeoverVelocityTopic, internal_input()));
-  override_in_.emplace(
-    connect_in<crom::geometry_msgs::msg::TwistStamped>(kOverrideVelocityTopic, internal_input()));
-  navigation_in_.emplace(
-    connect_in<crom::easynav_interfaces::msg::NavigationState>("navigation_state",
-      internal_input()));
 
-  // The robot was left stopped (see stop_robot()).
+  // The robot was left stopped (see stop_robot()): what is proposed or commanded in the
+  // navigation state is of before.
+  NavState & nav_state = nav_state_.begin_rt();
   smoother_.reset();
-  mux_.reset();
+  mux_.reset(nav_state);
   last_smoother_step_.reset();
   last_controller_stamp_.reset();
-  last_controller_step_.reset();
+  if (nav_state.has(kCmdVel)) {
+    last_controller_stamp_ =
+      to_time(nav_state.get<crom::geometry_msgs::msg::TwistStamped>(kCmdVel).header.stamp);
+  }
+  held_by_ = nullptr;
   following_controller_ = false;
   last_fresh_.reset();
   last_published_zero_ = false;
@@ -194,6 +212,14 @@ ControllerNode::on_configure()
 }
 
 bool
+ControllerNode::on_activate()
+{
+  // What was proposed while it was not active has nobody behind it any more.
+  mux_.reset(nav_state_.begin_rt());
+  return true;
+}
+
+bool
 ControllerNode::on_deactivate()
 {
   // No real-time cycle runs outside Active, and drivers usually keep executing the last
@@ -222,25 +248,55 @@ ControllerNode::on_shutdown()
 std::optional<crom::geometry_msgs::msg::TwistStamped>
 ControllerNode::cycle_rt(crom::Cycle & cycle)
 {
+  NavState & nav_state = nav_state_.begin_rt();
   // get() returns a copy, so the plugin stays alive for this call even if
   // it is released meanwhile.
   auto controller_method = controller_.get();
   if (controller_method == nullptr) {return std::nullopt;}
   // The time started again (a simulator, a recording): the last stamp is of another time.
   if (cycle.time_reset()) {last_controller_stamp_.reset();}
-  last_controller_step_ = cycle.now();
 
-  // The command the plugin gave: proposed if it is a new one.
-  auto cmd = controller_method->internal_update_rt(cycle);
-  if (!cmd) {return std::nullopt;}
-  const crom::Time stamp = to_time(cmd->header.stamp);
+  // It computes only with a recent robot pose, and recent perceptions if asked for:
+  // meanwhile nobody stands behind its last command (see publish_cmd_vel_rt()).
+  const char * const stale = stale_input(nav_state, cycle.now());
+  if (stale != held_by_) {
+    if (stale != nullptr) {
+      warn("The controller does not compute: %s", stale);
+    } else {
+      info("The controller computes again");
+    }
+    held_by_ = stale;
+  }
+  if (held_by_ != nullptr) {return std::nullopt;}
+
+  // The command the plugin left: proposed if it is a new one.
+  controller_method->internal_update_rt(cycle, nav_state);
+  if (!nav_state.has(kCmdVel)) {return std::nullopt;}
+  const auto & cmd = nav_state.get<crom::geometry_msgs::msg::TwistStamped>(kCmdVel);
+  const crom::Time stamp = to_time(cmd.header.stamp);
   if (last_controller_stamp_ && stamp == *last_controller_stamp_) {return std::nullopt;}
   last_controller_stamp_ = stamp;
-  if (controller_pub_ && controller_pub_->readers() > 0) {
-    controller_pub_->set(*cmd);
-  }
-  mux_.propose(VelocitySource::CONTROLLER, *cmd);
+  velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd);
   return cmd;
+}
+
+const char *
+ControllerNode::stale_input(const NavState & nav_state, crom::Time now) const
+{
+  if (!nav_state.has(kRobotPose)) {return "it has no robot pose";}
+  const crom::Time pose = to_time(
+    nav_state.get<crom::nav_msgs::msg::Odometry>(kRobotPose).header.stamp);
+  if (now - pose > crom::Duration::from_seconds(pose_max_age_)) {
+    return "its robot pose is too old";
+  }
+  if (perceptions_max_age_ > 0.0) {
+    const auto perceptions = perceptions_stamp_ ? perceptions_stamp_(nav_state) : std::nullopt;
+    if (!perceptions) {return "it has no perceptions";}
+    if (now - *perceptions > crom::Duration::from_seconds(perceptions_max_age_)) {
+      return "its perceptions are too old";
+    }
+  }
+  return nullptr;
 }
 
 std::string
@@ -253,31 +309,17 @@ ControllerNode::get_loaded_controller() const
 void
 ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
 {
+  NavState & nav_state = nav_state_.begin_rt();
   const crom::Time now = cycle.now();
   // The time started again: what was timed by the time before (both cycles of the rt loop,
   // one thread) is of another time.
   if (cycle.time_reset()) {
     last_fresh_.reset();
     last_smoother_step_.reset();
-    last_controller_step_.reset();
   }
 
-  // What the recovery proposed since the last cycle, each once; and whether it is paused.
-  bool paused = false;
-  try {
-    if (takeover_in_ && takeover_in_->updated()) {
-      if (const auto * cmd = takeover_in_->get()) {mux_.propose(VelocitySource::TAKEOVER, *cmd);}
-    }
-    if (override_in_ && override_in_->updated()) {
-      if (const auto * cmd = override_in_->get()) {mux_.propose(VelocitySource::OVERRIDE, *cmd);}
-    }
-    const auto * navigation = navigation_in_ ? navigation_in_->get() : nullptr;
-    paused = navigation != nullptr && navigation->paused;
-  } catch (const crom::Error & e) {
-    static crom::Throttle rarely(1s);
-    if (rarely()) {error("A velocity proposal could not be read: %s", e.what());}
-  }
-  auto selection = mux_.select(paused);
+  // What was proposed since the last cycle, each once; paused or inhibited, a stop.
+  auto selection = mux_.select(nav_state);
 
   // A command that is not finite never reaches the robot: it is stopped instead.
   if (!is_finite(selection.cmd.twist)) {
@@ -295,17 +337,14 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
   if (selection.choice != VelocityMux::Choice::NONE) {
     following_controller_ = selection.choice == VelocityMux::Choice::CONTROLLER;
   }
-  // The controller's cycle is held (its pose is older than pose_max_age): its last command
-  // has nobody behind it any more, and the robot is braked now, not after cmd_timeout.
-  const double controller_rate = get_rt_frequency();
-  const bool held = following_controller_ && !selection.fresh &&
-    last_controller_step_ && std::isfinite(controller_rate) && controller_rate > 0.0 &&
-    now - *last_controller_step_ > crom::Duration::from_seconds(2.0 / controller_rate) &&
+  // The controller does not compute (its pose or its perceptions are too old): its last
+  // command has nobody behind it any more, and the robot is braked now, not after cmd_timeout.
+  const bool held = following_controller_ && !selection.fresh && held_by_ != nullptr &&
     !is_zero(selection.cmd.twist);
   if (held) {
     static crom::Throttle rarely(1s);
     if (rarely()) {
-      warn("The controller is held (its robot pose is too old): stopping the robot");
+      warn("The controller is held (%s): stopping the robot", held_by_);
     }
     selection.cmd.twist = crom::geometry_msgs::msg::Twist();
     selection.smooth = true;
@@ -443,8 +482,14 @@ ControllerNode::stop_robot()
   cmd.twist = crom::geometry_msgs::msg::Twist();
   publish(cmd);
 
+  // The same in the navigation state: nothing proposed is left to follow, and the command
+  // there is the stop, which is not a new one of the controller.
+  NavState & nav_state = nav_state_.begin_rt();
+  nav_state.set(kCmdVel, cmd);
+  last_controller_stamp_ = to_time(cmd.header.stamp);
+
   smoother_.reset();
-  mux_.reset();
+  mux_.reset(nav_state);
   last_fresh_.reset();
   last_smoother_step_.reset();
 }

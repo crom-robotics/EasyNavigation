@@ -15,34 +15,39 @@
 /// \file
 /// \brief Implementation of the VelocityMux class.
 
-#include <cstddef>
-#include <utility>
+#include <string>
 
 #include "easynav_controller/VelocityMux.hpp"
 
 namespace easynav
 {
 
-void
-VelocityMux::propose(VelocitySource source, const crom::geometry_msgs::msg::TwistStamped & cmd)
+namespace
 {
-  pending_[static_cast<std::size_t>(source)] = cmd;
-}
+// Built once: select() runs every RT cycle, where no memory may be allocated.
+const std::string kNavigationPaused {"navigation_paused"};  // NOLINT(runtime/string)
+const std::string kInhibitMotion {kInhibitMotionKey};  // NOLINT(runtime/string)
+}  // namespace
 
 VelocityMux::Selection
-VelocityMux::select(bool paused)
+VelocityMux::select(NavState & nav_state)
 {
   // Take every proposal, so none of them lingers into the next cycle.
-  std::optional<crom::geometry_msgs::msg::TwistStamped> override_cmd, takeover, controller;
-  override_cmd = std::exchange(
-    pending_[static_cast<std::size_t>(VelocitySource::OVERRIDE)], std::nullopt);
-  takeover = std::exchange(
-    pending_[static_cast<std::size_t>(VelocitySource::TAKEOVER)], std::nullopt);
-  controller = std::exchange(
-    pending_[static_cast<std::size_t>(VelocitySource::CONTROLLER)], std::nullopt);
+  const auto override_cmd = velocity_command::take(nav_state, VelocitySource::OVERRIDE);
+  const auto takeover = velocity_command::take(nav_state, VelocitySource::TAKEOVER);
+  const auto controller = velocity_command::take(nav_state, VelocitySource::CONTROLLER);
+  // Written by the goal manager and by the system: absent, neither paused nor inhibited.
+  const bool paused = nav_state.has(kNavigationPaused) && nav_state.get<bool>(kNavigationPaused);
+  const bool inhibited = nav_state.has(kInhibitMotion) && nav_state.get<bool>(kInhibitMotion);
 
   Selection selection;
-  if (override_cmd) {
+  if (inhibited) {
+    // Nobody may command the robot: it brakes within the limits.
+    crom::geometry_msgs::msg::TwistStamped stop;
+    stop.header = controller ? controller->header : last_target_.header;
+    const bool fresh = controller.has_value() || last_choice_ != Choice::INHIBITED;
+    selection = {stop, Choice::INHIBITED, fresh, true};
+  } else if (override_cmd) {
     selection = {*override_cmd, Choice::OVERRIDE, true, false};
   } else if (takeover) {
     selection = {*takeover, Choice::TAKEOVER, true, true};
@@ -64,9 +69,19 @@ VelocityMux::select(bool paused)
 void
 VelocityMux::reset()
 {
-  pending_ = {};
   last_target_ = crom::geometry_msgs::msg::TwistStamped();
   last_choice_ = Choice::NONE;
+}
+
+void
+VelocityMux::reset(NavState & nav_state)
+{
+  for (const auto source :
+    {VelocitySource::OVERRIDE, VelocitySource::TAKEOVER, VelocitySource::CONTROLLER})
+  {
+    (void)velocity_command::take(nav_state, source);
+  }
+  reset();
 }
 
 }  // namespace easynav

@@ -31,13 +31,13 @@ void DummyController::on_initialize()
   cycle_time_rt_ = parameter("cycle_time_rt", 0.0);
 }
 
-void DummyController::update_rt(crom::Cycle & cycle)
+void DummyController::update_rt([[maybe_unused]] NavState & nav_state)
 {
   namespace chr = std::chrono;
   auto start = chr::steady_clock::now();
 
-  // Compute the current command: none. It commands nothing, so it gives no command.
-  cmd_vel_.header.stamp = to_stamp(cycle.now());
+  // Compute the current command: none. It commands nothing, so it leaves no "cmd_vel".
+  cmd_vel_.header.stamp = to_stamp(cycle().now());
   cmd_vel_.header.frame_id = get_tf_info().robot_footprint_frame;
   cmd_vel_.twist = crom::geometry_msgs::msg::Twist();
 

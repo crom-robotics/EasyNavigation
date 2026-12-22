@@ -18,6 +18,8 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -32,9 +34,9 @@
 #include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_controller/ControllerNode.hpp"
 #include "easynav_core/VelocityCommand.hpp"
-#include "crom/easynav_interfaces/msg/navigation_state.hpp"
 
 using easynav::ControllerNode;
 using easynav::VelocitySource;
@@ -44,7 +46,7 @@ using crom::geometry_msgs::msg::Twist;
 using crom::geometry_msgs::msg::TwistStamped;
 using State = crom::State;
 using namespace std::chrono_literals;
-using crom::easynav_interfaces::msg::NavigationState;
+using crom::nav_msgs::msg::Odometry;
 
 namespace
 {
@@ -56,6 +58,68 @@ TwistStamped command(double vx, double wz = 0.0)
   cmd.twist.angular.z = wz;
   return cmd;
 }
+
+// The navigation state of a controller node as the other parts of EasyNav write it, each
+// as itself: its plugin, the recovery system, the goal manager, the system, the localizer.
+struct Parts
+{
+  explicit Parts(ControllerNode & node)
+  : plugin(node.nav_state().rt().view("controller_node")),
+    recovery(node.nav_state().rt().view("recovery_manager_node")),
+    goals(node.nav_state().rt().view("goal_manager")),
+    system(node.nav_state().rt().view("system_node")),
+    localizer(node.nav_state().rt().view("localizer_node")),
+    reader(node.nav_state().rt().view("test")) {}
+
+  void propose(VelocitySource source, const TwistStamped & cmd)
+  {
+    easynav::velocity_command::propose(
+      source == VelocitySource::CONTROLLER ? plugin : recovery, source, cmd);
+  }
+
+  // What a controller plugin does in its update: its command of the cycle, in "cmd_vel".
+  void plugin_commands(double vx, crom::Time stamp)
+  {
+    auto cmd = command(vx);
+    cmd.header.stamp = easynav::to_stamp(stamp);
+    plugin.set("cmd_vel", cmd);
+  }
+
+  void pose(crom::Time stamp)
+  {
+    Odometry odom;
+    odom.header.stamp = easynav::to_stamp(stamp);
+    localizer.set("robot_pose", odom);
+  }
+
+  void pause(bool paused) {goals.set("navigation_paused", paused);}
+  void inhibit(bool inhibited) {system.set(easynav::kInhibitMotionKey, inhibited);}
+
+  // Whether a proposal of `source` is still to be taken.
+  bool pending(VelocitySource source)
+  {
+    reader.begin_cycle();
+    return easynav::velocity_command::peek(reader, source).has_value();
+  }
+
+  // The line of `key` in the dump of the navigation state.
+  std::string line(const std::string & key)
+  {
+    reader.begin_cycle();
+    std::istringstream lines(reader.debug_string());
+    for (std::string l; std::getline(lines, l); ) {
+      if (l.rfind(key + " = ", 0) == 0) {return l;}
+    }
+    return "";
+  }
+
+  easynav::NavState plugin;
+  easynav::NavState recovery;
+  easynav::NavState goals;
+  easynav::NavState system;
+  easynav::NavState localizer;
+  easynav::NavState reader;
+};
 
 }  // namespace
 
@@ -80,8 +144,11 @@ protected:
     auto node = std::make_unique<ControllerNode>(parameters.arguments());
     EXPECT_TRUE(easynav::make_transition(*node, crom::Transition::Configure));
     EXPECT_TRUE(easynav::make_transition(*node, crom::Transition::Activate));
+    parts_.emplace(*node);
     return node;
   }
+
+  void propose(VelocitySource source, const TwistStamped & cmd) {parts_->propose(source, cmd);}
 
   // Runs `cycles` real-time cycles of the command stage, every millisecond; `propose` is
   // called first in each one, as the controller and the recovery system would. Returns
@@ -101,7 +168,16 @@ protected:
     return published;
   }
 
+  // How many of `published` say something.
+  static std::size_t said(const std::vector<std::optional<Twist>> & published)
+  {
+    return std::count_if(
+      published.begin(), published.end(), [](const auto & twist) {return twist.has_value();});
+  }
+
   easynav::testing::Domain domain_;
+  // The others, in the navigation state of the node active() made.
+  std::optional<Parts> parts_;
   crom::Component robot_ {"robot", "/", Parameters().arguments()};
   // What the robot is sent.
   crom::In<Twist> cmd_vel_ {robot_.connect_in<Twist>("cmd_vel")};
@@ -186,27 +262,12 @@ TEST_F(ControllerNodeTest, LimitsThatMakeNoSenseRefuseTheConfiguration)
   }
 }
 
-TEST_F(ControllerNodeTest, AControllerThatGivesNoCommandProposesNothing)
-{
-  auto node = active(with_controller());
-  // The dummy controller gives no command: nothing to publish.
-  std::size_t said = 0;
-  in_rt_cycles(
-    *node, [&](crom::Cycle & cycle) {
-      EXPECT_FALSE(node->cycle_rt(cycle).has_value());
-      node->publish_cmd_vel_rt(cycle);
-      said += cmd_vel_.updated() ? 1 : 0;
-    }, 5);
-  EXPECT_EQ(said, 0u);
-  EXPECT_EQ(cmd_vel_.get(), nullptr);
-}
-
 TEST_F(ControllerNodeTest, ACommandIsReachedWithinTheAccelerationLimits)
 {
   auto node = active(with_controller());
   const auto published = run(
     *node, 200, [&](crom::Cycle &) {
-      node->propose(VelocitySource::CONTROLLER, command(0.1, 0.2));
+      propose(VelocitySource::CONTROLLER, command(0.1, 0.2));
     });
   // Every cycle says something while it ramps; never faster than the limits allow.
   double previous = 0.0;
@@ -230,7 +291,7 @@ TEST_F(ControllerNodeTest, CommandsBeyondTheLimitsAreCutDownToThem)
   auto node = active(with_controller().set("robot_limits.max_linear_acc", 1000.0));
   const auto published = run(
     *node, 30, [&](crom::Cycle &) {
-      node->propose(VelocitySource::CONTROLLER, command(5.0, -9.0));
+      propose(VelocitySource::CONTROLLER, command(5.0, -9.0));
     });
   ASSERT_TRUE(published.back().has_value());
   EXPECT_NEAR(published.back()->linear.x, 1.0, 1e-9);
@@ -250,7 +311,7 @@ TEST_F(ControllerNodeTest, WithNothingNewAndTheRobotAtItsTargetNothingIsPublishe
     *node, 10, [&](crom::Cycle & cycle) {
       auto stop = command(0.0);
       stop.header.stamp = easynav::to_stamp(cycle.now());
-      node->propose(VelocitySource::CONTROLLER, stop);
+      propose(VelocitySource::CONTROLLER, stop);
     });
   std::size_t said = 0;
   for (const auto & twist : published) {
@@ -264,10 +325,10 @@ TEST_F(ControllerNodeTest, AnOverrideIsPublishedAsItIsAndWinsOverEverybody)
   auto node = active(with_controller());
   const auto published = run(
     *node, 3, [&](crom::Cycle & cycle) {
-      node->propose(VelocitySource::CONTROLLER, command(0.5));
-      node->propose(VelocitySource::TAKEOVER, command(0.2));
+      propose(VelocitySource::CONTROLLER, command(0.5));
+      propose(VelocitySource::TAKEOVER, command(0.2));
       if (cycle.number() == 2) {
-        node->propose(VelocitySource::OVERRIDE, command(-0.3, 1.5));
+        propose(VelocitySource::OVERRIDE, command(-0.3, 1.5));
       }
     });
   // Not smoothed: an emergency does not ramp.
@@ -285,102 +346,11 @@ TEST_F(ControllerNodeTest, ATakeoverWinsOverTheControllerAndIsSmoothed)
   auto node = active(with_controller().set("robot_limits.max_linear_acc", 1000.0));
   const auto published = run(
     *node, 20, [&](crom::Cycle &) {
-      node->propose(VelocitySource::CONTROLLER, command(0.8));
-      node->propose(VelocitySource::TAKEOVER, command(-0.1));
+      propose(VelocitySource::CONTROLLER, command(0.8));
+      propose(VelocitySource::TAKEOVER, command(-0.1));
     });
   ASSERT_TRUE(published.back().has_value());
   EXPECT_NEAR(published.back()->linear.x, -0.1, 1e-9);
-}
-
-TEST_F(ControllerNodeTest, PausedTheRobotBrakesWhateverTheControllerSaysAndThenGoesOn)
-{
-  auto navigation = robot_.connect_out<NavigationState>("/navigation_state");
-  auto node = active(with_controller());
-  NavigationState state;
-  state.state = NavigationState::ACTIVE;
-  navigation.set(state);
-  std::vector<double> speeds;
-  const auto drive = [&](int cycles) {
-      in_rt_cycles(
-        *node, [&](crom::Cycle & cycle) {
-          node->propose(VelocitySource::CONTROLLER, command(1.0));
-          node->publish_cmd_vel_rt(cycle);
-          if (const auto * twist = cmd_vel_.get()) {
-            speeds.push_back(twist->linear.x);
-          }
-        }, cycles);
-    };
-  drive(100);
-  ASSERT_FALSE(speeds.empty());
-  const double top = speeds.back();
-  EXPECT_GT(top, 0.05);
-
-  // Paused: braked to a stop, within the limits.
-  state.paused = true;
-  navigation.set(state);
-  speeds.clear();
-  drive(300);
-  ASSERT_FALSE(speeds.empty());
-  for (std::size_t i = 1; i < speeds.size(); ++i) {
-    EXPECT_LE(speeds[i], speeds[i - 1] + 1e-12) << "it never speeds up while paused";
-    EXPECT_LE(speeds[i - 1] - speeds[i], 1.0 * 0.01 + 1e-9) << "nor stops dead";
-  }
-  EXPECT_DOUBLE_EQ(speeds.back(), 0.0);
-
-  // Resumed: the controller commands again.
-  state.paused = false;
-  navigation.set(state);
-  speeds.clear();
-  drive(100);
-  ASSERT_FALSE(speeds.empty());
-  EXPECT_GT(speeds.back(), 0.05);
-}
-
-TEST_F(ControllerNodeTest, WithNoNavigationStateYetItIsNotPaused)
-{
-  auto node = active(with_controller().set("robot_limits.max_linear_acc", 1000.0));
-  const auto published = run(
-    *node, 10, [&](crom::Cycle &) {node->propose(VelocitySource::CONTROLLER, command(0.3));});
-  ASSERT_TRUE(published.back().has_value());
-  EXPECT_NEAR(published.back()->linear.x, 0.3, 1e-9);
-}
-
-TEST_F(ControllerNodeTest, TakeoverAndOverrideArriveOnTheirTopicsEachOnce)
-{
-  auto takeover = robot_.connect_out<TwistStamped>(easynav::kTakeoverVelocityTopic);
-  auto override_out = robot_.connect_out<TwistStamped>(easynav::kOverrideVelocityTopic);
-  auto node = active(
-    with_controller().set("dummy.rt_freq", 100.0).set("cmd_timeout", 0.05)
-    .set("robot_limits.max_linear_acc", 1000.0)
-    .set("robot_limits.max_linear_decel", 1000.0));
-
-  // A takeover, renewed in every cycle as the recovery does, wins over the controller.
-  auto published = run(
-    *node, 5, [&](crom::Cycle &) {
-      takeover.set(command(-0.2));
-      node->propose(VelocitySource::CONTROLLER, command(0.8));
-    });
-  ASSERT_TRUE(published.back().has_value());
-  EXPECT_NEAR(published.back()->linear.x, -0.2, 1e-9);
-
-  // An override wins over both, and is not smoothed.
-  published = run(
-    *node, 1, [&](crom::Cycle &) {
-      takeover.set(command(-0.2));
-      override_out.set(command(0.1, -1.5));
-      node->propose(VelocitySource::CONTROLLER, command(0.8));
-    });
-  ASSERT_TRUE(published.back().has_value());
-  EXPECT_DOUBLE_EQ(published.back()->linear.x, 0.1);
-  EXPECT_DOUBLE_EQ(published.back()->angular.z, -1.5);
-
-  // Each message is proposed once: a takeover nobody renews is not followed forever.
-  easynav::testing::LogCapture log;
-  takeover.set(command(0.4));
-  published = run(*node, 200, [](crom::Cycle &) {});
-  ASSERT_NE(cmd_vel_.get(), nullptr);
-  EXPECT_DOUBLE_EQ(cmd_vel_.get()->linear.x, 0.0) << "braked when it was not renewed";
-  EXPECT_GE(log.count({"No velocity command for more than 0.05 s"}), 1u);
 }
 
 TEST_F(ControllerNodeTest, ACommandThatIsNotFiniteNeverReachesTheRobot)
@@ -395,13 +365,13 @@ TEST_F(ControllerNodeTest, ACommandThatIsNotFiniteNeverReachesTheRobot)
     *node, 40, [&](crom::Cycle &) {
       ++n;
       if (n <= 10) {
-        node->propose(VelocitySource::CONTROLLER, command(0.5));
+        propose(VelocitySource::CONTROLLER, command(0.5));
       } else if (n % 3 == 0) {
-        node->propose(VelocitySource::OVERRIDE, command(nan));
+        propose(VelocitySource::OVERRIDE, command(nan));
       } else if (n % 3 == 1) {
-        node->propose(VelocitySource::CONTROLLER, command(0.2, inf));
+        propose(VelocitySource::CONTROLLER, command(0.2, inf));
       } else {
-        node->propose(VelocitySource::TAKEOVER, command(-inf));
+        propose(VelocitySource::TAKEOVER, command(-inf));
       }
     });
   for (const auto & twist : published) {
@@ -427,7 +397,7 @@ TEST_F(ControllerNodeTest, WhenNobodyRenewsTheCommandTheRobotIsBraked)
     *node, 300, [&](crom::Cycle & cycle) {
       // The controller commands for a while and then says nothing more.
       if (cycle.number() <= 20) {
-        node->propose(VelocitySource::CONTROLLER, command(0.5));
+        propose(VelocitySource::CONTROLLER, command(0.5));
       }
     });
   ASSERT_TRUE(cmd_vel_.get() != nullptr);
@@ -439,46 +409,10 @@ TEST_F(ControllerNodeTest, WhenNobodyRenewsTheCommandTheRobotIsBraked)
   // And it moves again as soon as somebody commands it.
   published = run(
     *node, 5, [&](crom::Cycle &) {
-      node->propose(VelocitySource::CONTROLLER, command(0.3));
+      propose(VelocitySource::CONTROLLER, command(0.3));
     });
   ASSERT_TRUE(published.back().has_value());
   EXPECT_NEAR(published.back()->linear.x, 0.3, 1e-9);
-}
-
-TEST_F(ControllerNodeTest, DeactivatedOrShutDownTheRobotIsBrakedAndTheLastWordIsAnExactZero)
-{
-  for (const bool shut_down : {false, true}) {
-    easynav::testing::Domain domain;
-    crom::Component robot("robot", "/", Parameters().arguments());
-    crom::Options keeping;
-    keeping.history = 64;
-    // Its decelerations are gentle: half a metre per second takes half a second to stop.
-    ControllerNode node(
-      with_controller().set("robot_limits.max_linear_acc", 1000.0).arguments());
-    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
-    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
-    auto cmd_vel = robot.connect_in<Twist>("cmd_vel");
-    in_rt_cycles(
-      node, [&](crom::Cycle & cycle) {
-        node.propose(VelocitySource::CONTROLLER, command(0.5));
-        node.publish_cmd_vel_rt(cycle);
-      }, 20);
-    ASSERT_NE(cmd_vel.get(), nullptr);
-    EXPECT_NEAR(cmd_vel.get()->linear.x, 0.5, 1e-9);
-
-    const auto start = std::chrono::steady_clock::now();
-    if (shut_down) {
-      easynav::make_transition(node, crom::Transition::Shutdown);
-      EXPECT_EQ(node.state(), State::Finalized);
-    } else {
-      ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Deactivate));
-    }
-    const auto took = std::chrono::steady_clock::now() - start;
-    EXPECT_GE(took, 400ms) << "it does not stop dead";
-    EXPECT_LT(took, 2s);
-    ASSERT_NE(cmd_vel.get(), nullptr);
-    EXPECT_EQ(*cmd_vel.get(), Twist()) << "an exact zero";
-  }
 }
 
 TEST_F(ControllerNodeTest, WithStampedCommandsTheTimeOfTheCycleGoesWithThem)
@@ -492,7 +426,7 @@ TEST_F(ControllerNodeTest, WithStampedCommandsTheTimeOfTheCycleGoesWithThem)
       now = cycle.now();
       auto cmd = command(0.4);
       cmd.header.frame_id = "base_link";
-      node->propose(VelocitySource::CONTROLLER, cmd);
+      propose(VelocitySource::CONTROLLER, cmd);
       node->publish_cmd_vel_rt(cycle);
     }, 3);
   const auto * cmd = stamped.get();
@@ -501,124 +435,6 @@ TEST_F(ControllerNodeTest, WithStampedCommandsTheTimeOfTheCycleGoesWithThem)
   EXPECT_EQ(cmd->header.frame_id, "base_link");
   EXPECT_EQ(easynav::to_time(cmd->header.stamp), now);
   EXPECT_EQ(cmd_vel_.get(), nullptr) << "one topic or the other";
-}
-
-TEST_F(ControllerNodeTest, WithoutARecentRobotPoseTheControllerStageIsHeld)
-{
-  // 50 ms of pose at most, cycles of 1 ms.
-  auto node = active(with_controller().set("pose_max_age", 0.05));
-  EXPECT_EQ(node->pose_contract().max_age(), std::chrono::milliseconds(50));
-  auto pose = robot_.connect_out<crom::nav_msgs::msg::Odometry>("/odometry/filtered");
-  // Both active, as the system leaves them before its sequences run.
-  for (crom::Component * component : {&robot_, static_cast<crom::Component *>(node.get())}) {
-    easynav::testing::in_cycles(*component, [](crom::Cycle &) {});
-  }
-  int ran = 0;
-  // A localizer that gives the pose of its cycle when `gives` says so, and the controller.
-  auto run = [&](int cycles, const std::function<bool(std::uint64_t)> & gives) {
-      crom::Sequence sequence;
-      sequence.add(
-        robot_, crom::Inputs(), [&](crom::Cycle & cycle) {
-          if (gives(cycle.number())) {
-            crom::nav_msgs::msg::Odometry odom;
-            odom.header.stamp = easynav::to_stamp(cycle.now());
-            pose.set(odom);
-          }
-        });
-      sequence.add(
-        *node, crom::Inputs(node->pose_contract()), [&](crom::Cycle & cycle) {
-          ++ran;
-          (void)node->cycle_rt(cycle);
-        }).cycle("rt");
-      return sequence.run(crom::Schedule::hz(1000.0).max_cycles(cycles)).stages.at(1);
-    };
-
-  // No localizer: it never computes.
-  auto stage = run(20, [](std::uint64_t) {return false;});
-  EXPECT_EQ(stage.steps, 0u);
-  EXPECT_EQ(stage.held, 20u);
-  EXPECT_EQ(ran, 0);
-
-  // A pose in every cycle: it computes in every one.
-  ran = 0;
-  stage = run(20, [](std::uint64_t) {return true;});
-  EXPECT_EQ(stage.steps, 20u);
-  EXPECT_EQ(stage.held, 0u);
-  EXPECT_EQ(ran, 20);
-
-  // The localizer stops: it goes on while the last pose is recent, and then it is held.
-  ran = 0;
-  stage = run(300, [](std::uint64_t number) {return number == 1;});
-  EXPECT_GE(stage.steps, 20u);
-  EXPECT_LE(stage.steps, 80u) << "about 50 ms of cycles";
-  EXPECT_GE(stage.held, 200u);
-  EXPECT_EQ(stage.steps + stage.held, 300u);
-}
-
-TEST_F(ControllerNodeTest, ItAsksForRecentPerceptionsOnlyIfToldTo)
-{
-  // By default no contract on the perceptions: a robot without sensors of points moves.
-  auto node = active(with_controller());
-  EXPECT_FALSE(node->perceptions_contract().max_age().has_value());
-  EXPECT_EQ(node->perceptions_contract().topic(), "/perceptions/points");
-  auto told = active(with_controller().set("perceptions_max_age", 0.25));
-  EXPECT_EQ(told->perceptions_contract().max_age(), std::chrono::milliseconds(250));
-}
-
-TEST_F(ControllerNodeTest, WhenItsStageIsHeldTheRobotIsBrakedAtOnce)
-{
-  // (A message of this kind may have gone out less than a second ago, in another test.)
-  std::this_thread::sleep_for(1100ms);
-  easynav::testing::LogCapture log;
-  // A pose of 50 ms at most, a controller at 1 kHz, and a command timeout that never comes
-  // into it: what brakes the robot is the held stage of the controller.
-  auto node = active(
-    with_controller().set("pose_max_age", 0.05).set("cmd_timeout", 10.0)
-    .set("dummy.rt_freq", 1000.0).set("robot_limits.max_linear_acc", 1000.0)
-    .set("robot_limits.max_linear_decel", 1000.0));
-  auto pose = robot_.connect_out<crom::nav_msgs::msg::Odometry>("/odometry/filtered");
-  for (crom::Component * component : {&robot_, static_cast<crom::Component *>(node.get())}) {
-    easynav::testing::in_cycles(*component, [](crom::Cycle &) {});
-  }
-  // (cycle, linear velocity) of what the robot was sent.
-  std::vector<std::pair<std::uint64_t, double>> sent;
-  crom::Sequence sequence;
-  // The localizer gives a pose for 20 cycles, and then dies.
-  sequence.add(
-    robot_, crom::Inputs(), [&](crom::Cycle & cycle) {
-      if (cycle.number() <= 20) {
-        crom::nav_msgs::msg::Odometry odom;
-        odom.header.stamp = easynav::to_stamp(cycle.now());
-        pose.set(odom);
-      }
-    });
-  // The controller commands half a metre per second while it computes.
-  sequence.add(
-    *node, crom::Inputs(node->pose_contract()), [&](crom::Cycle & cycle) {
-      (void)node->cycle_rt(cycle);
-      node->propose(VelocitySource::CONTROLLER, command(0.5));
-    }).cycle("rt");
-  sequence.add(
-    *node, crom::Inputs(), [&](crom::Cycle & cycle) {
-      node->publish_cmd_vel_rt(cycle);
-      if (cmd_vel_.updated()) {
-        sent.emplace_back(cycle.number(), cmd_vel_.get()->linear.x);
-      }
-    }).cycle("cmd_vel");
-  const auto report = sequence.run(crom::Schedule::hz(1000.0).max_cycles(300));
-  ASSERT_GT(report.stages.at(1).held, 0u);
-  ASSERT_FALSE(sent.empty());
-  // It moved while its pose was recent...
-  const auto moving = std::find_if(
-    sent.begin(), sent.end(), [](const auto & s) {return std::abs(s.second - 0.5) < 1e-9;});
-  ASSERT_NE(moving, sent.end());
-  EXPECT_DOUBLE_EQ(sent.back().second, 0.0) << "and was braked";
-  // ...and was braked within a few cycles of being held (50 ms of pose after the last one,
-  // two controller periods), not after cmd_timeout.
-  const auto stop = std::find_if(moving, sent.end(), [](const auto & s) {return s.second == 0.0;});
-  ASSERT_NE(stop, sent.end());
-  EXPECT_LT(stop->first, 20u + 50u + 30u) << "braked at cycle " << stop->first;
-  EXPECT_EQ(log.count({"The controller is held", "stopping the robot"}), 1u);
 }
 
 TEST_F(ControllerNodeTest, EveryPathOfItsLifeCanBeRepeated)
@@ -640,4 +456,693 @@ TEST_F(ControllerNodeTest, EveryPathOfItsLifeCanBeRepeated)
   ControllerNode never(with_controller().arguments());
   easynav::make_transition(never, crom::Transition::Shutdown);
   EXPECT_EQ(cmd_vel_.get(), nullptr);
+}
+
+TEST_F(ControllerNodeTest, PausedTheRobotBrakesWhateverTheControllerSaysAndThenGoesOn)
+{
+  auto node = active(with_controller());
+  parts_->pause(false);
+  std::vector<double> speeds;
+  const auto drive = [&](int cycles) {
+      in_rt_cycles(
+        *node, [&](crom::Cycle & cycle) {
+          propose(VelocitySource::CONTROLLER, command(1.0));
+          node->publish_cmd_vel_rt(cycle);
+          if (const auto * twist = cmd_vel_.get()) {
+            speeds.push_back(twist->linear.x);
+          }
+        }, cycles);
+    };
+  drive(100);
+  ASSERT_FALSE(speeds.empty());
+  const double top = speeds.back();
+  EXPECT_GT(top, 0.05);
+
+  // Paused: braked to a stop, within the limits.
+  parts_->pause(true);
+  speeds.clear();
+  drive(300);
+  ASSERT_FALSE(speeds.empty());
+  for (std::size_t i = 1; i < speeds.size(); ++i) {
+    EXPECT_LE(speeds[i], speeds[i - 1] + 1e-12) << "it never speeds up while paused";
+    EXPECT_LE(speeds[i - 1] - speeds[i], 1.0 * 0.01 + 1e-9) << "nor stops dead";
+  }
+  EXPECT_DOUBLE_EQ(speeds.back(), 0.0);
+
+  // Resumed: the controller commands again.
+  parts_->pause(false);
+  speeds.clear();
+  drive(100);
+  ASSERT_FALSE(speeds.empty());
+  EXPECT_GT(speeds.back(), 0.05);
+}
+
+TEST_F(ControllerNodeTest, WithNoPauseInTheNavigationStateItIsNotPaused)
+{
+  auto node = active(with_controller().set("robot_limits.max_linear_acc", 1000.0));
+  const auto published = run(
+    *node, 10, [&](crom::Cycle &) {propose(VelocitySource::CONTROLLER, command(0.3));});
+  ASSERT_TRUE(published.back().has_value());
+  EXPECT_NEAR(published.back()->linear.x, 0.3, 1e-9);
+}
+
+TEST_F(ControllerNodeTest, TakeoverWinsOverPauseAndOverrideOverEverything)
+{
+  auto node = active(
+    with_controller().set("robot_limits.max_linear_acc", 1000.0)
+    .set("robot_limits.max_linear_decel", 1000.0));
+  parts_->pause(true);
+
+  // Paused, but something takes over the motion: it moves.
+  auto published = run(
+    *node, 10, [&](crom::Cycle &) {
+      propose(VelocitySource::CONTROLLER, command(1.0));
+      propose(VelocitySource::TAKEOVER, command(0.3));
+    });
+  ASSERT_TRUE(published.back().has_value());
+  EXPECT_NEAR(published.back()->linear.x, 0.3, 1e-9);
+
+  // An override beats the takeover, the pause and the controller.
+  published = run(
+    *node, 1, [&](crom::Cycle &) {
+      propose(VelocitySource::CONTROLLER, command(1.0));
+      propose(VelocitySource::TAKEOVER, command(0.3));
+      propose(VelocitySource::OVERRIDE, command(0.05));
+    });
+  ASSERT_TRUE(published.back().has_value());
+  EXPECT_DOUBLE_EQ(published.back()->linear.x, 0.05);
+
+  // Nothing but the controller while paused: back to zero.
+  run(*node, 20, [&](crom::Cycle &) {propose(VelocitySource::CONTROLLER, command(1.0));});
+  ASSERT_NE(cmd_vel_.get(), nullptr);
+  EXPECT_DOUBLE_EQ(cmd_vel_.get()->linear.x, 0.0);
+}
+
+TEST_F(ControllerNodeTest, TakeoverAndOverrideAreTakenFromTheNavigationStateEachOnce)
+{
+  // (A message of this kind may have gone out less than a second ago, in another test.)
+  std::this_thread::sleep_for(1100ms);
+  auto node = active(
+    with_controller().set("dummy.rt_freq", 100.0).set("cmd_timeout", 0.05)
+    .set("robot_limits.max_linear_acc", 1000.0)
+    .set("robot_limits.max_linear_decel", 1000.0));
+
+  // A takeover, renewed in every cycle as the recovery does, wins over the controller.
+  auto published = run(
+    *node, 5, [&](crom::Cycle &) {
+      propose(VelocitySource::TAKEOVER, command(-0.2));
+      propose(VelocitySource::CONTROLLER, command(0.8));
+    });
+  ASSERT_TRUE(published.back().has_value());
+  EXPECT_NEAR(published.back()->linear.x, -0.2, 1e-9);
+  for (const auto source : {VelocitySource::CONTROLLER, VelocitySource::TAKEOVER}) {
+    EXPECT_FALSE(parts_->pending(source)) << "every proposal was taken";
+  }
+
+  // An override wins over both, and is not smoothed.
+  published = run(
+    *node, 1, [&](crom::Cycle &) {
+      propose(VelocitySource::TAKEOVER, command(-0.2));
+      propose(VelocitySource::OVERRIDE, command(0.1, -1.5));
+      propose(VelocitySource::CONTROLLER, command(0.8));
+    });
+  ASSERT_TRUE(published.back().has_value());
+  EXPECT_DOUBLE_EQ(published.back()->linear.x, 0.1);
+  EXPECT_DOUBLE_EQ(published.back()->angular.z, -1.5);
+
+  // Each proposal is taken once: a takeover nobody renews is not followed forever.
+  easynav::testing::LogCapture log;
+  propose(VelocitySource::TAKEOVER, command(0.4));
+  EXPECT_TRUE(parts_->pending(VelocitySource::TAKEOVER));
+  published = run(*node, 200, [](crom::Cycle &) {});
+  EXPECT_FALSE(parts_->pending(VelocitySource::TAKEOVER));
+  double fastest = 0.0;
+  for (const auto & twist : published) {
+    fastest = std::max(fastest, twist ? twist->linear.x : 0.0);
+  }
+  EXPECT_NEAR(fastest, 0.4, 1e-9) << "followed while it was recent";
+  ASSERT_NE(cmd_vel_.get(), nullptr);
+  EXPECT_DOUBLE_EQ(cmd_vel_.get()->linear.x, 0.0) << "braked when it was not renewed";
+  EXPECT_GE(log.count({"No velocity command for more than 0.05 s"}), 1u);
+}
+
+TEST_F(ControllerNodeTest, InhibitedMotionBrakesInARampAndResumes)
+{
+  auto node = active(with_controller().set("robot_limits.max_linear_acc", 1000.0));
+  auto published = run(
+    *node, 10, [&](crom::Cycle &) {propose(VelocitySource::CONTROLLER, command(0.5));});
+  ASSERT_TRUE(published.back().has_value());
+  ASSERT_NEAR(published.back()->linear.x, 0.5, 1e-9);
+
+  // Nobody may move it: controller, takeover, override. Half a second at 1 m/s2 to stop.
+  parts_->inhibit(true);
+  double previous = 0.5;
+  std::vector<double> speeds;
+  const auto start = std::chrono::steady_clock::now();
+  in_rt_cycles(
+    *node, [&](crom::Cycle & cycle) {
+      propose(VelocitySource::CONTROLLER, command(1.0));
+      propose(VelocitySource::TAKEOVER, command(-0.1));
+      propose(VelocitySource::OVERRIDE, command(0.2));
+      node->publish_cmd_vel_rt(cycle);
+      if (cmd_vel_.updated()) {
+        speeds.push_back(cmd_vel_.get()->linear.x);
+      }
+    }, 800);
+  const auto took = std::chrono::steady_clock::now() - start;
+  ASSERT_GT(speeds.size(), 3u);
+  EXPECT_GT(speeds.front(), 0.3) << "it must not stop dead in one step";
+  for (const double speed : speeds) {
+    EXPECT_LE(speed, previous + 1e-12) << "it only brakes";
+    EXPECT_LE(previous - speed, 1.0 * 0.1 + 1e-9) << "within the deceleration limit";
+    previous = speed;
+  }
+  if (took > 700ms) {
+    EXPECT_DOUBLE_EQ(speeds.back(), 0.0);
+  }
+
+  // Free again: what was proposed meanwhile is gone, and the controller commands.
+  parts_->inhibit(false);
+  published = run(
+    *node, 10, [&](crom::Cycle &) {propose(VelocitySource::CONTROLLER, command(0.4));});
+  ASSERT_TRUE(published.back().has_value());
+  EXPECT_NEAR(published.back()->linear.x, 0.4, 1e-9);
+}
+
+TEST_F(ControllerNodeTest, InhibitedAtRestNothingMovesTheRobot)
+{
+  auto node = active(with_controller().set("robot_limits.max_linear_acc", 1000.0));
+  parts_->inhibit(true);
+  const auto published = run(
+    *node, 20, [&](crom::Cycle &) {
+      propose(VelocitySource::CONTROLLER, command(0.5));
+      propose(VelocitySource::OVERRIDE, command(0.2));
+    });
+  for (const auto & twist : published) {
+    if (twist) {
+      EXPECT_EQ(*twist, Twist());
+    }
+  }
+  EXPECT_LE(said(published), 1u) << "a zero at rest is said once at most";
+}
+
+TEST_F(ControllerNodeTest, ProposalsArePrintedInTheNavStateDump)
+{
+  auto node = active(with_controller());  // Registers the printers.
+  propose(VelocitySource::CONTROLLER, command(0.5));
+  const auto proposal = parts_->line("cmd_vel.proposal.controller");
+  EXPECT_NE(proposal.find(" Twist with (0.5, 0, 0) (0, 0, 0)"), std::string::npos) << proposal;
+  const auto hash = proposal.find('#');
+  ASSERT_NE(hash, std::string::npos) << proposal;
+  const std::string number = proposal.substr(hash + 1, proposal.find(' ', hash) - hash - 1);
+  EXPECT_EQ(parts_->line("cmd_vel.proposal.controller.taken"), "") << "nobody took it yet";
+
+  run(*node, 1, [](crom::Cycle &) {});  // The mux takes it.
+  EXPECT_EQ(
+    parts_->line("cmd_vel.proposal.controller.taken"),
+    "cmd_vel.proposal.controller.taken = " + number);
+
+  parts_->plugin_commands(0.25, crom::Time::from_nanoseconds(1'500'000'000));
+  EXPECT_EQ(parts_->line("cmd_vel"), "cmd_vel = { 1.5} Twist with (0.25, 0, 0) (0, 0, 0)");
+}
+
+TEST_F(ControllerNodeTest, AControllerThatGivesNoCommandProposesNothing)
+{
+  auto node = active(with_controller());
+  // The dummy controller gives no command: nothing to publish.
+  std::size_t published = 0;
+  in_rt_cycles(
+    *node, [&](crom::Cycle & cycle) {
+      parts_->pose(cycle.now());
+      EXPECT_FALSE(node->cycle_rt(cycle).has_value());
+      EXPECT_EQ(node->held_by(), nullptr);
+      node->publish_cmd_vel_rt(cycle);
+      published += cmd_vel_.updated() ? 1 : 0;
+    }, 5);
+  EXPECT_EQ(published, 0u);
+  EXPECT_EQ(cmd_vel_.get(), nullptr);
+  EXPECT_FALSE(parts_->pending(VelocitySource::CONTROLLER));
+  EXPECT_EQ(parts_->line("cmd_vel"), "") << "the dummy controller leaves no command";
+}
+
+TEST_F(ControllerNodeTest, TheCommandOfThePluginIsProposedWhenItIsNew)
+{
+  auto node = active(
+    with_controller().set("dummy.rt_freq", 100.0).set("cmd_timeout", 0.05)
+    .set("robot_limits.max_linear_acc", 1000.0)
+    .set("robot_limits.max_linear_decel", 1000.0));
+  // A command in every cycle, as plugins give it: proposed, and the robot follows it.
+  in_rt_cycles(
+    *node, [&](crom::Cycle & cycle) {
+      parts_->pose(cycle.now());
+      parts_->plugin_commands(0.4, cycle.now());
+      const auto proposed = node->cycle_rt(cycle);
+      ASSERT_TRUE(proposed.has_value());
+      EXPECT_DOUBLE_EQ(proposed->twist.linear.x, 0.4);
+      EXPECT_EQ(easynav::to_time(proposed->header.stamp), cycle.now());
+      EXPECT_TRUE(parts_->pending(VelocitySource::CONTROLLER));
+      node->publish_cmd_vel_rt(cycle);
+      EXPECT_FALSE(parts_->pending(VelocitySource::CONTROLLER));
+    }, 10);
+  ASSERT_NE(cmd_vel_.get(), nullptr);
+  EXPECT_NEAR(cmd_vel_.get()->linear.x, 0.4, 1e-9);
+
+  // The same command again (same stamp) is nothing new: nobody renews it, and it expires.
+  easynav::testing::LogCapture log;
+  in_rt_cycles(
+    *node, [&](crom::Cycle & cycle) {
+      parts_->pose(cycle.now());
+      EXPECT_FALSE(node->cycle_rt(cycle).has_value());
+      EXPECT_FALSE(parts_->pending(VelocitySource::CONTROLLER));
+      node->publish_cmd_vel_rt(cycle);
+    }, 200);
+  EXPECT_DOUBLE_EQ(cmd_vel_.get()->linear.x, 0.0);
+  EXPECT_GE(log.count({"No velocity command for more than 0.05 s"}), 1u);
+
+  // An equal command with a new stamp is a new one.
+  in_rt_cycles(
+    *node, [&](crom::Cycle & cycle) {
+      parts_->pose(cycle.now());
+      parts_->plugin_commands(0.4, cycle.now());
+      EXPECT_TRUE(node->cycle_rt(cycle).has_value());
+      node->publish_cmd_vel_rt(cycle);
+    }, 3);
+  EXPECT_NEAR(cmd_vel_.get()->linear.x, 0.4, 1e-9);
+}
+
+TEST_F(ControllerNodeTest, WithoutAControllerNothingIsComputedNorProposed)
+{
+  auto node = active(Parameters());
+  in_rt_cycles(
+    *node, [&](crom::Cycle & cycle) {
+      parts_->pose(cycle.now());
+      parts_->plugin_commands(0.4, cycle.now());
+      EXPECT_FALSE(node->cycle_rt(cycle).has_value());
+      node->publish_cmd_vel_rt(cycle);
+    }, 5);
+  EXPECT_FALSE(parts_->pending(VelocitySource::CONTROLLER));
+  EXPECT_EQ(parts_->line("cmd_vel.proposal.controller"), "");
+  EXPECT_EQ(cmd_vel_.get(), nullptr);
+}
+
+TEST_F(ControllerNodeTest, ItUsesTheNavigationStateItIsGiven)
+{
+  // The state of the system, of which every node has its views.
+  easynav::NavState state;
+  auto system = state.view("system_node");
+  auto recovery = state.view("recovery_manager_node");
+  ControllerNode node(with_controller().set("robot_limits.max_linear_acc", 1000.0).arguments());
+  node.use_nav_state(state);
+  EXPECT_EQ(node.nav_state().rt().owner(), "controller_node");
+  EXPECT_EQ(node.nav_state().main().owner(), "controller_node");
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  in_rt_cycles(
+    node, [&](crom::Cycle & cycle) {
+      easynav::velocity_command::propose(recovery, VelocitySource::TAKEOVER, command(0.2));
+      node.publish_cmd_vel_rt(cycle);
+    }, 5);
+  ASSERT_NE(cmd_vel_.get(), nullptr);
+  EXPECT_NEAR(cmd_vel_.get()->linear.x, 0.2, 1e-9);
+  system.begin_cycle();
+  EXPECT_TRUE(system.has("cmd_vel.proposal.takeover.taken")) << "what it took, it says there";
+  EXPECT_FALSE(easynav::velocity_command::peek(system, VelocitySource::TAKEOVER).has_value());
+}
+
+TEST_F(ControllerNodeTest, DeactivatedOrShutDownTheRobotIsBrakedAndTheLastWordIsAnExactZero)
+{
+  for (const bool shut_down : {false, true}) {
+    easynav::testing::Domain domain;
+    crom::Component robot("robot", "/", Parameters().arguments());
+    // Its decelerations are gentle: half a metre per second takes half a second to stop.
+    ControllerNode node(
+      with_controller().set("robot_limits.max_linear_acc", 1000.0).arguments());
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+    Parts parts(node);
+    auto cmd_vel = robot.connect_in<Twist>("cmd_vel");
+    in_rt_cycles(
+      node, [&](crom::Cycle & cycle) {
+        parts.pose(cycle.now());
+        parts.plugin_commands(0.5, cycle.now());
+        node.cycle_rt(cycle);
+        node.publish_cmd_vel_rt(cycle);
+      }, 20);
+    ASSERT_NE(cmd_vel.get(), nullptr);
+    EXPECT_NEAR(cmd_vel.get()->linear.x, 0.5, 1e-9);
+    // Proposed when the cycles stop: nobody will stand behind them later.
+    parts.propose(VelocitySource::CONTROLLER, command(0.7));
+    parts.propose(VelocitySource::TAKEOVER, command(0.8));
+    parts.propose(VelocitySource::OVERRIDE, command(0.9));
+
+    const auto start = std::chrono::steady_clock::now();
+    if (shut_down) {
+      easynav::make_transition(node, crom::Transition::Shutdown);
+      EXPECT_EQ(node.state(), State::Finalized);
+    } else {
+      ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Deactivate));
+    }
+    const auto took = std::chrono::steady_clock::now() - start;
+    EXPECT_GE(took, 400ms) << "it does not stop dead";
+    EXPECT_LT(took, 2s);
+    ASSERT_NE(cmd_vel.get(), nullptr);
+    EXPECT_EQ(*cmd_vel.get(), Twist()) << "an exact zero";
+
+    // The same in the navigation state: the command is a stop, and nothing is left proposed.
+    parts.reader.begin_cycle();
+    ASSERT_TRUE(parts.reader.has("cmd_vel"));
+    EXPECT_EQ(parts.reader.get<TwistStamped>("cmd_vel").twist, Twist());
+    for (const auto source :
+      {VelocitySource::CONTROLLER, VelocitySource::TAKEOVER, VelocitySource::OVERRIDE})
+    {
+      EXPECT_FALSE(parts.pending(source));
+    }
+  }
+}
+
+TEST_F(ControllerNodeTest, ActiveAgainNothingOfBeforeIsFollowed)
+{
+  for (const bool reconfigured : {false, true}) {
+    easynav::testing::Domain domain;
+    crom::Component robot("robot", "/", Parameters().arguments());
+    ControllerNode node(
+      with_controller().set("robot_limits.max_linear_acc", 1000.0)
+      .set("robot_limits.max_linear_decel", 1000.0).arguments());
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+    Parts parts(node);
+    auto cmd_vel = robot.connect_in<Twist>("cmd_vel");
+    in_rt_cycles(
+      node, [&](crom::Cycle & cycle) {
+        parts.pose(cycle.now());
+        parts.plugin_commands(0.5, cycle.now());
+        node.cycle_rt(cycle);
+        node.publish_cmd_vel_rt(cycle);
+      }, 10);
+    ASSERT_NEAR(cmd_vel.get()->linear.x, 0.5, 1e-9);
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Deactivate));
+    // Somebody proposes while it is not active.
+    parts.propose(VelocitySource::TAKEOVER, command(0.8));
+    if (reconfigured) {
+      ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup));
+      ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+    }
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+    (void)cmd_vel.updated();
+    ASSERT_EQ(*cmd_vel.get(), Twist());
+
+    // The stop left in the navigation state is not a new command of the controller, and
+    // what was proposed while it was not active is not followed.
+    EXPECT_FALSE(parts.pending(VelocitySource::TAKEOVER));
+    std::size_t published = 0;
+    in_rt_cycles(
+      node, [&](crom::Cycle & cycle) {
+        parts.pose(cycle.now());
+        EXPECT_FALSE(node.cycle_rt(cycle).has_value());
+        node.publish_cmd_vel_rt(cycle);
+        published += cmd_vel.updated() ? 1 : 0;
+      }, 5);
+    EXPECT_EQ(published, 0u);
+    EXPECT_EQ(*cmd_vel.get(), Twist());
+    // And it goes on as soon as the controller commands again.
+    in_rt_cycles(
+      node, [&](crom::Cycle & cycle) {
+        parts.pose(cycle.now());
+        parts.plugin_commands(0.3, cycle.now());
+        EXPECT_TRUE(node.cycle_rt(cycle).has_value());
+        node.publish_cmd_vel_rt(cycle);
+      }, 5);
+    EXPECT_NEAR(cmd_vel.get()->linear.x, 0.3, 1e-9);
+  }
+}
+
+TEST_F(ControllerNodeTest, WithoutARecentRobotPoseTheControllerDoesNotCompute)
+{
+  easynav::testing::LogCapture log;
+  // 50 ms of pose at most, cycles of 1 ms.
+  auto node = active(with_controller().set("pose_max_age", 0.05));
+  const crom::Duration max_age = crom::Duration::from_seconds(0.05);
+  // The plugin would give a new command in every cycle: proposed only when it computes.
+  const auto computes = [&](crom::Cycle & cycle) {
+      parts_->plugin_commands(0.4, cycle.now());
+      return node->cycle_rt(cycle).has_value();
+    };
+
+  // No localizer: it never computes.
+  in_rt_cycles(
+    *node, [&](crom::Cycle & cycle) {
+      EXPECT_FALSE(computes(cycle));
+      EXPECT_STREQ(node->held_by(), "it has no robot pose");
+    }, 20);
+  EXPECT_FALSE(parts_->pending(VelocitySource::CONTROLLER));
+  EXPECT_EQ(log.count({"The controller does not compute: it has no robot pose"}), 1u);
+
+  // A pose in every cycle: it computes in every one.
+  in_rt_cycles(
+    *node, [&](crom::Cycle & cycle) {
+      parts_->pose(cycle.now());
+      EXPECT_TRUE(computes(cycle));
+      EXPECT_EQ(node->held_by(), nullptr);
+    }, 20);
+  EXPECT_EQ(log.count({"The controller computes again"}, "INFO"), 1u);
+
+  // The localizer stops: it goes on while the last pose is recent, and then it does not.
+  std::optional<crom::Time> last_pose;
+  std::size_t computed = 0, held = 0;
+  in_rt_cycles(
+    *node, [&](crom::Cycle & cycle) {
+      if (!last_pose) {
+        last_pose = cycle.now();
+        parts_->pose(*last_pose);
+      }
+      const bool recent = cycle.now() - *last_pose <= max_age;
+      EXPECT_EQ(computes(cycle), recent) << "pose of " << (cycle.now() - *last_pose).seconds();
+      if (recent) {
+        ++computed;
+        EXPECT_EQ(node->held_by(), nullptr);
+      } else {
+        ++held;
+        EXPECT_STREQ(node->held_by(), "its robot pose is too old");
+      }
+    }, 300);
+  EXPECT_GE(computed, 1u);
+  EXPECT_GE(held, 200u);
+  EXPECT_EQ(log.count({"The controller does not compute: its robot pose is too old"}), 1u);
+  EXPECT_EQ(log.count({"The controller does not compute"}), 2u) << "said when it changes";
+}
+
+TEST_F(ControllerNodeTest, ThePoseIsRecentUpToItsMaximumAgeExactly)
+{
+  auto node = active(with_controller().set("pose_max_age", 0.05));
+  const auto ns = [](std::int64_t n) {return crom::Duration::from_nanoseconds(n);};
+  // (age of the pose, whether the controller computes)
+  const std::vector<std::pair<crom::Duration, bool>> cases {
+    {ns(0), true}, {ns(49'999'999), true}, {ns(50'000'000), true}, {ns(50'000'001), false},
+    {ns(1'000'000'000), false}, {ns(50'000'000), true},
+    // A pose stamped after the cycle (a localizer that extrapolates) is recent.
+    {ns(-1'000'000), true}};
+  std::size_t i = 0;
+  in_rt_cycles(
+    *node, [&](crom::Cycle & cycle) {
+      parts_->pose(cycle.now() - cases[i].first);
+      parts_->plugin_commands(0.4, cycle.now());
+      EXPECT_EQ(node->cycle_rt(cycle).has_value(), cases[i].second) << "case " << i;
+      EXPECT_EQ(node->held_by() == nullptr, cases[i].second) << "case " << i;
+      ++i;
+    }, cases.size());
+}
+
+TEST_F(ControllerNodeTest, ItAsksForRecentPerceptionsOnlyIfToldTo)
+{
+  // By default the perceptions are not looked at: a robot without sensors of points moves.
+  int asked = 0;
+  auto plain = active(with_controller());
+  plain->set_perceptions_stamp(
+    [&](const easynav::NavState &) {
+      ++asked;
+      return std::optional<crom::Time>();
+    });
+  in_rt_cycles(
+    *plain, [&](crom::Cycle & cycle) {
+      parts_->pose(cycle.now());
+      parts_->plugin_commands(0.4, cycle.now());
+      EXPECT_TRUE(plain->cycle_rt(cycle).has_value());
+    }, 5);
+  EXPECT_EQ(asked, 0);
+
+  // Told to, and nobody says how old they are: none is known, it never computes.
+  easynav::testing::LogCapture log;
+  auto told = active(with_controller().set("perceptions_max_age", 0.25));
+  in_rt_cycles(
+    *told, [&](crom::Cycle & cycle) {
+      parts_->pose(cycle.now());
+      parts_->plugin_commands(0.4, cycle.now());
+      EXPECT_FALSE(told->cycle_rt(cycle).has_value());
+      EXPECT_STREQ(told->held_by(), "it has no perceptions");
+    }, 5);
+  EXPECT_EQ(log.count({"The controller does not compute: it has no perceptions"}), 1u);
+}
+
+TEST_F(ControllerNodeTest, WithoutRecentPerceptionsTheControllerDoesNotCompute)
+{
+  auto node = active(with_controller().set("perceptions_max_age", 0.25).set("pose_max_age", 0.05));
+  // The age of the perceptions of each cycle, as the sensors would have left them; none: no
+  // perception arrived yet.
+  std::optional<crom::Duration> age;
+  bool pose = true;
+  crom::Time now;
+  const easynav::NavState * asked_with = nullptr;
+  node->set_perceptions_stamp(
+    [&](const easynav::NavState & nav_state) {
+      asked_with = &nav_state;
+      return age ? std::optional<crom::Time>(now - *age) : std::nullopt;
+    });
+  const auto ns = [](std::int64_t n) {return crom::Duration::from_nanoseconds(n);};
+  struct Case
+  {
+    std::optional<crom::Duration> age;
+    bool pose;
+    const char * held_by;
+  };
+  const std::vector<Case> cases {
+    {std::nullopt, true, "it has no perceptions"},
+    {ns(0), true, nullptr},
+    {ns(250'000'000), true, nullptr},
+    {ns(250'000'001), true, "its perceptions are too old"},
+    {ns(10'000'000'000), true, "its perceptions are too old"},
+    {ns(-5'000'000), true, nullptr},
+    // The pose comes first: without it the perceptions do not matter.
+    {ns(0), false, "its robot pose is too old"},
+    {std::nullopt, false, "its robot pose is too old"},
+    {ns(100'000'000), true, nullptr},
+    {std::nullopt, true, "it has no perceptions"}};
+  std::size_t i = 0;
+  in_rt_cycles(
+    *node, [&](crom::Cycle & cycle) {
+      now = cycle.now();
+      age = cases[i].age;
+      pose = cases[i].pose;
+      parts_->pose(pose ? now : now - crom::Duration::from_seconds(1.0));
+      parts_->plugin_commands(0.4, now);
+      const bool computed = node->cycle_rt(cycle).has_value();
+      EXPECT_EQ(computed, cases[i].held_by == nullptr) << "case " << i;
+      EXPECT_STREQ(node->held_by(), cases[i].held_by) << "case " << i;
+      ++i;
+    }, cases.size());
+  EXPECT_EQ(asked_with, &node->nav_state().rt()) << "it is asked with the view of the cycle";
+}
+
+TEST_F(ControllerNodeTest, WhenItDoesNotComputeTheRobotIsBrakedAtOnce)
+{
+  // (A message of this kind may have gone out less than a second ago, in another test.)
+  std::this_thread::sleep_for(1100ms);
+  easynav::testing::LogCapture log;
+  // A pose of 50 ms at most, and a command timeout that never comes into it: what brakes
+  // the robot is that its controller does not compute.
+  auto node = active(
+    with_controller().set("pose_max_age", 0.05).set("cmd_timeout", 10.0)
+    .set("dummy.rt_freq", 1000.0).set("robot_limits.max_linear_acc", 1000.0)
+    .set("robot_limits.max_linear_decel", 1000.0));
+  // (age of the pose, linear velocity) of what the robot was sent.
+  std::vector<std::pair<double, double>> sent;
+  std::optional<crom::Time> last_pose;
+  // The localizer gives a pose for 20 cycles and then dies; the controller commands half a
+  // metre per second while it computes.
+  const auto drive = [&](int cycles, int poses) {
+      in_rt_cycles(
+        *node, [&](crom::Cycle & cycle) {
+          if (cycle.number() <= static_cast<std::uint64_t>(poses)) {
+            last_pose = cycle.now();
+            parts_->pose(*last_pose);
+          }
+          parts_->plugin_commands(0.5, cycle.now());
+          (void)node->cycle_rt(cycle);
+          node->publish_cmd_vel_rt(cycle);
+          if (cmd_vel_.updated()) {
+            sent.emplace_back((cycle.now() - *last_pose).seconds(), cmd_vel_.get()->linear.x);
+          }
+        }, cycles);
+    };
+  drive(300, 20);
+  ASSERT_FALSE(sent.empty());
+  // It moved while its pose was recent...
+  const auto moving = std::find_if(
+    sent.begin(), sent.end(), [](const auto & s) {return std::abs(s.second - 0.5) < 1e-9;});
+  ASSERT_NE(moving, sent.end());
+  EXPECT_DOUBLE_EQ(sent.back().second, 0.0) << "and was braked";
+  // ...and was braked in the cycle that found the pose too old, not after cmd_timeout.
+  const auto stop = std::find_if(moving, sent.end(), [](const auto & s) {return s.second == 0.0;});
+  ASSERT_NE(stop, sent.end());
+  EXPECT_GT(stop->first, 0.05);
+  for (auto it = moving; it != stop; ++it) {
+    EXPECT_LE(it->first, 0.05) << "it never moved with an older pose";
+  }
+  EXPECT_EQ(
+    log.count({"The controller is held (its robot pose is too old): stopping the robot"}), 1u);
+
+  // The recovery system may still move it: its commands do not need the controller.
+  auto published = run(
+    *node, 5, [&](crom::Cycle & cycle) {
+      (void)node->cycle_rt(cycle);
+      propose(VelocitySource::TAKEOVER, command(-0.1));
+    });
+  ASSERT_TRUE(published.back().has_value());
+  EXPECT_NEAR(published.back()->linear.x, -0.1, 1e-9);
+  ASSERT_NE(node->held_by(), nullptr);
+
+  // The localizer is back: the controller commands again.
+  sent.clear();
+  drive(10, 10);
+  ASSERT_FALSE(sent.empty());
+  EXPECT_NEAR(sent.back().second, 0.5, 1e-9);
+  EXPECT_EQ(node->held_by(), nullptr);
+}
+
+TEST_F(ControllerNodeTest, WithoutRecentPerceptionsTheRobotIsBrakedWithinItsLimits)
+{
+  // (A message of this kind may have gone out less than a second ago, in another test.)
+  std::this_thread::sleep_for(1100ms);
+  easynav::testing::LogCapture log;
+  // Gentle decelerations: 0.2 m/s take 200 ms to stop.
+  auto node = active(
+    with_controller().set("perceptions_max_age", 0.1).set("cmd_timeout", 10.0)
+    .set("dummy.rt_freq", 1000.0).set("robot_limits.max_linear_acc", 1000.0));
+  std::optional<crom::Time> perceptions;
+  node->set_perceptions_stamp([&](const easynav::NavState &) {return perceptions;});
+  std::vector<double> speeds;
+  bool held_seen = false;
+  const auto start = std::chrono::steady_clock::now();
+  in_rt_cycles(
+    *node, [&](crom::Cycle & cycle) {
+      // The sensors give data for 20 cycles and then stop.
+      if (cycle.number() <= 20) {
+        perceptions = cycle.now();
+      }
+      parts_->pose(cycle.now());
+      parts_->plugin_commands(0.2, cycle.now());
+      (void)node->cycle_rt(cycle);
+      node->publish_cmd_vel_rt(cycle);
+      held_seen = held_seen || node->held_by() != nullptr;
+      if (held_seen && cmd_vel_.updated()) {
+        speeds.push_back(cmd_vel_.get()->linear.x);
+      }
+    }, 700);
+  const auto took = std::chrono::steady_clock::now() - start;
+  ASSERT_TRUE(held_seen);
+  EXPECT_STREQ(node->held_by(), "its perceptions are too old");
+  ASSERT_GT(speeds.size(), 3u);
+  double previous = 0.2;
+  for (const double speed : speeds) {
+    EXPECT_LE(speed, previous + 1e-12) << "it only brakes";
+    EXPECT_LE(previous - speed, 1.0 * 0.1 + 1e-9) << "within the deceleration limit";
+    previous = speed;
+  }
+  EXPECT_LT(speeds.front(), 0.2);
+  EXPECT_GT(speeds.front(), 0.05) << "it does not stop dead";
+  if (took > 500ms) {
+    // (A ramp nobody renews ends when the smoother is within its tolerance of the target.)
+    EXPECT_NEAR(speeds.back(), 0.0, 1e-6);
+  }
+  EXPECT_EQ(
+    log.count({"The controller is held (its perceptions are too old): stopping the robot"}), 1u);
 }

@@ -52,7 +52,7 @@ public:
    * This method will be called by the system's ControllerNode to run the control algorithm.
    *
    */
-  void update_rt(crom::Cycle & cycle) override;
+  void update_rt(NavState & nav_state) override;
 
 private:
   /**

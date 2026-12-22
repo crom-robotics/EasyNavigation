@@ -18,11 +18,9 @@
 #ifndef EASYNAV_CONTROLLER__VELOCITYMUX_HPP_
 #define EASYNAV_CONTROLLER__VELOCITYMUX_HPP_
 
-#include <array>
-#include <optional>
-
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
 
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/VelocityCommand.hpp"
 
 namespace easynav
@@ -32,19 +30,20 @@ namespace easynav
  * @class VelocityMux
  * @brief Decides, every RT cycle, which velocity command is sent to the robot.
  *
- * Takes the commands proposed since the last selection, each once, and picks, by priority:
+ * Takes the commands proposed in the navigation state since the last selection (see
+ * velocity_command), each once, and picks, by priority:
+ * 0. zero, braking within the limits, while motion is inhibited ("inhibit_motion");
  * 1. an emergency override (VelocitySource::OVERRIDE, published as is, not smoothed);
  * 2. a command that takes over the robot's motion (VelocitySource::TAKEOVER);
- * 3. zero, while navigation is paused;
+ * 3. zero, while navigation is paused ("navigation_paused");
  * 4. the nominal controller's command (VelocitySource::CONTROLLER).
  * With no new proposal, the last target is kept, so the smoother can keep ramping towards it.
- * Proposals may come from another thread than the selection.
  */
 class VelocityMux
 {
 public:
   /// @brief Who the selected command comes from.
-  enum class Choice {NONE, CONTROLLER, PAUSED, TAKEOVER, OVERRIDE};
+  enum class Choice {NONE, CONTROLLER, PAUSED, TAKEOVER, OVERRIDE, INHIBITED};
 
   /// @brief This cycle's selection.
   struct Selection
@@ -55,21 +54,17 @@ public:
     bool smooth {true};                    ///< Whether it must go through the smoother.
   };
 
-  /// @brief Proposes \p source's command; the next select() takes it. A newer one from the
-  /// same source replaces it.
-  void propose(VelocitySource source, const crom::geometry_msgs::msg::TwistStamped & cmd);
+  /// @brief Takes this cycle's proposals from \p nav_state and selects the command.
+  Selection select(NavState & nav_state);
 
-  /// @brief Takes the proposals and selects the command.
-  /// @param paused Whether navigation is paused (then the controller's command is a stop).
-  Selection select(bool paused);
-
-  /// @brief Forgets the last target and what was proposed (e.g. on activation).
+  /// @brief Forgets the last target (e.g. after stopping the robot).
   void reset();
 
+  /// @brief Forgets the last target, and takes what is proposed in \p nav_state so that
+  /// nobody follows it later (e.g. on activation).
+  void reset(NavState & nav_state);
+
 private:
-  // Proposed and selected by the stages of the real-time loop, one after the other in one
-  // thread (CROM D-87): no lock.
-  std::array<std::optional<crom::geometry_msgs::msg::TwistStamped>, 3> pending_;
   crom::geometry_msgs::msg::TwistStamped last_target_;
   Choice last_choice_ {Choice::NONE};
 };
