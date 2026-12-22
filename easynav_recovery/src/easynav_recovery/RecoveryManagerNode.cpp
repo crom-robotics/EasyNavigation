@@ -109,16 +109,18 @@ RecoveryManagerNode::on_cleanup()
 void
 RecoveryManagerNode::cycle(crom::Cycle & cycle)
 {
+  NavState & nav_state = nav_state_.begin();
   if (auto manager = get_recovery_manager()) {
-    manager->internal_update(cycle);
+    manager->internal_update(cycle, nav_state);
   }
 }
 
 bool
 RecoveryManagerNode::cycle_rt(crom::Cycle & cycle)
 {
+  NavState & nav_state = nav_state_.begin_rt();
   auto manager = get_recovery_manager();
-  return manager ? manager->internal_update_rt(cycle) : false;
+  return manager ? manager->internal_update_rt(cycle, nav_state) : false;
 }
 
 void

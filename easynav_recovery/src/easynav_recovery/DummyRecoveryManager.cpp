@@ -32,8 +32,7 @@ DummyRecoveryManager::on_initialize()
 }
 
 void
-DummyRecoveryManager::update(
-  [[maybe_unused]] crom::Cycle & cycle)
+DummyRecoveryManager::update([[maybe_unused]] NavState & nav_state)
 {
   const auto updates = static_cast<std::int64_t>(++update_count_);
   if (asked_) {
@@ -52,8 +51,7 @@ DummyRecoveryManager::update(
 }
 
 bool
-DummyRecoveryManager::update_rt(
-  [[maybe_unused]] crom::Cycle & cycle)
+DummyRecoveryManager::update_rt([[maybe_unused]] NavState & nav_state)
 {
   update_rt_count_++;
   return false;

@@ -23,6 +23,8 @@
 
 #include "pluginlib/class_loader.hpp"
 
+#include "easynav_common/NodeNavState.hpp"
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/Transitions.hpp"
 #include "easynav_core/RecoveryManagerBase.hpp"
 #include "easynav_core/SystemActions.hpp"
@@ -39,7 +41,9 @@ namespace easynav
  * own: the real-time one in the cycles "rt" of the component, in every cycle of the
  * real-time loop, right before the velocity command is published (an emergency command is
  * never later than one of those cycles), and the other in its main cycles, at
- * "recovery_manager.freq", after the rest of EasyNav has run.
+ * "recovery_manager.freq", after the rest of EasyNav has run. The recovery system reads what
+ * the rest left in the navigation state, and proposes its velocity commands there, as
+ * "cmd_vel.proposal.takeover" and "cmd_vel.proposal.override".
  */
 class RecoveryManagerNode : public crom::Component
 {
@@ -59,6 +63,13 @@ public:
 
   /// @brief How often its other update runs: "recovery_manager.freq" (Hz).
   [[nodiscard]] double get_frequency();
+
+  /// @brief Makes `state` the navigation state it works on: the one of the whole system.
+  /// Before it is configured.
+  void use_nav_state(const NavState & state) {nav_state_.use(state);}
+
+  /// @brief Its views of the navigation state: one per cycle, written as "recovery_node".
+  [[nodiscard]] NodeNavState & nav_state() {return nav_state_;}
 
   /// @brief One cycle of the recovery system that is not real-time.
   void cycle(crom::Cycle & cycle);
@@ -87,6 +98,9 @@ private:
   std::unique_ptr<pluginlib::ClassLoader<RecoveryManagerBase>> loader_;
   std::shared_ptr<RecoveryManagerBase> manager_;
   std::weak_ptr<SystemActions> system_actions_;
+
+  // Outlives the recovery managers: what one left is there after a configure again.
+  NodeNavState nav_state_ {"recovery_node"};
 };
 
 }  // namespace easynav

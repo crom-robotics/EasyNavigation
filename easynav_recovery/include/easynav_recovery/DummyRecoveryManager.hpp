@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <string>
 
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_core/RecoveryManagerBase.hpp"
 
 namespace easynav
@@ -69,10 +70,10 @@ public:
 
 protected:
   /// @brief Does nothing.
-  void update(crom::Cycle & cycle) override;
+  void update(NavState & nav_state) override;
 
   /// @brief Does nothing: never commands the robot.
-  bool update_rt(crom::Cycle & cycle) override;
+  bool update_rt(NavState & nav_state) override;
 
 private:
   std::atomic<bool> active_ {false};
