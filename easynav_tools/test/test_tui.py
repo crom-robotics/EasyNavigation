@@ -96,6 +96,27 @@ def easynav(shm_dir):
 
 # ---------- Each topic, from a CROM writer to its panel ----------
 
+def test_an_easynav_of_another_machine_is_not_said_missing(run_tui, monkeypatch):
+    # No cycle of /system_node here, but what it says keeps coming.
+    monkeypatch.setattr(tui, 'SILENCE', 0.5)
+
+    async def scenario(app, pilot, robot):
+        text = robot.connect_out('std_msgs/msg/String', 'easynav_navstate')
+        await until(pilot, lambda: 'not running' in shown(app.st_notice), 'said while silent')
+        end = time.monotonic() + 2.0
+        said = None
+        while time.monotonic() < end:
+            text.set(message('std_msgs/msg/String', data='goals = none'))
+            await pilot.pause(0.05)
+            if app.topics['navstate'].heard > 0:
+                said = shown(app.st_notice) if app.st_notice.display else ''
+        assert 'not running' not in said
+        await until(pilot, lambda: 'another machine' in shown(app.st_timestats))
+        await until(pilot, lambda: 'not running' in shown(app.st_notice), 'silent again')
+
+    run_tui(scenario)
+
+
 def test_velocities_are_shown_the_two_kinds_together(run_tui):
     async def scenario(app, pilot, robot):
         assert shown(app.box_twist) == 'Esperando Twist/TwistStamped…'
@@ -208,7 +229,7 @@ def test_it_reads_only_the_easynav_of_its_namespace(run_tui):
             mine.set(message('std_msgs/msg/String', data='mine = 1'))
             await until(pilot, lambda: shown(app.st_navstate) == 'mine = 1')
             assert theirs.readers == 0 and mine.readers == 1
-        await until(pilot, lambda: '/robot1' in shown(app.st_notice), timeout=3.0)
+        await until(pilot, lambda: '/robot1' in shown(app.st_notice))
     run_tui(scenario, '/robot1')
 
 
@@ -240,7 +261,7 @@ def test_a_malformed_message_is_said_and_the_next_one_is_read(run_tui):
 def test_easynav_starts_after_the_tui_and_restarts(run_tui, easynav):
     async def scenario(app, pilot, robot):
         await until(pilot, lambda: app.st_notice.display)
-        assert 'EasyNav is not running on this machine in /' in shown(app.st_notice)
+        assert 'EasyNav is not running in /' in shown(app.st_notice)
         first = easynav('first')
         await until(pilot, lambda: 'first = ' in shown(app.st_navstate))
         await until(pilot, lambda: not app.st_notice.display, 'the notice goes')

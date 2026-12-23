@@ -23,6 +23,7 @@ An input keeps what arrives, and the screen looks at it a few times per second.
 
 import asyncio
 import sys
+import time
 
 from rich.text import Text
 
@@ -48,6 +49,10 @@ except ImportError as error:
     crom, crom_missing = None, error
 
 
+# Seconds without a word from EasyNav, not running here, to say that it is not running.
+SILENCE = 3.0
+
+
 class Topic:
     """
     A topic of EasyNav while its panel is on, and who shows what arrives.
@@ -60,6 +65,7 @@ class Topic:
         self.show = show
         self.port = None
         self.error: str | None = None
+        self.heard = -float('inf')  # When something last came, by time.monotonic().
 
     def read(self, component) -> None:
         """Show the messages not seen yet, all together and oldest first; never wait."""
@@ -73,6 +79,7 @@ class Topic:
         if news or error:  # Said until something good comes.
             self.error = error
         if news:
+            self.heard = time.monotonic()
             self.show(news)
 
     def close(self) -> None:
@@ -224,6 +231,7 @@ class EasyNavTabbedApp(App):
             'mitigation': Topic(MitigationProcessor, self.show_mitigation),
         }
         self.page = ''
+        self.elsewhere = False  # EasyNav speaks, and does not run on this machine.
         # The panels somebody switched off: neither read nor shown.
         self.off: set[str] = set()
 
@@ -364,11 +372,16 @@ class EasyNavTabbedApp(App):
     def look_around(self) -> None:
         """Say what is missing; and the diagnostics again: one nobody repeats gets old."""
         notices = [topic.error for topic in self.topics.values() if topic.error]
+        self.elsewhere = False
         namespace = self.component.namespace
         try:
             self.component.observe(f"{namespace.rstrip('/')}/system_node")
         except crom.Error:
-            notices.insert(0, f'EasyNav is not running on this machine in {namespace}: waiting')
+            # Not on this machine: on another one, if what it says keeps coming.
+            last = max(topic.heard for topic in self.topics.values())
+            self.elsewhere = time.monotonic() - last <= SILENCE
+            if not self.elsewhere:
+                notices.insert(0, f'EasyNav is not running in {namespace}: waiting')
         self._update(self.st_notice, Text('\n'.join(notices)))
         self.st_notice.display = bool(notices)
         self._update_diagnostics()
@@ -379,6 +392,8 @@ class EasyNavTabbedApp(App):
         while self.page == 'status' and 'timestats' not in self.off:
             rows = await asyncio.to_thread(self.trace_stats.poll)
             table = TraceStats.rows2text(rows, self.trace_stats.error)
+            if self.elsewhere and not rows:
+                table = 'EasyNav runs on another machine: its times are measured, and seen, there'
             self._timestats_text = Text(table, no_wrap=True)
             self._update(self.st_timestats, self._timestats_text)
             await asyncio.sleep(self.trace_stats.window)  # Until all it says is new.

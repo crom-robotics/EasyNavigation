@@ -47,7 +47,7 @@ for p in $(pgrep -u "$USER" -f 'gz sim|system_main|rmw_zenohd|cromd' 2>/dev/null
 done
 
 ENV="source /opt/ros/rolling/setup.bash && source $WS/install/setup.bash && \
-export ROS_DOMAIN_ID=$DOMAIN RMW_IMPLEMENTATION=rmw_zenoh_cpp \
+export ROS_DOMAIN_ID=$DOMAIN GZ_PARTITION=easynav_e2e_$DOMAIN RMW_IMPLEMENTATION=rmw_zenoh_cpp \
 ZENOH_CONFIG_OVERRIDE='connect/endpoints=[\"tcp/127.0.0.1:$PORT\"];scouting/multicast/enabled=false' \
 CROM_ZENOH_ROUTER=tcp/127.0.0.1:$PORT CROM_SECURITY_DIR=$WORK/no-security\
 ${E2E_CROMD:+ CROM_CROMD=$E2E_CROMD}${E2E_ENV:+ $E2E_ENV} && unset ZENOH_SESSION_CONFIG_URI ZENOH_ROUTER_CONFIG_URI"
