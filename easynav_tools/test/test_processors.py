@@ -12,31 +12,33 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for easynav_tools utility functions (no ROS node required)."""
+"""Unit tests of what the tools show of each message and of what CROM counts (no node)."""
 
 import json
 import math
-import time
 
 from builtin_interfaces.msg import Duration
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from easynav_interfaces.msg import GoalManagerInfo, NavigationControl
 from easynav_tools.cli.verb_utils import bbcode_to_ansi
-from easynav_tools.controller.ros_controllers import (
+from easynav_tools.controller import crom_stats
+from easynav_tools.controller.crom_stats import ps2text, TraceStats
+from easynav_tools.controller.processors import (
     _fmt_duration,
     _fmt_pose,
     _quat_to_yaw,
-    CromPs,
     DiagnosticsProcessor,
     EasyNavControlProcessor,
     GoalManagerInfoProcessor,
+    MitigationProcessor,
     NavStateProcessor,
-    TraceStats,
     TwistProcessor,
     TwistStampedProcessor,
 )
 from geometry_msgs.msg import Pose, PoseStamped, Quaternion, Twist, TwistStamped
 from nav_msgs.msg import Goals
+import pytest
+from rcl_interfaces.msg import Log
 from std_msgs.msg import String
 
 
@@ -84,6 +86,12 @@ def test_bbcode_color_enabled_bold():
 def test_bbcode_color_enabled_unknown_tag_stripped():
     result = bbcode_to_ansi('[unknown]val[/unknown]', enable_color=True)
     assert result == 'val'
+
+
+@pytest.mark.parametrize('color', [True, False])
+def test_bbcode_brackets_that_were_text_are_kept(color):
+    result = bbcode_to_ansi('[red]x[/red] in \\[map] \\[/red]', enable_color=color)
+    assert result.endswith(' in [map] [/red]') and '\\' not in result
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -187,6 +195,13 @@ def test_easynavcontrol_distance_fields():
     text = EasyNavControlProcessor.msg2text(msg)
     assert '5.500' in text
     assert '2.200' in text
+
+
+def test_easynavcontrol_the_message_is_text_not_markup():
+    msg = NavigationControl(status_message='no path in [map] [/]')
+    text = EasyNavControlProcessor.msg2text(msg)
+    assert 'no path in \\[map] \\[/]' in text
+    assert 'no path in [map] [/]' in bbcode_to_ansi(text, enable_color=True)
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -408,12 +423,13 @@ def test_trace_stats_table_says_why_it_is_empty():
     assert TraceStats.rows2text([], 'crom not found').endswith('crom not found')
 
 
-def test_trace_stats_only_the_spans_of_its_namespace_in_order():
-    mine = TraceStats.of_namespace(SPANS, '/robot1')
-    assert [s['span'] for s in mine] == [
-        '/robot1/controller_node:rt', '/robot1/planner_node:astar.update']
-    assert len(TraceStats.of_namespace(SPANS, '')) == 3
-    assert TraceStats('/').namespace == '' and TraceStats('/robot1/').namespace == '/robot1'
+def test_trace_stats_only_the_spans_of_its_namespace_in_order(tmp_path):
+    answer = json.dumps({'version': 1, 'spans': SPANS})
+    for namespace, seen in (('/robot1', 2), ('/robot1/', 2), ('/', 3), ('', 3), ('/robot', 0)):
+        stats = TraceStats(namespace)
+        stats.program = _fake_crom(tmp_path, f"echo '{answer}'")
+        names = [s['span'] for s in stats.poll()]
+        assert len(names) == seen and names == sorted(names), namespace
 
 
 def _fake_crom(tmp_path, body):
@@ -458,28 +474,26 @@ def test_trace_stats_asks_crom_and_tells_when_it_cannot(tmp_path):
     stats.program = _fake_crom(tmp_path, 'echo not json')
     assert stats.poll() == [] and 'not JSON' in stats.error
     stats.program = None
-    assert stats.poll() == []
+    assert stats.poll() == [] and 'crom not found' in stats.error
+    stats.program = str(tmp_path / 'gone')
+    assert stats.poll() == [] and 'gone' in stats.error
+
+
+def test_trace_stats_finds_crom_in_the_path_or_next_to_the_packages(tmp_path, monkeypatch):
+    (tmp_path / 'bin').mkdir()
+    program = _fake_crom(tmp_path / 'bin', 'true')
+    monkeypatch.setenv('PATH', str(tmp_path / 'bin'))
+    assert crom_stats._crom_program() == program
+    monkeypatch.setenv('PATH', '/nowhere')
+    monkeypatch.setenv('AMENT_PREFIX_PATH', f'/nowhere:{tmp_path}')
+    assert crom_stats._crom_program() == program
+    monkeypatch.setenv('AMENT_PREFIX_PATH', '')
+    assert crom_stats._crom_program() is None
 
 
 # ─────────────────────────────────────────────────────────────────────
 # NavStateProcessor: the text of 'easynav_navstate'
 # ─────────────────────────────────────────────────────────────────────
-
-class _FakeNode:
-    """Keeps what was subscribed and destroyed, without a graph."""
-
-    def __init__(self):
-        self.subscriptions = []
-        self.destroyed = []
-
-    def create_subscription(self, msg_type, topic, callback, qos):
-        sub = {'type': msg_type, 'topic': topic, 'callback': callback, 'qos': qos}
-        self.subscriptions.append(sub)
-        return sub
-
-    def destroy_subscription(self, sub):
-        self.destroyed.append(sub)
-
 
 # What debug_string() of the NavState writes: "key = value" lines sorted by key.
 NAVSTATE_TEXT = (
@@ -497,42 +511,9 @@ def test_navstate_msg2text_is_the_text_of_the_message():
     assert NavStateProcessor.msg2text(String()) == ''
 
 
-def test_navstate_subscribes_to_the_one_topic_in_the_namespace_of_the_node():
-    node = _FakeNode()
-    NavStateProcessor(node, lambda msg: None)
-    assert len(node.subscriptions) == 1
-    sub = node.subscriptions[0]
-    # Relative: in the namespace of EasyNav, where the tool was sent with __ns.
-    assert sub['topic'] == 'easynav_navstate'
-    assert sub['type'] is String
-
-
-def test_navstate_no_text_before_the_first_message():
-    processor = NavStateProcessor(_FakeNode(), None)
-    assert processor.text is None
-    assert NavStateProcessor.render(processor.text) == NavStateProcessor.WAITING
-    assert 'easynav_navstate' in NavStateProcessor.WAITING
-
-
-def test_navstate_keeps_the_last_text_and_tells_its_callback():
-    node = _FakeNode()
-    seen = []
-    processor = NavStateProcessor(node, seen.append)
-    deliver = node.subscriptions[0]['callback']
-    first, second = String(data='a = 1\n'), String(data='b = 2\n')
-    deliver(first)
-    assert processor.text == 'a = 1\n' and seen == [first]
-    deliver(second)
-    # The new text takes the place of the previous: nothing of it stays.
-    assert processor.text == 'b = 2\n' and seen == [first, second]
-    assert 'a = 1' not in NavStateProcessor.render(processor.text)
-
-
-def test_navstate_without_a_callback_still_keeps_the_text():
-    node = _FakeNode()
-    processor = NavStateProcessor(node)
-    node.subscriptions[0]['callback'](String(data='a = 1\n'))
-    assert processor.text == 'a = 1\n'
+def test_navstate_before_the_first_text_it_says_it_waits():
+    assert NavStateProcessor.render(None) == NavStateProcessor.WAITING
+    assert NavStateProcessor.TOPIC in NavStateProcessor.WAITING
 
 
 def test_navstate_an_empty_text_is_said_not_shown_as_nothing():
@@ -581,14 +562,6 @@ def test_navstate_a_very_long_text_is_not_cut():
     assert NavStateProcessor.render(one_line) == one_line
 
 
-def test_navstate_destroy_stops_reading():
-    node = _FakeNode()
-    processor = NavStateProcessor(node, None)
-    processor.destroy()
-    # Without a reader EasyNav stops making the text.
-    assert node.destroyed == [node.subscriptions[0]]
-
-
 # ─────────────────────────────────────────────────────────────────────
 # DiagnosticsProcessor: every writer says its own statuses
 # ─────────────────────────────────────────────────────────────────────
@@ -605,20 +578,13 @@ def _diagnostics(*statuses):
     return msg
 
 
-def _diagnostics_processor():
-    processor = DiagnosticsProcessor.__new__(DiagnosticsProcessor)
-    processor.statuses = {}
-    processor.callback = None
-    return processor
-
-
 def test_diagnostics_says_it_waits_when_there_are_none():
-    assert 'No diagnostics' in _diagnostics_processor().text()
+    assert 'No diagnostics' in DiagnosticsProcessor().text()
     assert 'No diagnostics' in DiagnosticsProcessor.msg2text(DiagnosticArray())
 
 
 def test_diagnostics_of_one_writer_do_not_replace_those_of_another():
-    processor = _diagnostics_processor()
+    processor = DiagnosticsProcessor()
     processor.merge(_diagnostics(('sensors', DiagnosticStatus.OK, 'all fresh', {})), now=0.0)
     processor.merge(_diagnostics(('localizer', DiagnosticStatus.OK, 'converged', {})), now=1.0)
     processor.merge(_diagnostics(('path', DiagnosticStatus.OK, 'valid', {})), now=1.0)
@@ -628,7 +594,7 @@ def test_diagnostics_of_one_writer_do_not_replace_those_of_another():
 
 
 def test_diagnostics_a_new_status_takes_the_place_of_the_one_with_its_name():
-    processor = _diagnostics_processor()
+    processor = DiagnosticsProcessor()
     processor.merge(_diagnostics(('sensors', DiagnosticStatus.OK, 'all fresh', {})), now=0.0)
     processor.merge(_diagnostics(('sensors', DiagnosticStatus.ERROR, 'laser stale', {})), now=1.0)
     text = processor.text(now=1.0)
@@ -637,7 +603,7 @@ def test_diagnostics_a_new_status_takes_the_place_of_the_one_with_its_name():
 
 
 def test_diagnostics_the_worst_first_then_by_name():
-    processor = _diagnostics_processor()
+    processor = DiagnosticsProcessor()
     processor.merge(_diagnostics(
         ('b_ok', DiagnosticStatus.OK, '', {}),
         ('a_ok', DiagnosticStatus.OK, '', {}),
@@ -649,7 +615,7 @@ def test_diagnostics_the_worst_first_then_by_name():
 
 
 def test_diagnostics_show_their_values_and_text_is_not_taken_as_markup():
-    processor = _diagnostics_processor()
+    processor = DiagnosticsProcessor()
     processor.merge(_diagnostics(
         ('localizer', DiagnosticStatus.WARN, 'in [map]', {'covariance_trace': '0.3'})), now=0.0)
     text = processor.text(now=0.0)
@@ -659,7 +625,7 @@ def test_diagnostics_show_their_values_and_text_is_not_taken_as_markup():
 
 
 def test_diagnostics_what_nobody_repeats_is_shown_as_old():
-    processor = _diagnostics_processor()
+    processor = DiagnosticsProcessor()
     processor.merge(_diagnostics(('sensors', DiagnosticStatus.OK, 'all fresh', {})), now=0.0)
     assert 'ago' not in processor.text(now=DiagnosticsProcessor.OLD_AFTER)
     assert 'last said 8 s ago' in processor.text(now=8.0)
@@ -667,65 +633,83 @@ def test_diagnostics_what_nobody_repeats_is_shown_as_old():
     assert 'ago' not in processor.text(now=10.0)
 
 
+def test_diagnostics_severity_is_the_same_as_bytes_and_as_a_number():
+    class Status:
+        name, message, hardware_id, values = 'x', '', '', []
+
+    for level, label in ((0, 'OK'), (1, 'WARN'), (2, 'ERROR'), (3, 'STALE'), (7, '7')):
+        seen = set()
+        for as_said in (level, bytes([level])):  # CROM, rclpy.
+            status = Status()
+            status.level = as_said
+            seen.add(DiagnosticsProcessor.status2text(status))
+        assert len(seen) == 1 and f']{label}[' in seen.pop()
+
+
 # ─────────────────────────────────────────────────────────────────────
-# CromPs: how each component runs
+# MitigationProcessor
 # ─────────────────────────────────────────────────────────────────────
 
-PS = """COMPONENT              WHERE  PID  STATE  IN  OUT  SRV  RETRY  CYCLE
-/robot1/controller_node  local  7    alive  3   2    -    0      running rt80: 30.0 Hz
-/robot1/system_node      local  7    alive  1   4    -    0      running: 200.0 Hz
-  it waited 1.8ms for 'particles', held by slow
-/robot2/system_node      local  9    alive  1   4    -    0      running: 200.0 Hz
-  something of robot2
-/talker                  local  3    alive  0   1    -    0      -
-"""
+def test_mitigation_lines_and_the_one_that_ends_the_episode():
+    said = {Log.DEBUG: 'DEBUG', Log.INFO: 'INFO', Log.WARN: 'WARN', Log.ERROR: 'ERROR',
+            Log.FATAL: 'FATAL', 3: '3'}
+    for level, label in said.items():
+        msg = Log(level=level, name='reflex', msg='back [1 m]')
+        assert MitigationProcessor.msg2line(msg).endswith(
+            f']{label}[/' + MitigationProcessor.msg2line(msg).split('[/', 1)[1])
+        assert '\\[reflex]: back [1 m]' in MitigationProcessor.msg2line(msg)
+        assert MitigationProcessor.is_resolved_sentinel(msg) == (level == Log.DEBUG)
 
 
-def test_crom_ps_everything_without_a_namespace():
-    assert CromPs.of_namespace(PS, '') == PS.rstrip('\n')
+# ─────────────────────────────────────────────────────────────────────
+# ps2text: how each component runs
+# ─────────────────────────────────────────────────────────────────────
+
+CYCLE = {
+    'state': 'running', 'lifecycle': 'active', 'rt_priority': None, 'period': 0.005,
+    'deadline': 0.005, 'cycle': 9, 'steps': 8, 'held': 1, 'deadline_misses': 2, 'skipped': 3,
+    'last_step': 761e-9, 'max_step': 0.0185, 'last_late': 0.0, 'max_late': 0.0,
+    'lock_waits': 0, 'lock_max_wait': 0.0, 'lock_max_hold': 0.0, 'allocations': None,
+    'cause': None, 'role': None}
 
 
-def test_crom_ps_only_the_components_of_its_namespace_with_their_lines():
-    lines = CromPs.of_namespace(PS, '/robot1').splitlines()
-    assert lines[0].startswith('COMPONENT')
-    assert [line.split()[0] for line in lines[1:3]] == [
-        '/robot1/controller_node', '/robot1/system_node']
-    assert lines[3].strip().startswith('it waited')
-    assert len(lines) == 4
+def _ps(*nodes, daemon=True, silent=()):
+    return {'version': 1, 'daemon': daemon, 'silent': list(silent), 'nodes': [
+        {'node': name, 'where': 'local', 'pid': 7, 'alive': True, 'inputs': 1, 'outputs': 2,
+         'services': 0, 'retries': 0, 'cycle': cycle} for name, cycle in nodes]}
 
 
-def test_crom_ps_a_namespace_that_is_only_a_prefix_of_another_is_not_it():
-    assert len(CromPs.of_namespace(PS, '/robot').splitlines()) == 1
+def test_ps_a_line_per_component_and_cycle_as_crom_says_it():
+    lines = ps2text(_ps(('/system_node', CYCLE), ('/talker', None))).splitlines()
+    assert lines[0].split() == [
+        'COMPONENT', 'WHERE', 'PID', 'STATE', 'IN', 'OUT', 'SRV', 'RETRY', 'CYCLE']
+    assert lines[1].endswith(
+        'running: 200 Hz, 8 steps, 1 held, 2 late, 3 skipped, step 761 ns (max 18.5 ms)')
+    assert lines[2].split() == ['/talker', 'local', '7', 'alive', '1', '2', '0', '0', '-']
+    assert lines[1].index('local') == lines[2].index('local'), 'columns that align'
 
 
-def test_crom_ps_asks_crom_and_tells_when_it_cannot(tmp_path):
-    ps = CromPs('/robot2')
-    script = tmp_path / 'ps.txt'
-    script.write_text(PS)
-    ps.program = _fake_crom(tmp_path, f'cat {script}')
-    assert '/robot2/system_node' in ps.poll() and '/robot1' not in ps.poll()
-    assert ps.error is None
-    ps.program = _fake_crom(tmp_path, 'echo "no domain" >&2; exit 1')
-    assert ps.poll() == '' and ps.error == 'no domain'
-    assert CromPs.text(ps.poll(), ps.error) == 'no domain'
-    ps.program = None
-    assert ps.poll() == ''
+def test_ps_what_only_some_cycles_have_is_said_when_there_is():
+    cycle = CYCLE | {
+        'state': 'inactive', 'cause': 'late', 'rt_priority': 80, 'period': 0.4,
+        'lock_waits': 2, 'lock_max_wait': 0.0018, 'lock_max_hold': 1.5, 'allocations': 0,
+        'role': 'loop rt'}
+    text = ps2text(_ps(('/a', cycle)))
+    assert 'inactive (late) rt80: 2.5 Hz' in text
+    assert text.endswith(
+        ', guarded: 2 waits (max 1.8 ms), held max 1.5 s, allocated in steps: 0 [loop rt]')
+    assert ' 0.0 Hz' in ps2text(_ps(('/a', CYCLE | {'period': 0.0})))
 
 
-def test_crom_ps_says_when_nothing_runs():
-    assert 'Nothing runs' in CromPs.text('')
-    assert 'Nothing runs' in CromPs.text(None)
-    assert CromPs.text('a table') == 'a table'
+def test_ps_only_the_components_of_its_namespace():
+    answer = _ps(('/robot1/a', None), ('/robot1/b', None), ('/robot10/a', None), ('/c', None))
+    names = [line.split()[0] for line in ps2text(answer, '/robot1').splitlines()[1:]]
+    assert names == ['/robot1/a', '/robot1/b']
+    assert len(ps2text(answer, '/').splitlines()) == 5
+    assert ps2text(answer, '/robot') == 'Nothing runs yet'
+    assert ps2text(_ps()) == 'Nothing runs yet'
 
 
-def test_crom_asker_keeps_the_last_answer_for_the_screen(tmp_path):
-    ps = CromPs()
-    assert ps.latest() is None
-    ps.program = _fake_crom(tmp_path, 'echo COMPONENT')
-    ps.period = 0.01
-    ps.start()
-    deadline = time.monotonic() + 5.0
-    while ps.latest() is None and time.monotonic() < deadline:
-        time.sleep(0.01)
-    ps.stop()
-    assert ps.latest() == 'COMPONENT'
+def test_ps_says_who_does_not_answer():
+    text = ps2text(_ps(('/a', None), daemon=False, silent=[{'host': 'pi', 'why': 'gone'}]))
+    assert 'crom@pi: no answer (gone)' in text and 'cromd is not running' in text

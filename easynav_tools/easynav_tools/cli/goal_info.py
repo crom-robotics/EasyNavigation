@@ -23,7 +23,8 @@ from ros2cli.node.strategy import add_arguments, NodeStrategy
 from ros2cli.verb import VerbExtension
 
 from ..cli.verb_utils import bbcode_to_ansi
-from ..controller.ros_controllers import GoalManagerInfoProcessor
+from ..controller.processors import GoalManagerInfoProcessor
+from ..controller.ros_controllers import subscribe
 
 
 class GoalInfoVerb(VerbExtension):
@@ -51,8 +52,7 @@ class GoalInfoVerb(VerbExtension):
     def main(self, *, args):
         with NodeStrategy(args) as node:
             try:
-                goal_info_sub = GoalManagerInfoProcessor(node, self.goal_info_callback)
-                goal_info_sub
+                subscribe(node, GoalManagerInfoProcessor, self.goal_info_callback)
 
                 t_end = time.time() + args.duration
                 while time.time() < t_end:

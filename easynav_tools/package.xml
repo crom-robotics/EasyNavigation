@@ -23,6 +23,7 @@
   <depend>rosidl_runtime_py</depend>
 
   <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>crom_py</exec_depend>
   <exec_depend>easynav_interfaces</exec_depend>
   <exec_depend>easynav_support_py</exec_depend>
   <exec_depend>python3-platformdirs</exec_depend>

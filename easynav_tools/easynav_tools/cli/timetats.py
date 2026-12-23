@@ -20,7 +20,7 @@ from rclpy.executors import ExternalShutdownException
 from ros2cli.node.strategy import add_arguments
 from ros2cli.verb import VerbExtension
 
-from ..controller.ros_controllers import TraceStats
+from ..controller.crom_stats import TraceStats
 
 
 class TimeStatsVerb(VerbExtension):

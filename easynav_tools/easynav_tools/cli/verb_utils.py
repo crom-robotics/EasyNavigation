@@ -20,23 +20,23 @@ _TAGS = {
     'bold': '1', 'dim': '2', 'underline': '4'
 }
 
-_OPEN_TAG_RE = re.compile(r'\[([a-zA-Z]+)\]')
-_CLOSE_TAG_RE = re.compile(r'\[/([a-zA-Z]+)\]')
+_OPEN_TAG_RE = re.compile(r'(?<!\\)\[([a-zA-Z]+)\]')
+_CLOSE_TAG_RE = re.compile(r'(?<!\\)\[/([a-zA-Z]+)\]')
 
 
 def bbcode_to_ansi(s: str, enable_color: bool) -> str:
     if not enable_color:
         s = _OPEN_TAG_RE.sub('', s)
         s = _CLOSE_TAG_RE.sub('', s)
-        return s
+        return s.replace('\\[', '[')  # Brackets that were text (rich.markup.escape).
 
     for tag, code in _TAGS.items():
         s = re.sub(
-            rf'\[{tag}\](.*?)\[/\s*{tag}\]',
+            rf'(?<!\\)\[{tag}\](.*?)(?<!\\)\[/\s*{tag}\]',
             lambda m: f'\033[{code}m{m.group(1)}\033[0m',
             s,
             flags=re.DOTALL | re.IGNORECASE
         )
     s = _OPEN_TAG_RE.sub('', s)
     s = _CLOSE_TAG_RE.sub('', s)
-    return s
+    return s.replace('\\[', '[')  # Brackets that were text (rich.markup.escape).

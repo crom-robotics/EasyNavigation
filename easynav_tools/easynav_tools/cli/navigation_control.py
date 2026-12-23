@@ -23,7 +23,8 @@ from ros2cli.node.strategy import add_arguments, NodeStrategy
 from ros2cli.verb import VerbExtension
 
 from ..cli.verb_utils import bbcode_to_ansi
-from ..controller.ros_controllers import EasyNavControlProcessor
+from ..controller.processors import EasyNavControlProcessor
+from ..controller.ros_controllers import subscribe
 
 
 class NavigationControlVerb(VerbExtension):
@@ -50,8 +51,7 @@ class NavigationControlVerb(VerbExtension):
     def main(self, *, args):
         with NodeStrategy(args) as node:
             try:
-                navigation_control_sub = EasyNavControlProcessor(node, self.control_callback)
-                navigation_control_sub
+                subscribe(node, EasyNavControlProcessor, self.control_callback)
 
                 t_end = time.time() + args.duration
                 while time.time() < t_end:

@@ -12,19 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The NavState of EasyNav in the tools: processor, verb and TUI panel on a real graph."""
+"""The NavState of EasyNav in ROS 2: its subscription and its verb on a real graph."""
 
 import argparse
-import asyncio
 from contextlib import contextmanager
 import os
-import sys
 import time
 
 from easynav_tools.cli import nav_state as nav_state_module
 from easynav_tools.cli.nav_state import NavStateVerb
-from easynav_tools.controller import ros_controllers
-from easynav_tools.controller.ros_controllers import NavStateProcessor
+from easynav_tools.controller import processors
+from easynav_tools.controller.processors import NavStateProcessor
+from easynav_tools.controller.ros_controllers import subscribe
 import pytest
 import rclpy
 from rclpy.node import Node
@@ -64,63 +63,36 @@ def node():
 
 
 # ─────────────────────────────────────────────────────────────────────
-# NavStateProcessor
+# subscribe: a processor on ROS 2
 # ─────────────────────────────────────────────────────────────────────
 
-def test_processor_reads_what_is_written_on_easynav_navstate(node):
+def test_subscribed_reads_its_topic_in_its_namespace_until_destroyed(node):
     seen = []
-    processor = NavStateProcessor(node, seen.append)
-    pub = node.create_publisher(String, 'easynav_navstate', 10)
-    assert pub.topic_name == f'{NAMESPACE}/easynav_navstate'
-    assert spin_until(node, lambda: pub.get_subscription_count() == 1)
-    pub.publish(String(data=TEXT))
-    assert spin_until(node, lambda: processor.text is not None)
-    assert processor.text == TEXT
-    assert [m.data for m in seen] == [TEXT]
-
-
-def test_processor_no_publisher_yet(node):
-    processor = NavStateProcessor(node, None)
-    for _ in range(20):
-        rclpy.spin_once(node, timeout_sec=0.01)
-    assert processor.text is None
-    assert NavStateProcessor.render(processor.text) == NavStateProcessor.WAITING
-    # EasyNav starts later: it is read from then on.
-    pub = node.create_publisher(String, 'easynav_navstate', 10)
-    assert spin_until(node, lambda: pub.get_subscription_count() == 1)
-    pub.publish(String(data='a = 1\n'))
-    assert spin_until(node, lambda: processor.text == 'a = 1\n')
-
-
-def test_processor_every_text_takes_the_place_of_the_previous(node):
-    processor = NavStateProcessor(node, None)
-    pub = node.create_publisher(String, 'easynav_navstate', 10)
-    assert spin_until(node, lambda: pub.get_subscription_count() == 1)
-    long_text = ''.join(f'key_{i:05d} = ' + 'x' * 80 + '\n' for i in range(5000))
-    for text in ('', 'a = 1\n', TEXT, long_text, 'frame = [map]\n', ''):
-        pub.publish(String(data=text))
-        assert spin_until(node, lambda: processor.text == text), text[:40]
-
-
-def test_processor_only_reads_its_own_namespace(node):
-    processor = NavStateProcessor(node, None)
-    other = node.create_publisher(String, f'{NAMESPACE}_other/easynav_navstate', 10)
+    subscription = subscribe(node, NavStateProcessor, lambda msg: seen.append(msg.data))
     mine = node.create_publisher(String, 'easynav_navstate', 10)
+    other = node.create_publisher(String, f'{NAMESPACE}_other/easynav_navstate', 10)
+    assert mine.topic_name == f'{NAMESPACE}/easynav_navstate'
     assert spin_until(node, lambda: mine.get_subscription_count() == 1)
     assert other.get_subscription_count() == 0
     other.publish(String(data='theirs = 1\n'))
-    mine.publish(String(data='mine = 1\n'))
-    assert spin_until(node, lambda: processor.text is not None)
-    assert processor.text == 'mine = 1\n'
-
-
-def test_processor_destroyed_is_no_reader_any_more(node):
+    long_text = ''.join(f'key_{i:05d} = ' + 'x' * 80 + '\n' for i in range(5000))
+    for text in ('', 'a = 1\n', TEXT, long_text, ''):
+        seen.clear()
+        mine.publish(String(data=text))
+        assert spin_until(node, lambda: seen), text[:40]
+        assert seen == [text]
     # EasyNav writes the text only while somebody reads it.
-    processor = NavStateProcessor(node, None)
-    pub = node.create_publisher(String, 'easynav_navstate', 10)
-    assert spin_until(node, lambda: pub.get_subscription_count() == 1)
-    processor.destroy()
-    assert spin_until(node, lambda: pub.get_subscription_count() == 0)
+    node.destroy_subscription(subscription)
+    assert spin_until(node, lambda: mine.get_subscription_count() == 0)
+
+
+@pytest.mark.parametrize('processor', [
+    processors.DiagnosticsProcessor, processors.EasyNavControlProcessor,
+    processors.GoalManagerInfoProcessor, processors.MitigationProcessor,
+    processors.NavStateProcessor, processors.TwistProcessor, processors.TwistStampedProcessor])
+def test_every_processor_can_be_subscribed(node, processor):
+    subscription = subscribe(node, processor, lambda msg: None)
+    assert subscription.topic_name == f'{NAMESPACE}/{processor.TOPIC}'
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -221,151 +193,3 @@ def test_verb_ends_when_interrupted(verb_node, capsys, monkeypatch):
     monkeypatch.setattr(nav_state_module.rclpy, 'spin_once', interrupted)
     assert NavStateVerb().main(args=argparse.Namespace(duration=5000.0)) == 0
     assert capsys.readouterr().out.endswith('\n')
-
-
-# ─────────────────────────────────────────────────────────────────────
-# The NavState panel of the TUI
-# ─────────────────────────────────────────────────────────────────────
-
-def shown(static) -> str:
-    return str(static.content)
-
-
-async def wait_for(pilot, predicate, timeout=5.0):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end and not predicate():
-        await pilot.pause(0.05)
-    return predicate()
-
-
-def run_tui(monkeypatch, scenario):
-    """Run `scenario(app, pilot)` on the TUI without a terminal, in NAMESPACE."""
-    from easynav_tools.tui.app import EasyNavTabbedApp
-    # No `crom` asked: only the NavState is tested here.
-    monkeypatch.setattr(ros_controllers, '_crom_program', lambda: None)
-    monkeypatch.setattr(sys, 'argv', ['tui', '--ros-args', '-r', f'__ns:={NAMESPACE}'])
-
-    async def main():
-        app = EasyNavTabbedApp()
-        try:
-            async with app.run_test(size=(160, 50)) as pilot:
-                await pilot.pause()
-                await scenario(app, pilot)
-        finally:
-            app._ros_shutdown()
-
-    asyncio.run(main())
-
-
-def test_tui_panel_says_it_waits_before_the_first_text(monkeypatch):
-    async def scenario(app, pilot):
-        assert shown(app.st_navstate) == NavStateProcessor.WAITING
-        assert 'navstate' in app.subs
-        assert app.node.get_namespace() == NAMESPACE
-
-    run_tui(monkeypatch, scenario)
-
-
-def test_tui_panel_shows_the_text_with_its_brackets(monkeypatch):
-    async def scenario(app, pilot):
-        app.navstate_callback(String(data=TEXT))
-        await pilot.pause()
-        text = shown(app.st_navstate)
-        assert text == TEXT.rstrip('\n')
-        assert 'in frame [map]:' in text and '<easynav::PointPerceptions>' in text
-        # What markup would have eaten or choked on.
-        odd = 'a = [red]x[/red]\nb = [/]\nc = [b\nd = \\[x] \\\ne = [@click=app.quit]q[/]\n'
-        app.navstate_callback(String(data=odd))
-        await pilot.pause()
-        assert shown(app.st_navstate) == odd.rstrip('\n')
-
-    run_tui(monkeypatch, scenario)
-
-
-def test_tui_panel_each_text_takes_the_place_of_the_previous(monkeypatch):
-    async def scenario(app, pilot):
-        many = ''.join(f'key_{i:03d} = {i}\n' for i in range(300))
-        long_text = ''.join(f'key_{i:05d} = ' + 'x' * 300 + '\n' for i in range(3000))
-        for text in ('a = 1\n', many, long_text, 'b = 2\n'):
-            app.navstate_callback(String(data=text))
-            await pilot.pause()
-            assert shown(app.st_navstate) == text.rstrip('\n'), text[:40]
-        app.navstate_callback(String(data=''))
-        await pilot.pause()
-        assert shown(app.st_navstate) == NavStateProcessor.EMPTY
-
-    run_tui(monkeypatch, scenario)
-
-
-def test_tui_panel_reads_easynav_navstate_of_its_namespace(monkeypatch):
-    async def scenario(app, pilot):
-        pub = app.node.create_publisher(String, 'easynav_navstate', 10)
-        assert pub.topic_name == f'{NAMESPACE}/easynav_navstate'
-        assert await wait_for(pilot, lambda: pub.get_subscription_count() == 1)
-        pub.publish(String(data=TEXT))
-        assert await wait_for(pilot, lambda: shown(app.st_navstate) == TEXT.rstrip('\n'))
-        pub.publish(String(data='a = 1\n'))
-        assert await wait_for(pilot, lambda: shown(app.st_navstate) == 'a = 1')
-
-    run_tui(monkeypatch, scenario)
-
-
-def test_tui_switch_off_stops_reading_and_on_reads_again(monkeypatch):
-    from textual.widgets import Switch
-
-    async def scenario(app, pilot):
-        pub = app.node.create_publisher(String, 'easynav_navstate', 10)
-        assert await wait_for(pilot, lambda: pub.get_subscription_count() == 1)
-        pub.publish(String(data='a = 1\n'))
-        assert await wait_for(pilot, lambda: shown(app.st_navstate) == 'a = 1')
-
-        switch = app.query_one('#sw_navstate', Switch)
-        switch.value = False
-        await pilot.pause()
-        assert shown(app.st_navstate) == ''
-        assert 'navstate' not in app.subs
-        # No reader: EasyNav stops making the text.
-        assert await wait_for(pilot, lambda: pub.get_subscription_count() == 0)
-
-        switch.value = True
-        await pilot.pause()
-        # What was last shown comes back until a new text arrives.
-        assert shown(app.st_navstate) == 'a = 1'
-        assert await wait_for(pilot, lambda: pub.get_subscription_count() == 1)
-        pub.publish(String(data='b = 2\n'))
-        assert await wait_for(pilot, lambda: shown(app.st_navstate) == 'b = 2')
-        assert pub.get_subscription_count() == 1, 'one reader, not one per switching'
-
-    run_tui(monkeypatch, scenario)
-
-
-def test_tui_text_set_while_off_shows_when_on_again(monkeypatch):
-    from textual.widgets import Switch
-
-    async def scenario(app, pilot):
-        switch = app.query_one('#sw_navstate', Switch)
-        switch.value = False
-        await pilot.pause()
-        app.set_navstate_text('a = [map]\n')
-        await pilot.pause()
-        assert shown(app.st_navstate) == ''
-        switch.value = True
-        await pilot.pause()
-        assert shown(app.st_navstate) == 'a = [map]'
-
-    run_tui(monkeypatch, scenario)
-
-
-def test_tui_the_other_tabs_and_panels_are_still_there(monkeypatch):
-    async def scenario(app, pilot):
-        assert app.page_crom is not None and app.st_timestats is not None
-        for name in ('diagnostics', 'mitigation', 'easynav_control', 'goal_info'):
-            assert name in app.subs
-        await pilot.press('3')
-        await pilot.pause()
-        assert app.query_one('#page_crom').display
-        await pilot.press('1')
-        await pilot.pause()
-        assert app.query_one('#page_status').display
-
-    run_tui(monkeypatch, scenario)

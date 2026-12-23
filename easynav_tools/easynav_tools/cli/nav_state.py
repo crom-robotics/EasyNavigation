@@ -21,7 +21,8 @@ from rclpy.executors import ExternalShutdownException
 from ros2cli.node.strategy import add_arguments, NodeStrategy
 from ros2cli.verb import VerbExtension
 
-from ..controller.ros_controllers import NavStateProcessor
+from ..controller.processors import NavStateProcessor
+from ..controller.ros_controllers import subscribe
 
 
 class NavStateVerb(VerbExtension):
@@ -46,9 +47,9 @@ class NavStateVerb(VerbExtension):
         with NodeStrategy(args) as node:
             navstate_sub = None
             try:
-                navstate_sub = NavStateProcessor(node, self.navstate_callback)
+                navstate_sub = subscribe(node, NavStateProcessor, self.navstate_callback)
                 # Until EasyNav writes: said, not a blank screen.
-                self.show(navstate_sub.text)
+                self.show(None)
 
                 t_end = time.time() + args.duration
                 while time.time() < t_end:
@@ -59,7 +60,7 @@ class NavStateVerb(VerbExtension):
             finally:
                 # No reader left: EasyNav stops making the text.
                 if navstate_sub is not None:
-                    navstate_sub.destroy()
+                    node.destroy_subscription(navstate_sub)
                 sys.stdout.write('\n')
                 sys.stdout.flush()
             return 0

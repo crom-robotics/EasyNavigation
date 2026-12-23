@@ -14,38 +14,72 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""
+The text user interface of EasyNav: a CROM component that reads its topics.
 
-import atexit
-import math
-import os
+It reads the shared memory EasyNav writes: no ROS 2 node, no network, no thread that spins.
+An input keeps what arrives, and the screen looks at it a few times per second.
+"""
+
+import asyncio
 import sys
-
-import rclpy
-from rclpy.executors import ExternalShutdownException
 
 from rich.text import Text
 
+from textual import work
 from textual.app import App, ComposeResult
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.widgets import Footer, Label, RichLog, Static, Switch, Tab, Tabs
 
-from ..controller.ros_controllers import (
-    CromPs,
+from ..controller.crom_stats import ps2text, TraceStats
+from ..controller.processors import (
     DiagnosticsProcessor,
     EasyNavControlProcessor,
     GoalManagerInfoProcessor,
     MitigationProcessor,
     NavStateProcessor,
-    TraceStats,
     TwistProcessor,
     TwistStampedProcessor,
 )
 
+try:
+    import crom
+except ImportError as error:
+    crom, crom_missing = None, error
 
-# Prefer vendored textual package inside easynav_tools/vendor.
-_vendor_dir = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', 'vendor'))
-if os.path.isdir(_vendor_dir) and _vendor_dir not in sys.path:
-    sys.path.insert(0, _vendor_dir)
+
+class Topic:
+    """
+    A topic of EasyNav while its panel is on, and who shows what arrives.
+
+    What is wrong with it is kept in `error`: one bad topic does not take the others away.
+    """
+
+    def __init__(self, processor, show):
+        self.processor = processor
+        self.show = show
+        self.port = None
+        self.error: str | None = None
+
+    def read(self, component) -> None:
+        """Show the messages not seen yet, all together and oldest first; never wait."""
+        news, error = [], None
+        try:
+            if self.port is None:
+                self.port = component.connect_in(self.processor.TYPE, self.processor.TOPIC)
+            self.port.drain(lambda message, _: news.append(message))
+        except crom.Error as wrong:
+            error = str(wrong)
+        if news or error:  # Said until something good comes.
+            self.error = error
+        if news:
+            self.show(news)
+
+    def close(self) -> None:
+        """Stop reading: EasyNav does not write for nobody."""
+        if self.port is not None:
+            self.port.close()
+        self.port = self.error = None
 
 
 class EasyNavTabbedApp(App):
@@ -58,6 +92,13 @@ class EasyNavTabbedApp(App):
 
     #tabs {
         dock: top;
+    }
+
+    #notice {
+        display: none;
+        height: auto;
+        padding: 0 1;
+        color: $warning;
     }
 
     #pages {
@@ -164,57 +205,33 @@ class EasyNavTabbedApp(App):
         ('3', 'show_crom', 'Tab CROM'),
     ]
 
-    def __init__(self, **kwargs):
+    # How often the screen looks at the topics, in seconds: what an eye reads. Drawing is
+    # what costs, not reading; what came in between is not lost, CROM keeps it.
+    LOOK_EVERY = 0.5
+
+    def __init__(self, arguments: list | None = None, **kwargs):
         super().__init__(**kwargs)
 
-        # ROS 2 init
-        rclpy.init(args=None)
-        atexit.register(self._ros_shutdown)
-        self.node = rclpy.create_node('easynav_tui_status_commanding')
+        # Its namespace (--ros-args -r __ns:=...) is that of the EasyNav it shows.
+        self.component = crom.Component('easynav_tui_status_commanding', arguments=arguments)
+        self.topics = {
+            'twist': Topic(TwistProcessor, self.show_twist),
+            'twist_stamped': Topic(TwistStampedProcessor, self.show_twist_stamped),
+            'control': Topic(EasyNavControlProcessor, self.show_control),
+            'goal_info': Topic(GoalManagerInfoProcessor, self.show_goal_info),
+            'navstate': Topic(NavStateProcessor, self.show_navstate),
+            'diagnostics': Topic(DiagnosticsProcessor, self.show_diagnostics),
+            'mitigation': Topic(MitigationProcessor, self.show_mitigation),
+        }
+        self.page = ''
+        # The panels somebody switched off: neither read nor shown.
+        self.off: set[str] = set()
 
-        # ROS 2 subscribers
-        self.subs = {}
-        self.subs['twist_subscriber'] = TwistProcessor(self.node, self.twist_callback)
-        self.subs['twist_stamped_subscriber'] = TwistStampedProcessor(
-            self.node, self.twist_stamped_callback
-        )
-        self.subs['easynav_control'] = EasyNavControlProcessor(self.node, self.control_callback)
-        self.subs['goal_info'] = GoalManagerInfoProcessor(self.node, self.goal_info_callback)
-
-        # Widget refs
-        self.st_diagnostics: Static | None = None
-        self.rl_mitigation: RichLog | None = None
-        self.st_timestats: Static | None = None
-        self.page_commanding: Static | None = None
-
-        # Sub-boxes inside 'Navigation Status'
-        self.box_nav_control: Static | None = None
-        self.box_goal_info: Static | None = None
-        self.box_twist: Static | None = None
-
-        # Switch state and buffers
-        self.diagnostics_enabled = True
-        self.mitigation_enabled = True
-        self.navstate_enabled = True
-        self.timestats_enabled = True
-        self._last_diagnostics_text: Text | str = ''
-        self._last_navstate_text: Text | str = ''
-        self._last_timestats_text: Text | str = ''
-
-        # Cached last twist texts
-        self._last_twist_text = '—'
-        self._last_twiststamped_text = '—'
-
-        # What CROM traced of each step and span; self.node's namespace already reflects any
-        # "-r __ns:=..." the TUI was launched with: only that EasyNav's spans are shown.
-        self.trace_stats = TraceStats(namespace=self.node.get_namespace())
-
-        # The NavState: the text EasyNav writes on 'easynav_navstate' while it is read.
-        self.st_navstate: Static | None = None
-
-        # How each component runs (rates, held, late and skipped cycles), as CROM counts it.
-        self.page_crom: Static | None = None
-        self.crom_ps = CromPs(namespace=self.node.get_namespace())
+        self.diagnostics = DiagnosticsProcessor()
+        self.trace_stats = TraceStats(namespace=self.component.namespace)
+        self._twist_text = self._twist_stamped_text = ''
+        self._navstate_text = Text(NavStateProcessor.WAITING)
+        self._timestats_text = Text(TraceStats.rows2text([]), no_wrap=True)
 
     def compose(self) -> ComposeResult:
         yield Tabs(
@@ -223,6 +240,10 @@ class EasyNavTabbedApp(App):
             Tab('CROM', id='tab_crom'),
             id='tabs',
         )
+
+        # Only seen when there is something to say: EasyNav does not run, a topic is wrong.
+        self.st_notice = Static(id='notice')
+        yield self.st_notice
 
         with Container(id='pages'):
             # Status page
@@ -293,8 +314,7 @@ class EasyNavTabbedApp(App):
                                     yield Static('', classes='spacer')
                                     yield Switch(value=True, id='sw_navstate')
                                 with VerticalScroll(id='navstate_scroll'):
-                                    self._last_navstate_text = self._render_navstate(None)
-                                    self.st_navstate = Static(self._last_navstate_text)
+                                    self.st_navstate = Static(self._navstate_text)
                                     yield self.st_navstate
 
                         # Time stats (switch inside border)
@@ -304,10 +324,7 @@ class EasyNavTabbedApp(App):
                                     yield Label('Time stats', classes='title')
                                     yield Static('', classes='spacer')
                                     yield Switch(value=True, id='sw_timestats')
-                                # start with placeholder; will be replaced by log data
-                                initial_table = self._render_time_stats_table([])
-                                self._last_timestats_text = initial_table
-                                self.st_timestats = Static(initial_table)
+                                self.st_timestats = Static(self._timestats_text)
                                 yield self.st_timestats
 
             # Commanding page
@@ -319,255 +336,162 @@ class EasyNavTabbedApp(App):
 
             # CROM page: every component and cycle of EasyNav, as `crom ps` counts them
             with VerticalScroll(id='page_crom'):
-                self.page_crom = Static(Text(CromPs.text(None, self.crom_ps.error), no_wrap=True))
+                self.page_crom = Static('Nothing runs yet')
                 yield self.page_crom
 
         yield Footer()
 
     def on_mount(self) -> None:
         self._show_page('status')
-        # ROS polling
-        self.set_interval(0.05, self._ros_spin_once)
-        # create Diagnostics sub if switch is ON
-        if self.query_one('#sw_diagnostics', Switch).value:
-            self.subs['diagnostics'] = DiagnosticsProcessor(
-                self.node, self.diagnostics_callback)
-        # create Mitigation sub if switch is ON
-        if self.query_one('#sw_mitigation', Switch).value:
-            self.subs['mitigation'] = MitigationProcessor(
-                self.node, self.mitigation_callback)
-        # Time stats: from `crom trace stats`, asked in a thread of its own once a second
-        self.trace_stats.start()
-        self.set_interval(1.0, self._poll_time_stats_log)
-        # create NavState sub if switch is ON
-        if self.query_one('#sw_navstate', Switch).value:
-            self.subs['navstate'] = NavStateProcessor(self.node, self.navstate_callback)
-        # Diagnostics: again once a second, so that what nobody repeats is seen to be old
-        self.set_interval(1.0, self._update_diagnostics)
-        # CROM: `crom ps`, asked in a thread of its own once a second
-        self.crom_ps.start()
-        self.set_interval(1.0, self._poll_crom_ps)
+        self.set_interval(self.LOOK_EVERY, self.read_topics)
+        self.set_interval(1.0, self.look_around)
+
+    def on_unmount(self) -> None:
+        for topic in self.topics.values():
+            topic.close()
+        self.component.close()
+
+    # ---------- What CROM gives ----------
+    def read_topics(self) -> None:
+        """Show what arrived since the last look."""
+        if crom.why():  # A signal asked the program to stop.
+            self.exit()
+            return
+        for name, topic in self.topics.items():
+            if name not in self.off:
+                topic.read(self.component)
+
+    def look_around(self) -> None:
+        """Say what is missing; and the diagnostics again: one nobody repeats gets old."""
+        notices = [topic.error for topic in self.topics.values() if topic.error]
+        namespace = self.component.namespace
+        try:
+            self.component.observe(f"{namespace.rstrip('/')}/system_node")
+        except crom.Error:
+            notices.insert(0, f'EasyNav is not running on this machine in {namespace}: waiting')
+        self._update(self.st_notice, Text('\n'.join(notices)))
+        self.st_notice.display = bool(notices)
+        self._update_diagnostics()
+
+    @work(exclusive=True, group='timestats')
+    async def follow_time_stats(self) -> None:
+        """While the table is seen, ask what each step and span took."""
+        while self.page == 'status' and 'timestats' not in self.off:
+            rows = await asyncio.to_thread(self.trace_stats.poll)
+            table = TraceStats.rows2text(rows, self.trace_stats.error)
+            self._timestats_text = Text(table, no_wrap=True)
+            self._update(self.st_timestats, self._timestats_text)
+            await asyncio.sleep(self.trace_stats.window)  # Until all it says is new.
+
+    @work(exclusive=True, group='ps')
+    async def follow_components(self) -> None:
+        """While the page is seen, ask how each component runs, once a second."""
+        while self.page == 'crom':
+            try:
+                # In a thread: the other machines of the domain, if any, are asked too.
+                answer = await asyncio.to_thread(crom.system_view, 'ps')
+                table = ps2text(answer, self.component.namespace)
+            except crom.Error as error:
+                table = str(error)
+            self._update(self.page_crom, Text(table, no_wrap=True))
+            await asyncio.sleep(1.0)
 
     # ---------- Tabs <-> Pages ----------
     def on_tabs_tab_activated(self, event: Tabs.TabActivated) -> None:
-        if event.tab.id == 'tab_status':
-            self._show_page('status')
-        elif event.tab.id == 'tab_commanding':
-            self._show_page('commanding')
-        elif event.tab.id == 'tab_crom':
-            self._show_page('crom')
+        self._show_page(event.tab.id.removeprefix('tab_'))
 
     def action_show_status(self) -> None:
         self.query_one(Tabs).active = 'tab_status'
-        self._show_page('status')
 
     def action_show_commanding(self) -> None:
         self.query_one(Tabs).active = 'tab_commanding'
-        self._show_page('commanding')
 
     def action_show_crom(self) -> None:
         self.query_one(Tabs).active = 'tab_crom'
-        self._show_page('crom')
 
     def _show_page(self, which: str) -> None:
-        self.query_one('#page_status', Container).display = which == 'status'
-        self.query_one('#page_commanding', Static).display = which == 'commanding'
-        self.query_one('#page_crom', VerticalScroll).display = which == 'crom'
-
-    def _update_diagnostics(self) -> None:
-        processor = self.subs.get('diagnostics')
-        if processor is None:
+        if which == self.page:
             return
-        self._last_diagnostics_text = processor.text()
-        if self.diagnostics_enabled and self.st_diagnostics is not None:
-            self.st_diagnostics.update(self._last_diagnostics_text)
-
-    def _poll_crom_ps(self) -> None:
-        """Show what `crom ps` said last."""
-        table = self.crom_ps.latest()
-        if self.page_crom is not None and (table is not None or self.crom_ps.error):
-            self.page_crom.update(Text(CromPs.text(table, self.crom_ps.error), no_wrap=True))
+        self.page = which
+        for page in ('status', 'commanding', 'crom'):
+            self.query_one(f'#page_{page}').display = page == which
+        self.follow_time_stats()
+        self.follow_components()
 
     # ---------- Switch handling ----------
     def on_switch_changed(self, event: Switch.Changed) -> None:
-        if event.switch.id == 'sw_diagnostics':
-            self.diagnostics_enabled = event.value
-            if event.value:
-                # ON: (re)create subscriber and restore last content
-                self.subs['diagnostics'] = DiagnosticsProcessor(
-                    self.node, self.diagnostics_callback)
-                if self.st_diagnostics:
-                    self.st_diagnostics.update(self._last_diagnostics_text)
-            else:
-                # OFF: clear UI and destroy subscriber to free resources
-                if self.st_diagnostics:
-                    self.st_diagnostics.update('')
-                sub = self.subs.pop('diagnostics', None)
-                if sub is not None and hasattr(sub, 'destroy'):
-                    try:
-                        sub.destroy()
-                    except Exception:
-                        pass
+        panel = event.switch.id.removeprefix('sw_')
+        if event.value:
+            self.off.discard(panel)
+        else:
+            self.off.add(panel)
+            if panel in self.topics:
+                self.topics[panel].close()
 
-        elif event.switch.id == 'sw_mitigation':
-            self.mitigation_enabled = event.value
-            if event.value:
-                # ON: (re)create subscriber. Unlike Diagnostics/NavState there is no single
-                # "last text" to restore -- Mitigation is a running log, not a state snapshot --
-                # so it simply starts collecting new lines again.
-                self.subs['mitigation'] = MitigationProcessor(
-                    self.node, self.mitigation_callback)
-            else:
-                # OFF: clear the log and destroy subscriber to free resources
-                if self.rl_mitigation:
-                    self.rl_mitigation.clear()
-                sub = self.subs.pop('mitigation', None)
-                if sub is not None and hasattr(sub, 'destroy'):
-                    try:
-                        sub.destroy()
-                    except Exception:
-                        pass
+        # Off, an empty panel; on again, what it said last, until there are news.
+        if panel == 'navstate':
+            self.st_navstate.update(self._navstate_text if event.value else '')
+        elif panel == 'diagnostics':
+            self.st_diagnostics.update(self.diagnostics.text() if event.value else '')
+        elif panel == 'timestats':
+            self.st_timestats.update(self._timestats_text if event.value else '')
+            self.follow_time_stats()
+        elif panel == 'mitigation' and not event.value:
+            self.rl_mitigation.clear()
 
-        elif event.switch.id == 'sw_navstate':
-            self.navstate_enabled = event.value
-            if event.value:
-                # ON: (re)create subscriber and restore last content
-                if 'navstate' not in self.subs:
-                    self.subs['navstate'] = NavStateProcessor(
-                        self.node, self.navstate_callback)
-                if self.st_navstate:
-                    self.st_navstate.update(self._last_navstate_text)
-            else:
-                # OFF: clear UI and destroy subscriber: EasyNav stops writing the text
-                if self.st_navstate:
-                    self.st_navstate.update('')
-                sub = self.subs.pop('navstate', None)
-                if sub is not None and hasattr(sub, 'destroy'):
-                    try:
-                        sub.destroy()
-                    except Exception:
-                        pass
-
-        elif event.switch.id == 'sw_timestats':
-            self.timestats_enabled = event.value
-            if not event.value and self.st_timestats:
-                self.st_timestats.update('')
-            elif event.value and self.st_timestats:
-                self.st_timestats.update(self._last_timestats_text)
-
-    # ---------- ROS polling ----------
-    def _ros_spin_once(self) -> None:
-        try:
-            if rclpy.ok():
-                rclpy.spin_once(self.node, timeout_sec=0.0)
-        except (KeyboardInterrupt, ExternalShutdownException):
-            pass
-
-    def set_navstate_text(self, text: str | None) -> None:
-        self._last_navstate_text = self._render_navstate(text)
-        if self.st_navstate is not None:
-            if self.navstate_enabled:
-                self.st_navstate.update(self._last_navstate_text)
-            else:
-                self.st_navstate.update('')
-
-    def set_time_stats_rows(self, rows) -> None:
-        table = self._render_time_stats_table(rows, self.trace_stats.error)
-        self._last_timestats_text = table
-        if self.st_timestats is not None:
-            if self.timestats_enabled:
-                self.st_timestats.update(table)
-            else:
-                self.st_timestats.update('')
-
-    # ---------- Formatting helpers ----------
-
+    # ---------- What arrived, shown: the last message, or all of them ----------
     @staticmethod
-    def _render_navstate(text: str | None) -> Text:
+    def _update(box: Static, content) -> None:
+        # Drawing is what costs: only what changed.
+        if box.content != content:
+            box.update(content)
+
+    def show_control(self, news: list) -> None:
+        self._update(self.box_nav_control, EasyNavControlProcessor.msg2text(news[-1]))
+
+    def show_goal_info(self, news: list) -> None:
+        self._update(self.box_goal_info, GoalManagerInfoProcessor.msg2text(news[-1]))
+
+    def show_twist(self, news: list) -> None:
+        self._twist_text = TwistProcessor.msg2text(news[-1])
+        self._update_twist()
+
+    def show_twist_stamped(self, news: list) -> None:
+        self._twist_stamped_text = TwistStampedProcessor.msg2text(news[-1])
+        self._update_twist()
+
+    def _update_twist(self) -> None:
+        texts = (self._twist_text, self._twist_stamped_text)
+        self._update(self.box_twist, '\n\n'.join(text for text in texts if text))
+
+    def show_navstate(self, news: list) -> None:
         # A Text, never markup: the values name frames in brackets ("[map]").
-        return Text(NavStateProcessor.render(text))
+        self._navstate_text = Text(NavStateProcessor.render(news[-1].data))
+        self._update(self.st_navstate, self._navstate_text)
 
-    @staticmethod
-    def _render_time_stats_table(rows, error=None) -> Text:
-        return Text(TraceStats.rows2text(rows, error), no_wrap=True)
-
-    @staticmethod
-    def _quat_to_yaw(q) -> float:
-        x, y, z, w = q.x, q.y, q.z, q.w
-        siny_cosp = 2.0 * (w * z + x * y)
-        cosy_cosp = 1.0 - 2.0 * (y * y + z * z)
-        return math.atan2(siny_cosp, cosy_cosp)
-
-    # ---------- ROS callbacks ----------
-
-    def control_callback(self, msg) -> None:
-        if self.box_nav_control is None:
-            return
-
-        text = EasyNavControlProcessor.msg2text(msg)
-        self.box_nav_control.update(text)
-
-    def goal_info_callback(self, msg) -> None:
-        if self.box_goal_info is None:
-            return
-
-        text = GoalManagerInfoProcessor.msg2text(msg)
-        self.box_goal_info.update(text)
-
-    def twist_callback(self, msg) -> None:
-        self._last_twist_text = TwistProcessor.msg2text(msg)
-        self._update_twist_box()
-
-    def twist_stamped_callback(self, msg) -> None:
-        self._last_twiststamped_text = TwistStampedProcessor.msg2text(msg)
-        self._update_twist_box()
-
-    def navstate_callback(self, msg) -> None:
-        self.set_navstate_text(NavStateProcessor.msg2text(msg))
-
-    def diagnostics_callback(self, msg) -> None:
-        # Every status known, not only those of this message: each writer says its own.
+    def show_diagnostics(self, news: list) -> None:
+        for message in news:  # Each writer says its own.
+            self.diagnostics.merge(message)
         self._update_diagnostics()
 
-    def mitigation_callback(self, msg) -> None:
-        if not self.mitigation_enabled or self.rl_mitigation is None:
-            return
-        if MitigationProcessor.is_resolved_sentinel(msg):
-            # DiagnosticRecoveryManager's "clear your log" marker: the episode ended.
-            self.rl_mitigation.clear()
-            return
-        self.rl_mitigation.write(MitigationProcessor.msg2line(msg))
+    def _update_diagnostics(self) -> None:
+        if 'diagnostics' not in self.off:
+            self._update(self.st_diagnostics, self.diagnostics.text())
 
-    def _update_twist_box(self) -> None:
-        if self.box_twist is None:
-            return
-        parts = []
-        if self._last_twist_text != '—':
-            parts.append(self._last_twist_text)
-        if self._last_twiststamped_text != '—':
-            parts.append(self._last_twiststamped_text)
-        self.box_twist.update('\n\n'.join(parts) if parts else 'Esperando Twist/TwistStamped…')
-
-    def _poll_time_stats_log(self) -> None:
-        """Show what `crom trace stats` said last."""
-        rows = self.trace_stats.latest()
-        if rows is not None or self.trace_stats.error:
-            self.set_time_stats_rows(rows or [])
-
-    def _ros_shutdown(self) -> None:
-        self.trace_stats.stop()
-        self.crom_ps.stop()
-        if rclpy.ok():
-            try:
-                self.node.destroy_node()
-            except Exception:
-                pass
-            rclpy.shutdown()
-
-
-if __name__ == '__main__':
-    EasyNavTabbedApp().run()
+    def show_mitigation(self, news: list) -> None:
+        for message in news:
+            if MitigationProcessor.is_resolved_sentinel(message):
+                self.rl_mitigation.clear()  # The episode ended.
+            else:
+                self.rl_mitigation.write(MitigationProcessor.msg2line(message))
 
 
 def run_app() -> None:
+    if crom is None:
+        sys.exit(f'tui: CROM is needed and is not here: source its workspace ({crom_missing})')
+    crom.init()
     EasyNavTabbedApp().run()
+
+
+if __name__ == '__main__':
+    run_app()
