@@ -1403,11 +1403,39 @@ TEST_F(SafetyModuleTest, ALoopEndedByItsLateCyclesIsToldInAnyMode)
   EXPECT_EQ(s.diagnostic("rt_cycle")->level, DiagnosticStatus::ERROR);
 }
 
-// (Official: TheHeartbeatCarriesTheRtStatus. While its loop runs CROM gives a step nothing
-// of what it counts: the heartbeat says on time, and stops when the late cycles stop EasyNav.)
-TEST_F(SafetyModuleTest, TheHeartbeatOfAnotherRunSaysNothingOfTheOneBefore)
+TEST_F(SafetyModuleTest, TheLastHeartbeatSaysThatLateCyclesStoppedEasyNavAndTheNextRunStartsAfresh)
 {
   // (A period long enough for every heartbeat to be still good when the test reads them.)
+  Supervised s(
+    Parameters().set("safety.heartbeat.period", 30.0)
+    .set("safety.rt_monitor.max_late_cycles", 2));
+  ASSERT_TRUE(s.valid);
+  Plc plc;
+  const auto beat = [&] {s.supervisor.beat(kStart);};
+
+  beat();
+  // A run that had late cycles, but ended for another reason: nobody beats for it.
+  EXPECT_EQ(s.ended(crom::Stop::Shutdown, 3), "");
+  beat();
+  // One they stopped: its last heartbeat says it.
+  EXPECT_FALSE(s.ended(crom::Stop::DeadlineMissed, 5).empty());
+  s.supervisor.on_activate();
+  beat();
+
+  const auto & received = plc.listen();
+  const std::vector<std::pair<std::uint8_t, std::uint64_t>> wanted {
+    {Heartbeat::RT_OK, 0}, {Heartbeat::RT_OK, 0}, {Heartbeat::RT_ERROR, 5}, {Heartbeat::RT_OK, 0}};
+  ASSERT_EQ(received.size(), wanted.size());
+  for (std::size_t i = 0; i < wanted.size(); ++i) {
+    EXPECT_EQ(received[i].sequence, i + 1);
+    EXPECT_EQ(received[i].rt_status, wanted[i].first) << i;
+    EXPECT_EQ(received[i].late_cycles, wanted[i].second) << i;
+    EXPECT_FALSE(received[i].safety_mode);
+  }
+}
+
+TEST_F(SafetyModuleTest, TheHeartbeatCarriesTheRtStatus)
+{
   Supervised s(
     Parameters().set("safety.heartbeat.period", 30.0)
     .set("safety.rt_monitor.max_late_cycles", 2));
@@ -1416,54 +1444,75 @@ TEST_F(SafetyModuleTest, TheHeartbeatOfAnotherRunSaysNothingOfTheOneBefore)
   crom::Time now = kStart;
   const auto beat = [&] {s.supervisor.beat(now = now + ns(1'000'000));};
 
-  beat();
-  // A run that had late cycles, and one they stopped: nothing of it in the next heartbeats.
-  EXPECT_EQ(s.ended(crom::Stop::Shutdown, 3), "");
-  beat();
-  EXPECT_FALSE(s.ended(crom::Stop::DeadlineMissed, 5).empty());
-  s.supervisor.on_activate();
-  beat();
-
-  const auto & received = plc.listen();
-  ASSERT_EQ(received.size(), 3u);
-  for (std::size_t i = 0; i < received.size(); ++i) {
-    EXPECT_EQ(received[i].sequence, i + 1);
-    EXPECT_EQ(received[i].rt_status, Heartbeat::RT_OK) << i;
-    EXPECT_EQ(received[i].late_cycles, 0u) << i;
-    EXPECT_FALSE(received[i].safety_mode);
+  for (const std::uint64_t late : {0, 1, 2, 2}) {  // OK, LATE, ERROR, OK
+    s.watch(late, 0);
+    beat();
   }
-}
-
-TEST_F(SafetyModuleTest, TheHeartbeatCarriesTheRtStatus)
-{
-  Supervised s(Parameters().set("safety.heartbeat.period", 30.0));
-  ASSERT_TRUE(s.valid);
-  Plc plc;
-  crom::Time now = kStart;
-  const auto beat = [&] {s.supervisor.beat(now = now + ns(1'000'000));};
-
-  s.watch(0, 0);
-  beat();
   // A late cycle between two heartbeats is told in the next, also if it was not the last.
-  s.watch(1, 0);
-  s.watch(1, 0);
+  s.watch(3, 0);
+  s.watch(3, 0);
   beat();
-  s.watch(1, 2);
+  s.watch(3, 2);
   beat();
+  // Too many too; and two that are not in a row are not.
   s.watch(4, 2);
+  s.watch(5, 2);
+  s.watch(5, 2);
+  beat();
+  s.watch(6, 2);
   beat();
   // Another run counts from zero: fewer than before are not late cycles.
   s.watch(0, 0);
   beat();
+  // Activated again, what came before does not count.
+  s.watch(1, 0);
+  s.supervisor.on_activate();
+  s.watch(2, 0);
+  beat();
 
   const auto & received = plc.listen();
-  ASSERT_EQ(received.size(), 5u);
   const std::vector<std::pair<std::uint8_t, std::uint64_t>> wanted {
-    {Heartbeat::RT_OK, 0}, {Heartbeat::RT_LATE, 1}, {Heartbeat::RT_OK, 1},
-    {Heartbeat::RT_LATE, 4}, {Heartbeat::RT_OK, 0}};
+    {Heartbeat::RT_OK, 0}, {Heartbeat::RT_LATE, 1}, {Heartbeat::RT_ERROR, 2},
+    {Heartbeat::RT_OK, 2}, {Heartbeat::RT_LATE, 3}, {Heartbeat::RT_OK, 3},
+    {Heartbeat::RT_ERROR, 5}, {Heartbeat::RT_LATE, 6}, {Heartbeat::RT_OK, 0},
+    {Heartbeat::RT_LATE, 2}};
+  ASSERT_EQ(received.size(), wanted.size());
   for (std::size_t i = 0; i < wanted.size(); ++i) {
     EXPECT_EQ(received[i].rt_status, wanted[i].first) << i;
     EXPECT_EQ(received[i].late_cycles, wanted[i].second) << i;
+  }
+}
+
+TEST_F(SafetyModuleTest, TheHeartbeatCountsTheLateCyclesAmongTheLastOfTheWindow)
+{
+  // Three of the last five.
+  Supervised s(
+    Parameters().set("safety.heartbeat.period", 30.0)
+    .set("safety.rt_monitor.max_late_cycles", 3).set("safety.rt_monitor.window", 5));
+  ASSERT_TRUE(s.valid);
+  Plc plc;
+  std::vector<std::uint8_t> wanted;
+  std::uint64_t counted = 0;
+  const auto cycle = [&](bool late, std::uint8_t status) {
+      s.watch(counted += late, 0);
+      s.supervisor.beat(kStart);
+      wanted.push_back(status);
+    };
+  cycle(true, Heartbeat::RT_LATE);
+  cycle(false, Heartbeat::RT_OK);
+  cycle(true, Heartbeat::RT_LATE);
+  cycle(false, Heartbeat::RT_OK);
+  cycle(true, Heartbeat::RT_ERROR);
+  cycle(false, Heartbeat::RT_OK);
+  cycle(true, Heartbeat::RT_ERROR);
+  cycle(false, Heartbeat::RT_OK);
+  cycle(false, Heartbeat::RT_OK);
+  cycle(true, Heartbeat::RT_LATE);
+
+  const auto & received = plc.listen();
+  ASSERT_EQ(received.size(), wanted.size());
+  for (std::size_t i = 0; i < wanted.size(); ++i) {
+    EXPECT_EQ(received[i].rt_status, wanted[i]) << i;
   }
 }
 

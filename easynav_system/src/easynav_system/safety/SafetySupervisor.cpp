@@ -365,6 +365,9 @@ SafetySupervisor::on_activate()
 {
   last_pose_stale_.reset();
   tell_channel_again_ = true;
+  late_history_.reset();
+  late_since_beat_ = false;
+  too_many_late_since_beat_ = false;
 }
 
 bool
@@ -500,10 +503,12 @@ SafetySupervisor::beat(crom::Time now)
   }
   heartbeat_.header.stamp = to_stamp(now);
   ++heartbeat_.sequence;
-  // Any late cycle since the heartbeat before. (Too many stop EasyNav, and the heartbeat.)
-  heartbeat_.rt_status = late_since_beat_ ? Heartbeat::RT_LATE : Heartbeat::RT_OK;
+  // The worst since the heartbeat before.
+  heartbeat_.rt_status = too_many_late_since_beat_ ? Heartbeat::RT_ERROR :
+    late_since_beat_ ? Heartbeat::RT_LATE : Heartbeat::RT_OK;
   heartbeat_.late_cycles = late_cycles_;
   late_since_beat_ = false;
+  too_many_late_since_beat_ = false;
   heartbeat_out_->set(heartbeat_);
 }
 
@@ -520,6 +525,11 @@ SafetySupervisor::watch_rt_loop(NavState & nav_state, std::uint64_t late, std::u
   const bool now_late = late > late_cycles_;
   late_cycles_ = late;
   late_since_beat_ = late_since_beat_ || now_late;
+  // One more cycle: too many late ones among the last, as CROM looks at them to stop.
+  late_history_ = late_history_ << 1;
+  late_history_[0] = now_late;
+  const auto last = late_history_ << (late_history_.size() - late_cycles_window_);
+  too_many_late_since_beat_ |= now_late && last.count() >= max_late_cycles_;
   // Nothing to report until something goes wrong; then, only changes.
   if (now_late == (rt_reported_ && rt_status_.level != Status::OK)) {
     return false;
@@ -608,6 +618,13 @@ SafetySupervisor::on_rt_loop_ended(NavState & nav_state, const crom::RunReport &
   if (!stopped) {
     return "";
   }
+  // The heartbeat ends with the loop: the last one says why.
+  late_cycles_ = rt.deadline_misses;
+  too_many_late_since_beat_ = true;
+  if (node_ != nullptr) {
+    beat(node_->now());
+  }
+  late_cycles_ = 0;  // The next run counts from zero.
   return (safety_mode_ ? "[safety.mode] " : "") + message;
 }
 

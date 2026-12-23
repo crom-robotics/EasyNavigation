@@ -306,11 +306,19 @@ TEST_F(SystemSafetyModeRunTest, AHeartbeatFasterThanTheRealTimeLoopDoesNotStart)
 TEST_F(SystemSafetyModeRunTest, LateRtCyclesAreOnlyReportedOutsideSafetyMode)
 {
   SystemNode system(
-    arguments(no_ramps(slow_rt({"system_node:safety.rt_monitor.max_late_cycles:=3"})),
-    Plugins::TEST));
+    arguments(
+      no_ramps(
+        slow_rt(
+          {"system_node:safety.rt_monitor.max_late_cycles:=3",
+            "system_node:safety.heartbeat.period:=0.05"})), Plugins::TEST));
   auto seen = system.nav_state().view("reader");
   auto asks = system.nav_state().view("test");
   Robot robot;
+  Plc plc;
+  const auto told = [&](std::uint8_t status) {
+      (void)plc.alive();
+      return !plc.beats.empty() && plc.beats.back().rt_status == status;
+    };
   easynav::testing::LogCapture log;
   const auto late_said = [&] {return log.count({"over their deadline of 100ms"});};
   Running run(system);
@@ -337,8 +345,11 @@ TEST_F(SystemSafetyModeRunTest, LateRtCyclesAreOnlyReportedOutsideSafetyMode)
   EXPECT_LE(late_said(), 2u) << "and not one by one";
   // The diagnostic says it while it happens, and that it is over.
   EXPECT_TRUE(until([&] {return is_level(seen, "rt_cycle", DiagnosticStatus::WARN);}));
+  // And the heartbeat, that they are too many: the safety PLC may stop the robot itself.
+  EXPECT_TRUE(until([&] {return told(Heartbeat::RT_ERROR);}));
   asks.set("test.controller.block_ms", 0);
   EXPECT_TRUE(until([&] {return is_level(seen, "rt_cycle", DiagnosticStatus::OK);}));
+  EXPECT_TRUE(until([&] {return told(Heartbeat::RT_OK);}));
 
   // On time again.
   asks.set("test.controller.block_ms", 0);
@@ -405,9 +416,43 @@ TEST_F(SystemSafetyModeRunTest, LateRtCyclesStopEasyNavInSafetyMode)
   // The robot is left stopped: the last command is an exact zero.
   ASSERT_FALSE(robot.listen().empty());
   EXPECT_EQ(robot.speeds.back(), 0.0);
-  // And nobody is told EasyNav lives.
+  // The last heartbeat says why there are no more, and nobody is told EasyNav lives.
   std::this_thread::sleep_for(250ms);
   EXPECT_FALSE(plc.alive());
+  ASSERT_FALSE(plc.beats.empty());
+  EXPECT_EQ(plc.beats.back().rt_status, Heartbeat::RT_ERROR);
+  EXPECT_EQ(plc.beats.back().late_cycles, result.rt.whole.deadline_misses);
+  EXPECT_TRUE(plc.beats.back().safety_mode);
+}
+
+TEST_F(SystemSafetyModeRunTest, OneLateCycleStopsEasyNavInSafetyModeIfSoConfigured)
+{
+  if (!real_time()) {
+    GTEST_SKIP() << "the safety mode needs real-time scheduling, not allowed here";
+  }
+  SystemNode system(
+    arguments(
+      safe(slow_rt({"system_node:safety.rt_monitor.max_late_cycles:=1"})), Plugins::TEST));
+  auto seen = system.nav_state().view("reader");
+  auto asks = system.nav_state().view("test");
+  Robot robot;
+  SafetyChannel channel(channel_status(false));
+  Running run(system);
+  ASSERT_TRUE(run.wait_for(State::Active));
+  ASSERT_TRUE(robot.is_sent(0.3));
+  EXPECT_FALSE(system.is_shutdown_requested()) << "on time";
+
+  asks.set("test.controller.block_ms", 150);
+  ASSERT_TRUE(until([&] {return system.state() == State::Finalized;}, 20s));
+  const auto result = run.join();
+  EXPECT_FALSE(result.ok);
+  EXPECT_NE(result.reason.find("[safety.mode] 1 of the last 1 real-time cycles ended late"),
+    std::string::npos) << result.reason;
+  EXPECT_EQ(result.rt.whole.stop, crom::Stop::DeadlineMissed);
+  EXPECT_EQ(result.rt.whole.deadline_misses, 1u) << "the first one";
+  EXPECT_TRUE(is_level(seen, "rt_cycle", DiagnosticStatus::ERROR));
+  ASSERT_FALSE(robot.listen().empty());
+  EXPECT_EQ(robot.speeds.back(), 0.0);
 }
 
 TEST_F(SystemSafetyModeRunTest, AnInactivePeriodIsNotALateCycle)
