@@ -138,6 +138,10 @@ SystemNode::on_transition(crom::Transition transition)
   }
   if (transition == crom::Transition::Activate) {
     safety_.on_activate();
+    if (pending_reconfigure_) {
+      // Asked while EasyNav was not active: it waited for this.
+      when_quiet([this] {apply_pending_reconfigure();});
+    }
   }
   // The other nodes do their part; the goal manager is kept (see on_configure()).
   return true;
@@ -798,13 +802,10 @@ SystemNode::request_reconfigure(
     return false;
   }
   // What cannot be is refused at once, and EasyNav goes on undisturbed.
+  if (!are_known(changes, reason)) {
+    return false;
+  }
   for (const auto & change : changes) {
-    if (find_node(change.node) == nullptr) {
-      error(
-        "Reconfiguration rejected (%s): no node [%s] in EasyNav, for its parameter [%s]",
-        reason.c_str(), change.node.c_str(), change.setting.name().c_str());
-      return false;
-    }
     if (change.node == name() && fixed_while_running_ &&
       fixed_while_running_->count(change.setting.name()) > 0)
     {
@@ -840,23 +841,48 @@ SystemNode::ask_reconfigure(ReconfigureRequest request)
   }
   // Done by CROM between cycles, with no step in progress and every loop in its place: what
   // is asked from outside meanwhile (a shutdown) waits for it.
-  when_quiet(
-    [this] {
-      if (!pending_reconfigure_) {
-        return;
-      }
-      ReconfigureRequest pending = std::move(*pending_reconfigure_);
-      pending_reconfigure_.reset();
-      // Stopped by somebody meanwhile: a reconfiguration would put it to work again.
-      if (state() != crom::State::Active) {
-        warn("Reconfiguration dropped (%s): EasyNav is not active", pending.reason.c_str());
-        return;
-      }
-      // Neither the new values nor the previous ones work: EasyNav ends.
-      if (!is_shutdown_requested() && !apply_reconfigure(std::move(pending))) {
-        make_transition(*this, crom::Transition::Shutdown);
-      }
-    });
+  when_quiet([this] {apply_pending_reconfigure();});
+}
+
+void
+SystemNode::apply_pending_reconfigure()
+{
+  // Taken down by somebody meanwhile: it stays pending until they activate EasyNav again
+  // (see on_transition()), and never activates it itself.
+  if (!pending_reconfigure_ || state() != crom::State::Active) {
+    return;
+  }
+  ReconfigureRequest pending = std::move(*pending_reconfigure_);
+  pending_reconfigure_.reset();
+  // Neither the new values nor the previous ones work: EasyNav ends.
+  if (!is_shutdown_requested() && !apply_reconfigure(std::move(pending))) {
+    make_transition(*this, crom::Transition::Shutdown);
+  }
+}
+
+bool
+SystemNode::are_known(const std::vector<ParameterChange> & changes, const std::string & reason)
+{
+  for (const auto & change : changes) {
+    crom::Component * const node = find_node(change.node);
+    if (node == nullptr) {
+      error(
+        "Reconfiguration rejected (%s): no node [%s] in EasyNav, for its parameter [%s]",
+        reason.c_str(), change.node.c_str(), change.setting.name().c_str());
+      return false;
+    }
+    if (state() != crom::State::Active) {
+      continue;  // Its plugins may not have declared their parameters: known when applied.
+    }
+    const auto names = node->param_names();
+    if (std::find(names.begin(), names.end(), change.setting.name()) == names.end()) {
+      error(
+        "Reconfiguration rejected (%s): no parameter [%s] in [%s]", reason.c_str(),
+        change.setting.name().c_str(), change.node.c_str());
+      return false;
+    }
+  }
+  return true;
 }
 
 SystemNode::FixedParameters
@@ -943,13 +969,8 @@ SystemNode::apply_reconfigure(ReconfigureRequest request)
     return true;  // Nothing to change: EasyNav goes on as it is.
   }
 
-  for (const auto & change : changes) {
-    if (find_node(change.node) == nullptr) {
-      error(
-        "Reconfiguration rejected (%s): no node [%s] in EasyNav, for its parameter [%s]",
-        request.reason.c_str(), change.node.c_str(), change.setting.name().c_str());
-      return true;
-    }
+  if (!are_known(changes, request.reason)) {
+    return true;  // All or nothing: EasyNav goes on as it is.
   }
 
   warn("Reconfiguring EasyNav: %s", request.reason.c_str());

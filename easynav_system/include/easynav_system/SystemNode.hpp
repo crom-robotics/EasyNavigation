@@ -206,7 +206,9 @@ public:
   void request_shutdown(const std::string & reason) override;
 
   /// @brief Asks for parameters to be changed and EasyNav reconfigured (SystemActions):
-  /// applied by run() once the cycles in progress end; rejected in safety mode.
+  /// applied by run() once the cycles in progress end, if EasyNav is active, or else when it
+  /// is activated. Rejected whole if a node or a parameter does not exist (one is known once
+  /// EasyNav was configured), and in safety mode.
   bool request_reconfigure(
     const std::vector<ParameterChange> & changes, const std::string & reason) override;
 
@@ -366,6 +368,10 @@ private:
 
   // Leaves a reconfiguration to be applied between cycles, without ending the loops.
   void ask_reconfigure(ReconfigureRequest request);
+  // Between cycles: applies the pending one if EasyNav is active; if not, it waits until it is.
+  void apply_pending_reconfigure();
+  // Whether every node and parameter of `changes` exists; says which does not.
+  bool are_known(const std::vector<ParameterChange> & changes, const std::string & reason);
 
   // What a loop cannot change while it runs, and its values in the run in progress.
   using FixedParameters = std::map<std::string, crom::ParamValue>;

@@ -15,6 +15,7 @@
 /// \brief A recovery system has parameters of EasyNav changed and restored: when it is
 /// applied, what happens when it cannot be, and what is kept.
 
+#include <algorithm>
 #include <chrono>
 #include <string>
 #include <thread>
@@ -314,6 +315,101 @@ TEST_F(SystemReconfigureTest, ARequestForANodeThatIsNotOfEasyNavChangesNothing)
   EXPECT_EQ(
     log.count({"Reconfiguration rejected (a typo)", "no node [no_such_node]"}, "ERROR"), 1u);
   EXPECT_EQ(log.count({"Reconfiguring EasyNav"}, "WARN"), 0u);
+}
+
+TEST_F(SystemReconfigureTest, UnknownNodeOrParameterIsRejected)
+{
+  const std::vector<std::vector<ParameterChange>> requests {
+    {{"no_such_node", {kSpeed, 0.1}}},
+    {{"controller_node", {"no_such_parameter", 0.1}}},
+    {{"controller_node", {kSpeed, 0.1}}, {"controller_node", {"no_such_parameter", 0.1}}}};
+  for (const auto & changes : requests) {
+    SystemNode system(arguments());
+    ASSERT_TRUE(easynav::make_transition(system, crom::Transition::Configure));
+    ASSERT_TRUE(easynav::make_transition(system, crom::Transition::Activate));
+    EXPECT_FALSE(system.request_reconfigure(changes, "wrong"));
+    EXPECT_FALSE(system.is_reconfigure_pending());
+    EXPECT_EQ(system.state(), State::Active);
+    const auto names = system.controller_node().param_names();
+    EXPECT_EQ(std::count(names.begin(), names.end(), "no_such_parameter"), 0);
+    EXPECT_DOUBLE_EQ(speed_of(system), 1.0) << "nothing applied";
+    EXPECT_TRUE(system.get_reconfigured_parameters().empty());
+  }
+}
+
+TEST_F(SystemReconfigureTest, AnUnknownParameterAskedBeforeItsNodeIsConfiguredIsRejectedToo)
+{
+  // Nobody knows yet which parameters its plugins have: it is found when it is applied.
+  SystemNode system(arguments());
+  ASSERT_TRUE(
+    system.request_reconfigure(
+      {{"controller_node", {kSpeed, 0.1}}, {"controller_node", {"dummy.no_such", 0.1}}}, "a typo"));
+  easynav::testing::LogCapture log;
+  const auto result = system.run(20);
+  EXPECT_TRUE(result.ok) << result.reason;
+  EXPECT_EQ(
+    log.count(
+      {"Reconfiguration rejected (a typo)", "no parameter [dummy.no_such] in [controller_node]"},
+      "ERROR"), 1u);
+  EXPECT_EQ(log.count({"Reconfiguring EasyNav"}, "WARN"), 0u) << "never taken down";
+  const auto names = system.controller_node().param_names();
+  EXPECT_EQ(std::count(names.begin(), names.end(), "dummy.no_such"), 0);
+  EXPECT_DOUBLE_EQ(speed_of(system), 1.0) << "all or nothing";
+  EXPECT_TRUE(system.get_reconfigured_parameters().empty());
+}
+
+TEST_F(SystemReconfigureTest, WaitsUntilActive)
+{
+  SystemNode system(arguments());
+  easynav::testing::LogCapture log;
+  st::Running run(system);
+  ASSERT_TRUE(run.wait_for(State::Active));
+  ASSERT_TRUE(run.ask(crom::Transition::Deactivate)) << run.why();
+  ASSERT_TRUE(system.request_reconfigure({{"controller_node", {kSpeed, 0.1}}}, "slow down"));
+
+  // Whoever took EasyNav down keeps it down, whatever is pending.
+  std::this_thread::sleep_for(200ms);
+  EXPECT_EQ(system.state(), State::Inactive);
+  ASSERT_TRUE(run.ask(crom::Transition::Cleanup)) << run.why();
+  std::this_thread::sleep_for(100ms);
+  EXPECT_EQ(system.state(), State::Unconfigured);
+  ASSERT_TRUE(run.ask(crom::Transition::Configure)) << run.why();
+  std::this_thread::sleep_for(100ms);
+  EXPECT_EQ(system.state(), State::Inactive);
+  EXPECT_DOUBLE_EQ(speed_of(system), 1.0);
+  EXPECT_TRUE(system.is_reconfigure_pending());
+  EXPECT_EQ(log.count({"Reconfiguring EasyNav"}, "WARN"), 0u);
+
+  ASSERT_TRUE(run.ask(crom::Transition::Activate)) << run.why();
+  EXPECT_TRUE(st::until([&] {
+      return log.count({"Reconfiguring EasyNav: slow down"}, "WARN") == 1;
+    }));
+  EXPECT_TRUE(st::until([&] {return told_changed(system) == std::vector<std::string>{kSpeedKey};}));
+  ASSERT_TRUE(run.wait_for(State::Active));
+  EXPECT_DOUBLE_EQ(speed_of(system), 0.1);
+
+  // Applied once: activated again, there is nothing pending.
+  ASSERT_TRUE(run.ask(crom::Transition::Deactivate)) << run.why();
+  ASSERT_TRUE(run.ask(crom::Transition::Activate)) << run.why();
+  std::this_thread::sleep_for(100ms);
+  EXPECT_EQ(log.count({"Reconfiguring EasyNav"}, "WARN"), 1u);
+  const auto result = run.end();
+  EXPECT_TRUE(result.ok) << result.reason;
+}
+
+TEST_F(SystemReconfigureTest, ARequestWaitingForAnEasyNavThatIsShutDownIsNotApplied)
+{
+  SystemNode system(arguments());
+  easynav::testing::LogCapture log;
+  st::Running run(system);
+  ASSERT_TRUE(run.wait_for(State::Active));
+  ASSERT_TRUE(run.ask(crom::Transition::Deactivate)) << run.why();
+  ASSERT_TRUE(system.request_reconfigure({{"controller_node", {kSpeed, 0.1}}}, "slow down"));
+  const auto result = run.end();
+  EXPECT_TRUE(result.ok) << result.reason;
+  EXPECT_EQ(system.state(), State::Finalized);
+  EXPECT_EQ(log.count({"Reconfiguring EasyNav"}, "WARN"), 0u);
+  EXPECT_FALSE(system.is_reconfigure_pending()) << "not left for a later run";
 }
 
 TEST_F(SystemReconfigureTest, AValueOfAnotherTypeIsRefusedAndThePreviousOnesStay)

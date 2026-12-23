@@ -86,13 +86,13 @@ public:
    * goes on, and the robot only stops during the transitions. The recovery system is
    * reloaded too (a new instance): what it must remember is in
    * get_reconfigured_parameters(). If the new values do not apply, the previous ones are
-   * restored. A newer request replaces a pending one. Only from the update of the recovery
-   * system that is not real-time.
+   * restored. If EasyNav is not active, it waits until it is. A newer request replaces a
+   * pending one. Only from the update of the recovery system that is not real-time.
    *
    * @param changes Parameters to change.
    * @param reason Human-readable cause, logged.
-   * @return false if rejected: a node that is not of EasyNav (a system that cannot
-   * reconfigure rejects every request).
+   * @return false if rejected, and then nothing changes: a node that is not of EasyNav, or a
+   * parameter its node does not have (a system that cannot reconfigure rejects every request).
    */
   virtual bool request_reconfigure(
     [[maybe_unused]] const std::vector<ParameterChange> & changes,
