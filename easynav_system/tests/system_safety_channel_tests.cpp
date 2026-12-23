@@ -427,7 +427,7 @@ TEST_P(SafetyChannelInAnyModeTest, ALimitBelowTheCurrentSpeedAndThenAStop)
   channel.say(channel_status(false, 0.1));
   ASSERT_TRUE(robot_.is_sent(moving_at(0.1)));
   channel.say(channel_status(false, 0.0));
-  ASSERT_TRUE(robot_.is_sent(at_rest));
+  ASSERT_TRUE(robot_.is_sent(stopped));
   channel.say(channel_status(false));
   ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
   expect_ends_stopped();

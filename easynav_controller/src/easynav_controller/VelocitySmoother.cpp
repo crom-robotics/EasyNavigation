@@ -29,7 +29,8 @@ namespace
 constexpr double kEpsilon = 1e-6;
 
 /// @brief One axis: towards \p target, limited by \p acc when speeding up and \p decel when
-/// slowing down; a change of sign stops at zero first.
+/// slowing down; a change of sign stops at zero first. It ends exactly at the target: what
+/// is left below kEpsilon counts as reached, and nobody would send it.
 double step_axis(double current, double target, double acc, double decel, double dt)
 {
   const bool slowing = (current > 0.0 && target < current) || (current<0.0 && target> current);
@@ -38,7 +39,7 @@ double step_axis(double current, double target, double acc, double decel, double
   if ((current > 0.0 && next < 0.0) || (current < 0.0 && next > 0.0)) {
     next = 0.0;
   }
-  return next;
+  return std::abs(target - next) < kEpsilon ? target : next;
 }
 
 /// @brief Within the turning radius: |angular.z| <= |linear.x| / radius (radius 0: no limit).

@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <utility>
+#include <vector>
+
 #include "gtest/gtest.h"
 
 #include "crom/geometry_msgs/msg/twist.hpp"
@@ -83,6 +86,26 @@ TEST(VelocitySmootherTest, BrakesWithinTheDecelerationLimitInsteadOfStoppingDead
     smoother.step(twist(0.0), 0.1);
   }
   EXPECT_NEAR(smoother.current().linear.x, 0.0, 1e-9);
+}
+
+TEST(VelocitySmootherTest, WhatIsReachedIsExactlyTheTarget)
+{
+  // Steps that leave a rest too small to count: nobody would send another command for it.
+  const double dt = 0.099999975;
+  easynav::VelocitySmoother smoother;
+  smoother.set_limits(limits());
+  for (const auto & [from, to] : std::vector<std::pair<double, double>>{
+    {1.0, 0.0}, {-0.5, 0.0}, {1.0, 0.4}, {0.0, 0.7}})
+  {
+    smoother.reset(twist(from, from));
+    int steps = 0;
+    while (!smoother.reached(twist(to, to)) && ++steps < 100) {
+      smoother.step(twist(to, to), dt);
+    }
+    ASSERT_LT(steps, 100) << from << " -> " << to;
+    EXPECT_EQ(smoother.current().linear.x, to) << from << " -> " << to;
+    EXPECT_EQ(smoother.current().angular.z, to) << from << " -> " << to;
+  }
 }
 
 TEST(VelocitySmootherTest, ClampsToTheVelocityLimits)

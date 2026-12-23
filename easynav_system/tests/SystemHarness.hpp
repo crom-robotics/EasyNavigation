@@ -265,9 +265,6 @@ inline crom::Options events(std::uint32_t history = 1000)
   return options;
 }
 
-/// A brake nobody renews ends within the smoother's tolerance of the stop, not at an exact zero.
-constexpr double kAtRest = 1e-6;
-
 /// What a test asks of a command.
 using TwistCheck = std::function<bool (const Twist &)>;
 
@@ -282,17 +279,6 @@ inline TwistCheck moving_at(double linear, double angular = 0.0)
 
 /// Whether `twist` is an exact stop.
 inline bool stopped(const Twist & twist) {return twist == Twist();}
-
-/// Whether `twist` is a stop within kAtRest.
-inline bool at_rest(const Twist & twist)
-{
-  for (const double v : {twist.linear.x, twist.linear.y, twist.linear.z, twist.angular.x,
-      twist.angular.y, twist.angular.z})
-  {
-    if (!(std::abs(v) <= kAtRest)) {return false;}
-  }
-  return true;
-}
 
 /// A robot that keeps the commands EasyNav sends it on "cmd_vel_stamped" (its controller is to
 /// be given use_cmd_vel_stamped), and knows the one in force. EasyNav keeps only the latest

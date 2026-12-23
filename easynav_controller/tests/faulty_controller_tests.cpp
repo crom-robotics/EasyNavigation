@@ -59,8 +59,6 @@ namespace
 
 const char kCmdVel[] = "cmd_vel";
 const char kFaulty[] = "easynav_controller/FaultyController";
-// A brake nobody renews ends within the smoother's tolerance of the stop, not at an exact zero.
-const double kAtRest = 1e-6;
 
 }  // namespace
 
@@ -282,7 +280,7 @@ TEST_F(FaultyControllerTest, ControllerThatStopsProposingIsStopped)
   const auto last_good = easynav::to_time(command().header.stamp);
 
   cycles(600);  // ~0.6 s, longer than cmd_timeout
-  EXPECT_NEAR(linear_.back(), 0.0, kAtRest);
+  EXPECT_DOUBLE_EQ(linear_.back(), 0.0);
   expect_everything_sent_is_finite();
   EXPECT_EQ(easynav::to_time(command().header.stamp), last_good) << "nothing written since";
   EXPECT_DOUBLE_EQ(command().twist.linear.x, 0.5) << "the last command stays, unfollowed";
@@ -309,7 +307,7 @@ TEST_F(FaultyControllerTest, TheRobotKeepsItsSpeedUntilTheTimeoutOfASilentContro
   for (size_t i = sent + 1; i < linear_.size(); ++i) {
     EXPECT_LE(linear_[i], linear_[i - 1]) << "braked, never sped up: " << i;
   }
-  EXPECT_NEAR(linear_.back(), 0.0, kAtRest);
+  EXPECT_DOUBLE_EQ(linear_.back(), 0.0);
   ASSERT_TRUE(diagnostic());
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::ERROR);
 }
@@ -323,7 +321,7 @@ TEST_F(FaultyControllerTest, ControllerThatFreezesIsStopped)
   const auto last_good = easynav::to_time(command().header.stamp);
 
   cycles(600);
-  EXPECT_NEAR(linear_.back(), 0.0, kAtRest);
+  EXPECT_DOUBLE_EQ(linear_.back(), 0.0);
   EXPECT_EQ(easynav::to_time(command().header.stamp), last_good) << "its old stamp";
   EXPECT_DOUBLE_EQ(command().twist.linear.x, 0.5);
   EXPECT_EQ(node_->state(), State::Active);
@@ -372,7 +370,7 @@ TEST_F(FaultyControllerTest, NaNCommandsAreNeverPublishedAndEndInAStop)
   cycles(1200);
   ASSERT_FALSE(linear_.empty());
   expect_everything_sent_is_finite();
-  EXPECT_NEAR(linear_.back(), 0.0, kAtRest) << "only NaN: as silent as no command";
+  EXPECT_DOUBLE_EQ(linear_.back(), 0.0) << "only NaN: as silent as no command";
   EXPECT_TRUE(std::isnan(command().twist.linear.x)) << "it is in the navigation state";
   EXPECT_TRUE(std::isnan(command().twist.angular.z));
   EXPECT_EQ(node_->state(), State::Active);
@@ -404,7 +402,7 @@ TEST_F(FaultyControllerTest, ANaNIsAsNoCommandTheRobotBrakesAfterTheTimeout)
   for (size_t i = sent + 1; i < linear_.size(); ++i) {
     EXPECT_LE(linear_[i], linear_[i - 1]) << "braked, never sped up: " << i;
   }
-  EXPECT_NEAR(linear_.back(), 0.0, kAtRest);
+  EXPECT_DOUBLE_EQ(linear_.back(), 0.0);
   expect_everything_sent_is_finite();
   ASSERT_TRUE(diagnostic());
   EXPECT_EQ(diagnostic()->level, DiagnosticStatus::ERROR);
@@ -526,7 +524,7 @@ TEST_F(FaultyControllerTest, ReconfiguringRestartsTheFaultCount)
 {
   make_active_node("stop_proposing", 300);
   cycles(1000);
-  ASSERT_NEAR(linear_.back(), 0.0, kAtRest);
+  ASSERT_DOUBLE_EQ(linear_.back(), 0.0);
 
   ASSERT_TRUE(easynav::make_transition(*node_, crom::Transition::Deactivate));
   ASSERT_TRUE(easynav::make_transition(*node_, crom::Transition::Cleanup));
@@ -540,7 +538,7 @@ TEST_F(FaultyControllerTest, ReconfiguringRestartsTheFaultCount)
   EXPECT_GT(linear_.back(), 0.0) << "it moves again until the fault comes back";
 
   cycles(800);
-  EXPECT_NEAR(linear_.back(), 0.0, kAtRest) << "and it comes back";
+  EXPECT_DOUBLE_EQ(linear_.back(), 0.0) << "and it comes back";
 }
 
 TEST_F(FaultyControllerTest, DeactivatingAFaultyControllerLeavesTheRobotStopped)

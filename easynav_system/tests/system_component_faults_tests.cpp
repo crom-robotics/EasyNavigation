@@ -284,7 +284,7 @@ TEST_P(LocalizerLosesThePoseTest, InSafetyModeTheRobotIsBrakedOnceThePoseIsTooOl
         {"system_node:safety.rt_monitor.max_period_factor:=20.0"}}));
   ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
   const auto moving = robot_.sent().size() - 1;
-  ASSERT_TRUE(robot_.is_sent(at_rest));
+  ASSERT_TRUE(robot_.is_sent(stopped));
   const auto & sent = robot_.listen();
   for (std::size_t i = moving + 1; i < sent.size(); ++i) {
     EXPECT_LE(sent[i].twist.linear.x, sent[i - 1].twist.linear.x) << "only braked: " << i;
@@ -294,7 +294,7 @@ TEST_P(LocalizerLosesThePoseTest, InSafetyModeTheRobotIsBrakedOnceThePoseIsTooOl
   const auto braked = sent.size();
   robot_.listen_for(400ms);
   for (std::size_t i = braked; i < robot_.sent().size(); ++i) {
-    EXPECT_TRUE(at_rest(robot_.sent()[i].twist)) << i;
+    EXPECT_TRUE(stopped(robot_.sent()[i].twist)) << i;
   }
   expect_still_running();
   expect_ends_stopped();

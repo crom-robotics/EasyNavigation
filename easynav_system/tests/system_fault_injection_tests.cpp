@@ -175,7 +175,7 @@ TEST_F(SystemFaultInjectionTest, SilentControllerStopsTheRobotAndIsDiagnosed)
   EXPECT_FALSE(diagnostic()) << "nothing to report yet";
   const auto moving = robot_.sent().size() - 1;
 
-  ASSERT_TRUE(robot_.is_sent(at_rest));
+  ASSERT_TRUE(robot_.is_sent(stopped));
   expect_only_braked(moving);
   const auto diag = diagnostic();
   ASSERT_TRUE(diag);
@@ -190,7 +190,7 @@ TEST_F(SystemFaultInjectionTest, SilentControllerStopsTheRobotAndIsDiagnosed)
   const auto braked = robot_.sent().size();
   const auto & sent = robot_.listen_for(400ms);
   for (std::size_t i = braked; i < sent.size(); ++i) {
-    EXPECT_TRUE(at_rest(sent[i].twist)) << i;
+    EXPECT_TRUE(stopped(sent[i].twist)) << i;
   }
   expect_ends_stopped();
 }
@@ -201,7 +201,7 @@ TEST_F(SystemFaultInjectionTest, FrozenControllerStopsTheRobot)
   ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
   const auto moving = robot_.sent().size() - 1;
 
-  ASSERT_TRUE(robot_.is_sent(at_rest));
+  ASSERT_TRUE(robot_.is_sent(stopped));
   expect_only_braked(moving);
   const auto diag = diagnostic();
   ASSERT_TRUE(diag);
@@ -369,7 +369,7 @@ TEST_F(SystemFaultInjectionTest, AFrozenControllerDoesNotMoveTheRobotWhenActivat
 {
   start("freeze", kFaultAfter);
   ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
-  ASSERT_TRUE(robot_.is_sent(at_rest));
+  ASSERT_TRUE(robot_.is_sent(stopped));
   ASSERT_TRUE(run_->ask(crom::Transition::Deactivate)) << run_->why();
   const auto stopped_at = robot_.listen().size();
 
@@ -419,7 +419,7 @@ TEST_F(SystemFaultInjectionTest, AfterAReconfigurationItMovesAgainUntilTheFaultC
       EXPECT_EQ(diag->level, DiagnosticStatus::OK) << "cleared: " << round;
       EXPECT_EQ(diag->message, "Receiving velocity commands");
     }
-    ASSERT_TRUE(robot_.is_sent(at_rest)) << round;
+    ASSERT_TRUE(robot_.is_sent(stopped)) << round;
     ASSERT_TRUE(diagnosed(DiagnosticStatus::ERROR)) << round;
     expect_still_running();
     // Configured again, the count of the plugin starts again.
@@ -432,7 +432,7 @@ TEST_F(SystemFaultInjectionTest, AFaultRemovedByAReconfigurationDoesNotComeBack)
 {
   start("freeze", kFaultAfter);
   ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
-  ASSERT_TRUE(robot_.is_sent(at_rest));
+  ASSERT_TRUE(robot_.is_sent(stopped));
   ASSERT_TRUE(diagnosed(DiagnosticStatus::ERROR));
 
   ASSERT_TRUE(run_->set_parameter("/controller_node", {"dummy.fault", std::string("none")})) <<
@@ -457,13 +457,13 @@ TEST_F(SystemFaultInjectionTest, OneFaultAfterAnotherEachEndsInAStop)
   start("throw", kFaultAfter);
   for (const char * next : {"nan", "stop_proposing", "freeze", "throw"}) {
     ASSERT_TRUE(robot_.is_sent(moving_at(0.5))) << next;
-    ASSERT_TRUE(robot_.is_sent(at_rest)) << "before " << next;
+    ASSERT_TRUE(robot_.is_sent(stopped)) << "before " << next;
     expect_still_running();
     ASSERT_TRUE(run_->set_parameter("/controller_node", {"dummy.fault", std::string(next)})) <<
       run_->why();
     ASSERT_TRUE(run_->reconfigure()) << run_->why();
   }
   ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
-  ASSERT_TRUE(robot_.is_sent(at_rest));
+  ASSERT_TRUE(robot_.is_sent(stopped));
   expect_ends_stopped();
 }
