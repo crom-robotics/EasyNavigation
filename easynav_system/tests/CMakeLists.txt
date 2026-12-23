@@ -29,6 +29,12 @@ file(WRITE ${test_prefix}/share/${test_package}/plugins.xml
 ament_add_gtest(goalmanager_tests goalmanager_tests.cpp TIMEOUT 300)
 target_link_libraries(goalmanager_tests ${PROJECT_NAME})
 
+ament_add_gtest(real_time_tests real_time_tests.cpp)
+target_link_libraries(real_time_tests ${PROJECT_NAME})
+
+ament_add_gtest(safety_module_tests safety_module_tests.cpp TIMEOUT 300)
+target_link_libraries(safety_module_tests ${PROJECT_NAME})
+
 # The tests of the whole system: EasyNav with the Dummy plugins or with those of the tests.
 foreach(test
     system_node_tests
@@ -41,8 +47,12 @@ foreach(test
     system_velocity_smoothing_tests
     system_shutdown_request_tests
     system_robot_geometry_tests
-    system_tfinfo_tests)
+    system_tfinfo_tests
+    system_safety_mode_tests
+    system_safety_mode_run_tests)
+  # (The configuration of every EasyNav configured is saved in the log directory.)
   ament_add_gtest(${test} ${test}.cpp TIMEOUT 300
+    ENV ROS_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/log
     APPEND_ENV AMENT_PREFIX_PATH=${test_prefix})
   target_link_libraries(${test} ${PROJECT_NAME} easynav_recovery::dummy_recovery_manager)
   add_dependencies(${test} system_test_plugins)

@@ -18,13 +18,18 @@ find_package(easynav_interfaces REQUIRED)
 find_package(crom_cpp REQUIRED)
 find_package(crom_geometry_msgs REQUIRED)
 find_package(crom_nav_msgs REQUIRED)
+find_package(crom_rcl_interfaces REQUIRED)
 find_package(crom_std_msgs REQUIRED)
+find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
   src/easynav_system/SystemNode.cpp
   src/easynav_system/GoalManager.cpp
   src/easynav_system/GoalManagerClient.cpp
+  src/easynav_system/RealTime.cpp
+  src/easynav_system/safety/ConfigurationFingerprint.cpp
+  src/easynav_system/safety/SafetySupervisor.cpp
 )
 target_include_directories(${PROJECT_NAME} PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -43,7 +48,9 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
   crom::easynav_interfaces
   crom::geometry_msgs
   crom::nav_msgs
+  crom::rcl_interfaces
   crom::std_msgs
+  OpenSSL::Crypto
   Threads::Threads
 )
 
@@ -94,6 +101,8 @@ ament_export_dependencies(
   crom_cpp
   crom_geometry_msgs
   crom_nav_msgs
+  crom_rcl_interfaces
   crom_std_msgs
+  OpenSSL
 )
 ament_package()

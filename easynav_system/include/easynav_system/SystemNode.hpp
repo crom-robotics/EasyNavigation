@@ -38,6 +38,7 @@
 #include "easynav_recovery/RecoveryManagerNode.hpp"
 #include "easynav_sensors/SensorsNode.hpp"
 #include "easynav_system/GoalManager.hpp"
+#include "easynav_system/safety/SafetySupervisor.hpp"
 #include "crom/std_msgs/msg/string.hpp"
 
 namespace easynav
@@ -97,6 +98,8 @@ namespace easynav
  * run that way (0: as often as the loop).
  *
  * It is also what the recovery system asks things of (SystemActions).
+ *
+ * Safety ("safety.*" parameters, configuration hash): safety::SafetySupervisor.
  */
 class SystemNode : public crom::Component, public SystemActions
 {
@@ -180,11 +183,12 @@ public:
   void request_shutdown(const std::string & reason) override;
 
   /// @brief Asks for parameters to be changed and EasyNav reconfigured (SystemActions):
-  /// applied by run() once the cycles in progress end.
+  /// applied by run() once the cycles in progress end; rejected in safety mode.
   bool request_reconfigure(
     const std::vector<ParameterChange> & changes, const std::string & reason) override;
 
-  /// @brief Asks for the parameters changed to be restored (SystemActions).
+  /// @brief Asks for the parameters changed to be restored (SystemActions); rejected in
+  /// safety mode.
   bool request_restore_parameters(const std::string & reason) override;
 
   /// @brief The parameters changed and not restored yet (SystemActions). Also in the
@@ -193,6 +197,13 @@ public:
 
   /// @brief Whether a reconfiguration was asked for and not applied yet.
   [[nodiscard]] bool is_reconfigure_pending() const {return pending_reconfigure_.has_value();}
+
+  /// @brief Safety mode, memory lock and configuration hash, as of the last configure.
+  [[nodiscard]] const safety::SafetySupervisor & get_safety() const {return safety_;}
+
+  /// @brief Every EasyNav parameter, one "node/parameter (type) = value" per line, sorted.
+  /// Not while EasyNav runs: the nodes are asked.
+  [[nodiscard]] std::string get_configuration_dump();
 
   /// @brief The navigation state of EasyNav: the one every node works on. To look at it
   /// from outside the nodes (a test, a tool), make a view of your own: `nav_state().view(..)`.
@@ -207,6 +218,15 @@ public:
 
 private:
   bool on_configure();
+
+  // Once every node configured: the safety checks of the whole, and its fingerprint.
+  bool on_configured();
+
+  // This node and the others, by name.
+  safety::Nodes get_all_nodes();
+
+  // Safety checks, configuration hash.
+  safety::SafetySupervisor safety_;
 
   // Reads "robot_geometry.*" and sets RobotGeometryRegistry.
   void configure_robot_geometry();

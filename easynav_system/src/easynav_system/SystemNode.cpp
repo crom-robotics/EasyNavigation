@@ -28,6 +28,7 @@
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
 #include "easynav_sensors/types/PointPerception.hpp"
+#include "easynav_system/RealTime.hpp"
 #include "easynav_system/SystemNode.hpp"
 
 namespace easynav
@@ -86,7 +87,12 @@ SystemNode::SystemNode(const NodeArguments & arguments)
   follow(*localizer_node_);
   follow(*planner_node_);
   follow(*recovery_node_);
-  follow(*controller_node_);
+  // The controller is the last to configure: then EasyNav as a whole is checked.
+  controller_node_->follow(
+    *this, [this](crom::Transition t) {
+      return controller_node_->on_transition(t) &&
+             (t != crom::Transition::Configure || on_configured());
+    });
 
   make_abort_mailbox();
 
@@ -122,7 +128,10 @@ SystemNode::on_transition(crom::Transition transition)
 bool
 SystemNode::on_configure()
 {
-  if (!check_system_parameters()) {
+  // Both, to report every error.
+  const bool system_valid = check_system_parameters();
+  const bool safety_valid = safety_.check_system(*this);
+  if (!system_valid || !safety_valid) {
     return false;
   }
 
@@ -157,6 +166,37 @@ SystemNode::on_configure()
     goal_manager_->read_parameters(nav_state_.main());
   }
   return true;
+}
+
+bool
+SystemNode::on_configured()
+{
+  if (!safety_.check_controller(*controller_node_)) {
+    // It configured, and refuses now: CROM takes back the others, not the one that refuses.
+    controller_node_->on_transition(crom::Transition::Cleanup);
+    return false;
+  }
+  safety_.on_configured(get_all_nodes(), nav_state_.main());
+  return true;
+}
+
+safety::Nodes
+SystemNode::get_all_nodes()
+{
+  safety::Nodes nodes;
+  for (crom::Component * node : std::initializer_list<crom::Component *>{this,
+      controller_node_.get(), localizer_node_.get(), maps_manager_node_.get(),
+      planner_node_.get(), sensors_node_.get(), recovery_node_.get()})
+  {
+    nodes[node->name()] = node;
+  }
+  return nodes;
+}
+
+std::string
+SystemNode::get_configuration_dump()
+{
+  return safety::configuration_dump(get_all_nodes());
 }
 
 void
@@ -477,12 +517,24 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
   const auto up = [this](crom::Transition transition, crom::State from) {
       return state() != from || make_transition(*this, transition);
     };
-  if (!up(crom::Transition::Configure, crom::State::Unconfigured) ||
-    !up(crom::Transition::Activate, crom::State::Inactive))
-  {
+  const bool configured = up(crom::Transition::Configure, crom::State::Unconfigured);
+  // Before activating: the robot never moves if the memory cannot be locked.
+  std::string lock_error;
+  if (configured && safety_.is_memory_lock_requested()) {
+    lock_error = lock_memory();
+    if (lock_error.empty()) {
+      info("[safety.lock_memory] Memory locked");
+    }
+  }
+  const bool locked = lock_error.empty();
+  if (!configured || !locked || !up(crom::Transition::Activate, crom::State::Inactive)) {
     result.ok = false;
-    result.reason = state() == crom::State::Unconfigured ?
-      "Unable to configure EasyNav" : "Unable to activate EasyNav";
+    if (!locked) {
+      result.reason = "[safety.lock_memory] Unable to lock memory: " + lock_error;
+    } else {
+      result.reason = state() == crom::State::Unconfigured ?
+        "Unable to configure EasyNav" : "Unable to activate EasyNav";
+    }
     error(result.reason);
     make_transition(*this, crom::Transition::Shutdown);
     return result;
@@ -559,7 +611,9 @@ SystemNode::run_loops(
   // ends, the others end with it.
   auto rt_schedule = crom::Schedule::hz(rt_freq_);
   if (realtime) {
-    rt_schedule.realtime(crom::Realtime::IfPermitted);
+    // In safety mode, real time or nothing runs.
+    rt_schedule.realtime(
+      safety_.is_safety_mode() ? crom::Realtime::Required : crom::Realtime::IfPermitted);
   }
   // A stage held for want of fresh data is never silent: which input, and since when.
   rt_schedule.on_stale(crom::Miss::Warn, 15);
@@ -652,6 +706,9 @@ bool
 SystemNode::request_reconfigure(
   const std::vector<ParameterChange> & changes, const std::string & reason)
 {
+  if (!safety_.allows_reconfiguration(reason)) {
+    return false;
+  }
   // What cannot be is refused at once, and EasyNav goes on undisturbed.
   for (const auto & change : changes) {
     if (find_node(change.node) == nullptr) {
@@ -669,6 +726,9 @@ SystemNode::request_reconfigure(
 bool
 SystemNode::request_restore_parameters(const std::string & reason)
 {
+  if (!safety_.allows_reconfiguration(reason)) {
+    return false;
+  }
   pending_reconfigure_ = ReconfigureRequest{{}, true, reason};
   return true;
 }
@@ -686,15 +746,9 @@ SystemNode::get_reconfigured_parameters() const
 crom::Component *
 SystemNode::find_node(const std::string & name)
 {
-  for (crom::Component * node : std::initializer_list<crom::Component *>{this,
-      controller_node_.get(), localizer_node_.get(), maps_manager_node_.get(),
-      planner_node_.get(), sensors_node_.get(), recovery_node_.get()})
-  {
-    if (node != nullptr && node->name() == name) {
-      return node;
-    }
-  }
-  return nullptr;
+  const auto nodes = get_all_nodes();
+  const auto node = nodes.find(name);
+  return node != nodes.end() ? node->second : nullptr;
 }
 
 crom::ParamSetting

@@ -232,7 +232,8 @@ private:
 /// with that top speed of the robot; with each new value of "test.restore" (int), to restore
 /// what was changed. What it already asked is remembered in the navigation state
 /// ("test.recovery.speed_asked", "test.recovery.restore_asked"): the state outlives a
-/// reconfiguration, the plugin does not.
+/// reconfiguration, the plugin does not. And what EasyNav answered (bool:
+/// "test.recovery.speed_accepted", "test.recovery.restore_accepted").
 class RecoveryManager : public easynav::RecoveryManagerBase
 {
 protected:
@@ -268,12 +269,15 @@ private:
     static const std::string speed_asked = "test.recovery.speed_asked";
     static const std::string restore = "test.restore";
     static const std::string restore_asked = "test.recovery.restore_asked";
+    static const std::string speed_accepted = "test.recovery.speed_accepted";
+    static const std::string restore_accepted = "test.recovery.restore_accepted";
     if (nav_state.has(speed)) {
       const double wanted = nav_state.get<double>(speed);
       if (!nav_state.has(speed_asked) || nav_state.get<double>(speed_asked) != wanted) {
         nav_state.set(speed_asked, wanted);
-        request_reconfigure(
-          {{"controller_node", {"robot_limits.max_linear_vel", wanted}}}, "the test asked");
+        nav_state.set(
+          speed_accepted, request_reconfigure(
+            {{"controller_node", {"robot_limits.max_linear_vel", wanted}}}, "the test asked"));
         return;
       }
     }
@@ -281,7 +285,7 @@ private:
       const int wanted = nav_state.get<int>(restore);
       if (!nav_state.has(restore_asked) || nav_state.get<int>(restore_asked) != wanted) {
         nav_state.set(restore_asked, wanted);
-        request_restore_parameters("the test asked");
+        nav_state.set(restore_accepted, request_restore_parameters("the test asked"));
       }
     }
   }

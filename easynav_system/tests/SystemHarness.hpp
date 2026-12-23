@@ -19,6 +19,8 @@
 #ifndef EASYNAV_SYSTEM__TESTS__SYSTEMHARNESS_HPP_
 #define EASYNAV_SYSTEM__TESTS__SYSTEMHARNESS_HPP_
 
+#include <sys/resource.h>
+
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -41,6 +43,7 @@
 #include "easynav_common/testing/LogCapture.hpp"
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_system/GoalManagerClient.hpp"
+#include "easynav_system/RealTime.hpp"
 #include "easynav_system/SystemNode.hpp"
 
 namespace easynav_system_tests
@@ -108,6 +111,52 @@ inline std::vector<std::string> no_ramps(std::vector<std::string> of_nodes = {})
   }
   return of_nodes;
 }
+
+/// A valid safety mode configuration of EasyNav, plus `extra` (which wins).
+inline std::vector<std::string> safe(std::vector<std::string> extra = {})
+{
+  std::vector<std::string> args {
+    "system_node:safety.mode:=true",
+    "system_node:safety.plc_limits.max_linear_vel:=1.0",
+    "system_node:safety.plc_limits.max_angular_vel:=2.0",
+    "controller_node:cmd_vel_keepalive_period:=0.1",
+    "system_node:safety.heartbeat.period:=0.1",
+    "system_node:safety.status.timeout:=0.5",
+    "system_node:use_real_time:=true",
+  };
+  args.insert(args.end(), extra.begin(), extra.end());
+  return args;
+}
+
+/// Whether this process may run in real time as CROM gives it (with the memory locked): the
+/// safety mode needs it.
+inline bool real_time()
+{
+  return easynav::check_real_time_priority(easynav::kRealTimePriority).empty() &&
+         easynav::check_memory_lock().empty();
+}
+
+/// A soft limit of the process lowered for a scope (always allowed), then as it was.
+class SoftLimit
+{
+public:
+  SoftLimit(int resource, rlim_t value)
+  : resource_(static_cast<__rlimit_resource_t>(resource))
+  {
+    getrlimit(resource_, &original_);
+    rlimit lowered = original_;
+    lowered.rlim_cur = value;
+    setrlimit(resource_, &lowered);
+  }
+  ~SoftLimit() {setrlimit(resource_, &original_);}
+
+  SoftLimit(const SoftLimit &) = delete;
+  SoftLimit & operator=(const SoftLimit &) = delete;
+
+private:
+  __rlimit_resource_t resource_;
+  rlimit original_ {};
+};
 
 /// Waits until `done()`, looking every two milliseconds, for at most `timeout`.
 inline bool until(
