@@ -61,18 +61,20 @@ inline constexpr char kHeartbeatTopic[] = "easynav_heartbeat";
  * - "safety.rt_monitor.*": the real-time loop is watched by CROM, not here. A cycle that ends
  *   more than "max_period_factor" periods (default 2.0) after it had to start is late: CROM
  *   counts it and says it. (Cycles slower than the period start later and later, until CROM
- *   skips one: their lateness adds up.) In safety mode, "max_late_cycles" (default 10) late ones among the
- *   last "window" cycles (default 0: as many, so in a row; at most 64) stop EasyNav. What CROM
- *   counted (late, skipped) is told in "diagnostics.rt_cycle" when the loop ends: a WARN if
- *   there were any, an ERROR if they stopped EasyNav. (While it runs CROM tells them itself:
- *   its warnings, `crom ps`. It does not give them to a program yet.) CROM reacts only on the
- *   clock of the system: with the clock of a simulator a late cycle says nothing, and stops
- *   nothing.
+ *   skips one: their lateness adds up.) In safety mode, "max_late_cycles" (default 10) late
+ *   ones among the last "window" cycles (default 0: as many, so in a row; at most 64) stop
+ *   EasyNav. What CROM counts (late, skipped) is told in "diagnostics.rt_cycle": a WARN from a
+ *   late cycle until one is on time, an ERROR if they stopped EasyNav; the heartbeat carries it
+ *   too. CROM reacts only on the clock of the system: with the clock of a simulator a late
+ *   cycle is told, and stops nothing.
  * - "safety.max_pose_age" (s, default 1.0; 0: off): a "robot_pose" older than this (its stamp,
  *   time of the domain), or not finite, is an ERROR ("diagnostics.robot_pose"); in safety mode,
  *   motion is also inhibited ("inhibit_motion": the robot brakes to zero) until it is usable.
  * - "safety.status.timeout" (s, default 0: off; required in safety mode) is checked here; the
  *   safety channel it turns on is not in the supervisor yet.
+ *
+ * In safety mode the configuration is frozen from the first configure on: no parameter of any
+ * node changes, whoever asks.
  *
  * Every configure, it fingerprints the configuration: a SHA-256 of every parameter, logged and
  * shared in NavState ("configuration_hash"), with the parameters saved in the log directory
@@ -108,8 +110,16 @@ public:
     return last_pose_stale_ ? &pose_status_ : nullptr;
   }
 
-  /// @brief How often the heartbeat is due: the rate of its stage. None: no heartbeat.
+  /// @brief In every real-time cycle, with what CROM counts of its loop so far: tells late
+  /// cycles, and that they are over. @return Whether rt_status() changed.
+  bool watch_rt_loop(NavState & nav_state, std::uint64_t late, std::uint64_t skipped);
+
+  /// @brief The period of the heartbeat. None: no heartbeat.
   [[nodiscard]] std::optional<std::chrono::nanoseconds> heartbeat_period() const;
+
+  /// @brief The rate of its stage. Without a heartbeat, one a loop can always give: beat()
+  /// does nothing then.
+  [[nodiscard]] double heartbeat_rate() const;
 
   /// @brief One heartbeat, at \p now, from the real-time loop. Nothing without a period.
   void beat(crom::Time now);
@@ -173,6 +183,9 @@ private:
   std::uint32_t max_late_cycles_ {10};
   std::uint32_t late_cycles_window_ {10};
   bool rt_reported_ {false};
+  // What CROM last counted, and whether any came since the last heartbeat.
+  std::uint64_t late_cycles_ {0};
+  bool late_since_beat_ {false};
   Status rt_status_;
 
   /// @brief SystemNode, which logs for the supervisor (set by check_system()).

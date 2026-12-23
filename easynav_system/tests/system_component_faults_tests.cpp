@@ -44,9 +44,9 @@ using State = crom::State;
 
 namespace
 {
-// The stages of the real-time loop and of the slow one, in order.
-constexpr std::size_t kLocalizerRtStage = 1;
-constexpr std::size_t kControllerStage = 2;
+// The stages of the real-time loop (the safety one goes first) and of the slow one, in order.
+constexpr std::size_t kLocalizerRtStage = 2;
+constexpr std::size_t kControllerStage = 3;
 constexpr std::size_t kMapsStage = 1;
 constexpr std::size_t kPlannerStage = 3;
 // Updates of the localizer before its fault: 0.3 s at 100 Hz.
@@ -91,6 +91,17 @@ protected:
   {
     if (!look(*seen_).has("robot_pose")) {return std::nullopt;}
     return seen_->get<Odometry>("robot_pose");
+  }
+
+  // Waits until the robot pose is reported as an error that says `what`.
+  bool pose_is_reported(const std::string & what)
+  {
+    return until(
+      [&] {
+        const auto told = diagnostic(*seen_, "diagnostics.robot_pose");
+        return told && told->level == DiagnosticStatus::ERROR &&
+               told->message.find(what) != std::string::npos;
+      });
   }
 
   // Waits until the pose is the same one, stamp and all, for 300 ms (30 periods of its
@@ -193,6 +204,35 @@ protected:
   }
 };
 
+TEST_F(SystemComponentFaultsTest, AHealthyLocalizerIsNotReported)
+{
+  start({"system_node:safety.max_pose_age:=0.2"});
+  ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
+  const auto reached = robot_.sent().size() - 1;
+  robot_.listen_for(600ms);
+  EXPECT_FALSE(diagnostic(*seen_, "diagnostics.robot_pose"));
+  expect_moving_all_along(reached);
+  expect_ends_stopped();
+}
+
+TEST_F(SystemComponentFaultsTest, ANanPoseIsReported)
+{
+  start(faulty("localizer", "nan", 0, {"rt_freq:=100.0"}));
+  EXPECT_TRUE(pose_is_reported("not finite"));
+  expect_still_running();
+  expect_ends_stopped();
+}
+
+TEST_F(SystemComponentFaultsTest, AJumpingPoseIsStillUpToDate)
+{
+  // Detecting jumps is the localizer's own business (e.g. AMCL's convergence evaluator).
+  start(faulty("localizer", "jump", 0, {"rt_freq:=100.0"}));
+  ASSERT_TRUE(until([&] {return pose().has_value();}));
+  robot_.listen_for(300ms);
+  EXPECT_FALSE(diagnostic(*seen_, "diagnostics.robot_pose"));
+  expect_ends_stopped();
+}
+
 // The faults that leave EasyNav without a pose of now.
 class LocalizerLosesThePoseTest : public LocalizerFaultTest {};
 
@@ -219,23 +259,37 @@ TEST_P(LocalizerLosesThePoseTest, ItIsContainedAndTheLastPoseStays)
   EXPECT_EQ(pose(), last);
 }
 
-// Today the controller does not compute with a pose older than its "pose_max_age", in any
-// mode. (The official rule, "safety.max_pose_age", replaces it with the supervision of the
-// pose: this test follows it then.)
-TEST_P(LocalizerLosesThePoseTest, TheRobotIsBrakedOnceThePoseIsTooOld)
+// Outside safety mode it is only told: the robot goes on (official rule).
+TEST_P(LocalizerLosesThePoseTest, TheOldPoseIsAnErrorAndTheRobotGoesOn)
 {
-  easynav::testing::LogCapture log;
-  start(faulty_localizer({"controller_node:pose_max_age:=0.3"}));
+  start(faulty_localizer({"system_node:safety.max_pose_age:=0.2"}));
+  ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
+  const auto reached = robot_.sent().size() - 1;
+  ASSERT_TRUE(pose_is_reported("s old"));
+  robot_.listen_for(300ms);
+  expect_moving_all_along(reached);
+  EXPECT_FALSE(value_of<bool>(*seen_, "inhibit_motion"));
+  expect_still_running();
+  expect_ends_stopped();
+}
+
+// In safety mode it stops the robot, which stays stopped.
+TEST_P(LocalizerLosesThePoseTest, InSafetyModeTheRobotIsBrakedOnceThePoseIsTooOld)
+{
+  if (!real_time()) {GTEST_SKIP() << "needs real-time scheduling, not allowed here";}
+  start(
+    together(
+      {safe(), faulty_localizer({"system_node:safety.max_pose_age:=0.2"}),
+        {"system_node:safety.rt_monitor.max_period_factor:=20.0"}}));
   ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
   const auto moving = robot_.sent().size() - 1;
-
   ASSERT_TRUE(robot_.is_sent(at_rest));
   const auto & sent = robot_.listen();
   for (std::size_t i = moving + 1; i < sent.size(); ++i) {
     EXPECT_LE(sent[i].twist.linear.x, sent[i - 1].twist.linear.x) << "only braked: " << i;
   }
-  EXPECT_GE(log.count({"The controller does not compute: its robot pose is too old"}), 1u);
-  // And it stays stopped while the localizer does not localize.
+  EXPECT_TRUE(pose_is_reported("s old"));
+  EXPECT_TRUE(value_of<bool>(*seen_, "inhibit_motion"));
   const auto braked = sent.size();
   robot_.listen_for(400ms);
   for (std::size_t i = braked; i < robot_.sent().size(); ++i) {
@@ -316,17 +370,14 @@ TEST_P(LocalizerFaultyFromTheStartTest, ItIsContainedAndTheCommandsStaySane)
   expect_still_running();
   if (fault == "throw" || fault == "stop_publishing") {
     EXPECT_FALSE(pose()) << "nobody localized";
-    // Nothing to compute with: only stops (today's rule: TheRobotIsBrakedOnceThePoseIsTooOld).
+    // Nothing to compute with: only stops.
     for (const auto & cmd : robot_.sent()) {
       EXPECT_TRUE(stopped(cmd.twist)) << cmd.twist.linear.x;
     }
   } else if (fault == "freeze") {
-    // A pose of no time: as none.
+    // A pose of no time, as if it had not localized yet: not reported (official rule).
     ASSERT_TRUE(pose());
     EXPECT_EQ(easynav::to_time(pose()->header.stamp), crom::Time());
-    for (const auto & cmd : robot_.sent()) {
-      EXPECT_TRUE(stopped(cmd.twist)) << cmd.twist.linear.x;
-    }
   } else {
     ASSERT_TRUE(pose());
   }

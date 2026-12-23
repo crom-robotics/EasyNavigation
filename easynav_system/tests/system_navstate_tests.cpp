@@ -914,15 +914,13 @@ TEST_F(NavStateTextTest, ItIsToldAtItsRate)
   }
 }
 
-TEST_F(NavStateTextTest, WithARateOfZeroItIsNeverToldAndHasNoStage)
+TEST_F(NavStateTextTest, WithARateOfZeroItIsNeverTold)
 {
   SystemNode system(arguments({"system_node:nav_state_freq:=0.0"}));
   auto seen = system.nav_state().view("reader");
   Reader reader;
   const auto result = system.run(30);
   ASSERT_TRUE(result.ok) << result.reason;
-  // Localizer, maps, the watch of the goals, planner and recovery.
-  EXPECT_EQ(result.slow.stages.size(), 5u);
   EXPECT_EQ(reader.listen(), 0u);
   EXPECT_FALSE(reader.in.has_writer()) << "not even the topic";
   // The state is there all the same, for the nodes.

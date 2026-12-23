@@ -382,6 +382,82 @@ TEST_F(SystemSafetyModeTest, OutsideSafetyModeTheRecoverySystemIsToldYesAndItIsD
   EXPECT_TRUE(result.ok) << result.reason;
 }
 
+// Every node of EasyNav, by name.
+static std::map<std::string, crom::Component *> nodes_of(SystemNode & system)
+{
+  return {{"system", &system}, {"controller", &system.controller_node()},
+    {"localizer", &system.localizer_node()}, {"maps", &system.maps_manager_node()},
+    {"planner", &system.planner_node()}, {"sensors", &system.sensors_node()},
+    {"recovery", &system.recovery_node()}};
+}
+
+TEST_F(SystemSafetyModeTest, SafetyModeFreezesTheConfiguration)
+{
+  if (!real_time()) {
+    GTEST_SKIP() << "the safety mode needs real-time scheduling, not allowed here";
+  }
+  SystemNode system(arguments(safe()));
+  const auto nodes = nodes_of(system);
+  for (const auto & [name, node] : nodes) {
+    EXPECT_NO_THROW(node->param("test.before", 1).set(2)) << name << ": not configured yet";
+  }
+  ASSERT_TRUE(make_transition(system, Transition::Configure));
+  const auto hash = hash_of(system);
+  // No parameter of any node, new ones included, and no way around it: deactivated and
+  // cleaned up it is frozen all the same (official).
+  const auto expect_frozen = [&] {
+      for (const auto & [name, node] : nodes) {
+        try {
+          node->param("test.before", 1).set(3);
+          ADD_FAILURE() << name << " is not frozen";
+        } catch (const crom::Error & e) {
+          EXPECT_NE(
+            std::string(e.what()).find("[safety.mode] the configuration is frozen"),
+            std::string::npos) << name << ": " << e.what();
+        }
+        EXPECT_EQ(node->param("test.before", 1).get(), 2) << name << ": still read";
+      }
+    };
+  expect_frozen();
+  ASSERT_TRUE(make_transition(system, Transition::Activate));
+  expect_frozen();
+  ASSERT_TRUE(make_transition(system, Transition::Deactivate));
+  ASSERT_TRUE(make_transition(system, Transition::Cleanup));
+  expect_frozen();
+  // It configures again as it was.
+  ASSERT_TRUE(make_transition(system, Transition::Configure));
+  EXPECT_EQ(hash_of(system), hash);
+}
+
+TEST_F(SystemSafetyModeTest, FromOutsideAFrozenParameterIsRefusedAndTold)
+{
+  if (!real_time()) {
+    GTEST_SKIP() << "the safety mode needs real-time scheduling, not allowed here";
+  }
+  SystemNode system(arguments(safe()));
+  Running run(system);
+  ASSERT_TRUE(run.wait_for(State::Active));
+  EXPECT_FALSE(run.set_parameter("/controller_node", {"robot_limits.max_linear_vel", 0.3}));
+  EXPECT_NE(run.why().find("the configuration is frozen"), std::string::npos) << run.why();
+  EXPECT_FALSE(run.set_parameter("/system_node", {"safety.mode", false}));
+  EXPECT_TRUE(system.get_safety().is_safety_mode());
+  const auto result = run.end();
+  EXPECT_TRUE(result.ok) << result.reason;
+}
+
+TEST_F(SystemSafetyModeTest, AConfigureThatFailsFreezesNothing)
+{
+  if (!real_time()) {
+    GTEST_SKIP() << "the safety mode needs real-time scheduling, not allowed here";
+  }
+  // Faster than the PLC allows: refused, and the value can be put right.
+  SystemNode system(arguments(safe({"controller_node:robot_limits.max_linear_vel:=1.5"})));
+  ASSERT_FALSE(make_transition(system, Transition::Configure));
+  EXPECT_NO_THROW(
+    system.controller_node().param("robot_limits.max_linear_vel", 0.0).set(0.5));
+  EXPECT_TRUE(make_transition(system, Transition::Configure));
+}
+
 TEST_F(SystemSafetyModeTest, OutsideSafetyModeTheConfigurationIsNotFrozen)
 {
   SystemNode system(arguments());

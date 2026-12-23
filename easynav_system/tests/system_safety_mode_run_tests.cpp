@@ -106,7 +106,7 @@ struct Plc
 };
 
 // A status of the diagnostics in the navigation state ("diagnostics.<name>"), once said.
-std::optional<DiagnosticStatus> diagnostic(NavState & seen, const std::string & name)
+std::optional<DiagnosticStatus> safety_diagnostic(NavState & seen, const std::string & name)
 {
   if (!look(seen).has("diagnostics." + name)) {return std::nullopt;}
   return seen.get<DiagnosticStatus>("diagnostics." + name);
@@ -115,7 +115,7 @@ std::optional<DiagnosticStatus> diagnostic(NavState & seen, const std::string & 
 // Whether the status `name` of the navigation state is of `level`.
 bool is_level(NavState & seen, const std::string & name, std::uint8_t level)
 {
-  const auto status = diagnostic(seen, name);
+  const auto status = safety_diagnostic(seen, name);
   return status && status->level == level;
 }
 
@@ -259,14 +259,14 @@ TEST_F(SystemSafetyModeRunTest, TheHeartbeatStopsWhenTheRtCycleStops)
 
   const auto result = run.end();
   EXPECT_TRUE(result.ok) << result.reason;
-  // Safety, heartbeat, sensors, localizer, controller, recovery, command.
+  // Safety, sensors, localizer, controller, recovery, command, heartbeat.
   ASSERT_EQ(result.rt.stages.size(), 7u);
   (void)plc.alive();
-  EXPECT_EQ(result.rt.stages[1].steps, plc.beats.back().sequence) << "one in each of its cycles";
-  EXPECT_LT(result.rt.stages[1].steps, result.rt.stages[0].steps / 2) << "at its own period";
+  EXPECT_EQ(result.rt.stages[6].steps, plc.beats.back().sequence) << "one in each of its cycles";
+  EXPECT_LT(result.rt.stages[6].steps, result.rt.stages[0].steps / 2) << "at its own period";
 }
 
-TEST_F(SystemSafetyModeRunTest, WithoutAPeriodThereIsNoHeartbeatNorAStageForIt)
+TEST_F(SystemSafetyModeRunTest, WithoutAPeriodThereIsNoHeartbeat)
 {
   SystemNode system(arguments({}, Plugins::TEST));
   Plc plc;
@@ -275,9 +275,6 @@ TEST_F(SystemSafetyModeRunTest, WithoutAPeriodThereIsNoHeartbeatNorAStageForIt)
   EXPECT_FALSE(plc.alive());
   EXPECT_TRUE(plc.beats.empty());
   EXPECT_FALSE(plc.in.has_writer()) << "not even the topic";
-
-  // Safety, sensors, localizer, controller, recovery, command.
-  EXPECT_EQ(result.rt.stages.size(), 6u);
 }
 
 TEST_F(SystemSafetyModeRunTest, AHeartbeatFasterThanTheRealTimeLoopDoesNotStart)
@@ -337,6 +334,10 @@ TEST_F(SystemSafetyModeRunTest, LateRtCyclesAreOnlyReportedOutsideSafetyMode)
     EXPECT_NEAR(speed, 0.3, 1e-9);
   }
   EXPECT_LE(late_said(), 2u) << "and not one by one";
+  // The diagnostic says it while it happens, and that it is over.
+  EXPECT_TRUE(until([&] {return is_level(seen, "rt_cycle", DiagnosticStatus::WARN);}));
+  asks.set("test.controller.block_ms", 0);
+  EXPECT_TRUE(until([&] {return is_level(seen, "rt_cycle", DiagnosticStatus::OK);}));
 
   // On time again.
   asks.set("test.controller.block_ms", 0);
@@ -349,7 +350,7 @@ TEST_F(SystemSafetyModeRunTest, LateRtCyclesAreOnlyReportedOutsideSafetyMode)
   EXPECT_GE(result.rt.whole.deadline_misses, 8u);
   EXPECT_GT(result.rt.whole.skipped, 0u);
   // What CROM counted is in the diagnostics once the loop ended: a WARN, no more.
-  const auto status = diagnostic(seen, "rt_cycle");
+  const auto status = safety_diagnostic(seen, "rt_cycle");
   ASSERT_TRUE(status);
   EXPECT_EQ(status->level, DiagnosticStatus::WARN);
   EXPECT_EQ(status->hardware_id, "system_node");
@@ -382,7 +383,7 @@ TEST_F(SystemSafetyModeRunTest, LateRtCyclesStopEasyNavInSafetyMode)
   ASSERT_TRUE(robot.is_sent(0.3));
   ASSERT_TRUE(until([&] {return value_of<int>(seen, "test.controller.updates") >= 20;}));
   EXPECT_FALSE(system.is_shutdown_requested()) << "on time";
-  EXPECT_FALSE(diagnostic(seen, "rt_cycle"));
+  EXPECT_FALSE(safety_diagnostic(seen, "rt_cycle"));
 
   // Every cycle ends more than two periods late: three in a row, and EasyNav stops.
   asks.set("test.controller.block_ms", 150);
@@ -432,7 +433,7 @@ TEST_F(SystemSafetyModeRunTest, AnInactivePeriodIsNotALateCycle)
     const auto result = run.end();
     EXPECT_TRUE(result.ok) << result.reason;
     EXPECT_EQ(result.rt.whole.deadline_misses, 0u) << safety;
-    EXPECT_FALSE(diagnostic(seen, "rt_cycle")) << "nothing late: " << safety;
+    EXPECT_FALSE(safety_diagnostic(seen, "rt_cycle")) << "nothing late: " << safety;
   }
 }
 
@@ -465,8 +466,8 @@ TEST_F(SystemSafetyModeRunTest, AControllerOverrunningTheRtCycleStopsEasyNavInSa
   EXPECT_NE(system.get_shutdown_reason().find("late"), std::string::npos) <<
     system.get_shutdown_reason();
   EXPECT_NE(result.reason.find("[safety.mode]"), std::string::npos) << result.reason;
-  ASSERT_TRUE(diagnostic(seen, "rt_cycle"));
-  EXPECT_EQ(diagnostic(seen, "rt_cycle")->level, DiagnosticStatus::ERROR);
+  ASSERT_TRUE(safety_diagnostic(seen, "rt_cycle"));
+  EXPECT_EQ(safety_diagnostic(seen, "rt_cycle")->level, DiagnosticStatus::ERROR);
   // EasyNav ended, with the robot stopped: the last command is an exact zero.
   EXPECT_EQ(system.controller_node().state(), State::Finalized);
   ASSERT_FALSE(robot.listen().empty());
@@ -500,8 +501,8 @@ TEST_F(SystemSafetyModeRunTest, AControllerOverrunningTheRtCycleIsOnlyReportedOu
   const auto result = run.end();
   EXPECT_TRUE(result.ok) << result.reason;
   EXPECT_GE(result.rt.whole.deadline_misses, 6u);
-  ASSERT_TRUE(diagnostic(seen, "rt_cycle"));
-  EXPECT_EQ(diagnostic(seen, "rt_cycle")->level, DiagnosticStatus::WARN) <<
+  ASSERT_TRUE(safety_diagnostic(seen, "rt_cycle"));
+  EXPECT_EQ(safety_diagnostic(seen, "rt_cycle")->level, DiagnosticStatus::WARN) <<
     "never more than a WARN";
 }
 
@@ -523,7 +524,7 @@ TEST_F(SystemSafetyModeRunTest, ASlowControllerWithinTheToleranceIsNotReported)
   ASSERT_TRUE(result.ok) << result.reason;
   EXPECT_FALSE(system.is_shutdown_requested());
   EXPECT_EQ(result.rt.whole.deadline_misses, 0u);
-  EXPECT_FALSE(diagnostic(seen, "rt_cycle")) << "nothing to report";
+  EXPECT_FALSE(safety_diagnostic(seen, "rt_cycle")) << "nothing to report";
   EXPECT_GE(result.rt.whole.max_step, 65ms) << "the cycles were really slower than 50 ms";
   EXPECT_GT(result.rt.whole.skipped, 0u);
 }
@@ -604,7 +605,7 @@ TEST_F(SystemSafetyModeRunTest, AnOldRobotPoseBrakesTheRobotInSafetyMode)
   ASSERT_TRUE(run.wait_for(State::Active));
   ASSERT_TRUE(robot.is_sent(0.3)) << "localized: moving";
   EXPECT_FALSE(value_of<bool>(seen, easynav::kInhibitMotionKey, true));
-  EXPECT_FALSE(diagnostic(seen, "robot_pose"));
+  EXPECT_FALSE(safety_diagnostic(seen, "robot_pose"));
 
   for (int round = 0; round < 2; ++round) {
     // The localizer stops updating the pose.
@@ -620,7 +621,7 @@ TEST_F(SystemSafetyModeRunTest, AnOldRobotPoseBrakesTheRobotInSafetyMode)
       EXPECT_LE(*it, *(it - 1)) << "it only brakes";
     }
     EXPECT_TRUE(value_of<bool>(seen, easynav::kInhibitMotionKey, false));
-    const auto status = diagnostic(seen, "robot_pose");
+    const auto status = safety_diagnostic(seen, "robot_pose");
     ASSERT_TRUE(status);
     EXPECT_EQ(status->level, DiagnosticStatus::ERROR);
     EXPECT_NE(status->message.find("s old (safety.max_pose_age: 0.3 s): motion inhibited"),
@@ -671,12 +672,12 @@ TEST_F(SystemSafetyModeRunTest, OutsideSafetyModeAnOldRobotPoseIsToldAndTheRobot
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));
   ASSERT_TRUE(robot.is_sent(0.3));
-  EXPECT_FALSE(diagnostic(seen, "robot_pose"));
+  EXPECT_FALSE(safety_diagnostic(seen, "robot_pose"));
 
   // The localizer stops: an ERROR, in the navigation state and on "diagnostics".
   asks.set("test.localizer.silent", true);
   ASSERT_TRUE(until([&] {return is_level(seen, "robot_pose", DiagnosticStatus::ERROR);}));
-  const auto status = diagnostic(seen, "robot_pose");
+  const auto status = safety_diagnostic(seen, "robot_pose");
   EXPECT_EQ(status->hardware_id, "system_node");
   EXPECT_NE(status->message.find("s old (safety.max_pose_age: 0.3 s)"), std::string::npos);
   EXPECT_EQ(status->message.find("inhibited"), std::string::npos) << status->message;

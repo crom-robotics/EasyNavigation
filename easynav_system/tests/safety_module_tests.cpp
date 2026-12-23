@@ -889,6 +889,13 @@ struct Supervised
     supervisor.cycle_rt(system, now);
   }
 
+  // A real-time cycle, with what CROM counts of its loop so far.
+  bool watch(std::uint64_t late, std::uint64_t skipped)
+  {
+    system.begin_cycle();
+    return supervisor.watch_rt_loop(system, late, skipped);
+  }
+
   // The real-time loop ended: why, and what CROM counted of it. What the supervisor answers.
   std::string ended(
     crom::Stop stop, std::uint64_t late = 0, std::uint64_t skipped = 0, std::uint64_t steps = 100)
@@ -1387,7 +1394,7 @@ TEST_F(SafetyModuleTest, ALoopEndedByItsLateCyclesIsToldInAnyMode)
 
 // (Official: TheHeartbeatCarriesTheRtStatus. While its loop runs CROM gives a step nothing
 // of what it counts: the heartbeat says on time, and stops when the late cycles stop EasyNav.)
-TEST_F(SafetyModuleTest, TheHeartbeatSaysOnTimeWhileItsLoopRuns)
+TEST_F(SafetyModuleTest, TheHeartbeatOfAnotherRunSaysNothingOfTheOneBefore)
 {
   // (A period long enough for every heartbeat to be still good when the test reads them.)
   Supervised s(
@@ -1414,6 +1421,83 @@ TEST_F(SafetyModuleTest, TheHeartbeatSaysOnTimeWhileItsLoopRuns)
     EXPECT_EQ(received[i].late_cycles, 0u) << i;
     EXPECT_FALSE(received[i].safety_mode);
   }
+}
+
+TEST_F(SafetyModuleTest, TheHeartbeatCarriesTheRtStatus)
+{
+  Supervised s(Parameters().set("safety.heartbeat.period", 30.0));
+  ASSERT_TRUE(s.valid);
+  Plc plc;
+  crom::Time now = kStart;
+  const auto beat = [&] {s.supervisor.beat(now = now + ns(1'000'000));};
+
+  s.watch(0, 0);
+  beat();
+  // A late cycle between two heartbeats is told in the next, also if it was not the last.
+  s.watch(1, 0);
+  s.watch(1, 0);
+  beat();
+  s.watch(1, 2);
+  beat();
+  s.watch(4, 2);
+  beat();
+  // Another run counts from zero: fewer than before are not late cycles.
+  s.watch(0, 0);
+  beat();
+
+  const auto & received = plc.listen();
+  ASSERT_EQ(received.size(), 5u);
+  const std::vector<std::pair<std::uint8_t, std::uint64_t>> wanted {
+    {Heartbeat::RT_OK, 0}, {Heartbeat::RT_LATE, 1}, {Heartbeat::RT_OK, 1},
+    {Heartbeat::RT_LATE, 4}, {Heartbeat::RT_OK, 0}};
+  for (std::size_t i = 0; i < wanted.size(); ++i) {
+    EXPECT_EQ(received[i].rt_status, wanted[i].first) << i;
+    EXPECT_EQ(received[i].late_cycles, wanted[i].second) << i;
+  }
+}
+
+TEST_F(SafetyModuleTest, TheRtDiagnosticFollowsTheLoopWhileItRunsAndTellsOnlyChanges)
+{
+  Supervised s;
+  ASSERT_TRUE(s.valid);
+  const auto watch = [&](std::uint64_t late, std::uint64_t skipped) {
+      return s.watch(late, skipped);
+    };
+  EXPECT_FALSE(watch(0, 0));
+  EXPECT_FALSE(watch(0, 3)) << "skipped, but none late";
+  EXPECT_FALSE(s.diagnostic("rt_cycle")) << "nothing to report while all is fine";
+  EXPECT_EQ(s.supervisor.rt_status(), nullptr);
+
+  EXPECT_TRUE(watch(1, 3));
+  auto status = s.diagnostic("rt_cycle");
+  ASSERT_TRUE(status);
+  EXPECT_EQ(status->level, DiagnosticStatus::WARN);
+  EXPECT_EQ(
+    status->message, "A real-time cycle ended late, more than 2 periods after starting (1 late "
+    "and 3 skipped so far)");
+  EXPECT_TRUE(s.in_diagnostics("rt_cycle"));
+  EXPECT_EQ(*s.supervisor.rt_status(), *status) << "what goes on 'diagnostics' too";
+  EXPECT_FALSE(watch(2, 3)) << "still late: said already";
+
+  EXPECT_TRUE(watch(2, 3)) << "on time again";
+  status = s.diagnostic("rt_cycle");
+  EXPECT_EQ(status->level, DiagnosticStatus::OK);
+  EXPECT_EQ(status->message, "Real-time cycles on time");
+  EXPECT_FALSE(watch(2, 3));
+  EXPECT_TRUE(watch(3, 3)) << "late again";
+  EXPECT_EQ(s.diagnostic("rt_cycle")->level, DiagnosticStatus::WARN);
+}
+
+TEST_F(SafetyModuleTest, TheRateOfTheHeartbeatIsThatOfItsPeriodOrOneThatNeverBothers)
+{
+  Supervised off;
+  ASSERT_TRUE(off.valid);
+  EXPECT_FALSE(off.supervisor.heartbeat_period());
+  EXPECT_GT(off.supervisor.heartbeat_rate(), 0.0) << "a rate CROM takes";
+  EXPECT_LE(off.supervisor.heartbeat_rate(), 0.01);
+  Supervised on(Parameters().set("safety.heartbeat.period", 0.25));
+  ASSERT_TRUE(on.valid);
+  EXPECT_DOUBLE_EQ(on.supervisor.heartbeat_rate(), 4.0);
 }
 
 TEST_F(SafetyModuleTest, TheHeartbeatSaysTheSafetyMode)
@@ -1745,6 +1829,8 @@ TEST_F(SafetyModuleTest, MotionIsNotLeftInhibitedWhenThePoseIsNotCheckedAnyMore)
   s.cycle_with_pose(kStart, 10s);
   ASSERT_TRUE(*s.inhibited());
 
+  // (In safety mode the configuration is frozen: as if EasyNav started again.)
+  s.node.unfreeze_parameters();
   // Configured again with the check off: what it inhibited is released.
   s.node.param("safety.max_pose_age", 1.0).set(0.0);
   ASSERT_TRUE(s.supervisor.check_system(s.node));

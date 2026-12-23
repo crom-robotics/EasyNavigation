@@ -16,6 +16,7 @@
 /// \brief Implementation of the SafetySupervisor class.
 
 #include <algorithm>
+#include <cinttypes>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -54,6 +55,9 @@ constexpr std::int64_t kWidestWindow = 64;
 constexpr std::uint32_t kHeartbeatsKept = 16;
 // The longest message about the robot pose: reserved once, written in real time.
 constexpr std::size_t kPoseMessageSize = 160;
+constexpr std::size_t kRtMessageSize = 200;
+// The stage of a heartbeat that is off (Hz): slower than any loop.
+constexpr double kIdleRate = 0.001;
 
 std::chrono::nanoseconds nanoseconds(double seconds)
 {
@@ -190,6 +194,7 @@ SafetySupervisor::check_system(crom::Component & node)
   pose_status_.name = "robot_pose";
   pose_status_.hardware_id = node.name();
   pose_status_.message.reserve(kPoseMessageSize);
+  rt_status_.message.reserve(kRtMessageSize);
   rt_status_.name = "rt_cycle";
   rt_status_.hardware_id = node.name();
 
@@ -286,6 +291,13 @@ SafetySupervisor::on_configured(const Nodes & nodes, NavState & nav_state)
     configuration_out_->set(msg);
   }
 
+  // What was checked and signed is what runs.
+  if (safety_mode_) {
+    for (const auto & [name, node] : nodes) {
+      node->freeze_parameters("[safety.mode] the configuration is frozen");
+    }
+  }
+
   if (node_ == nullptr) {
     return;
   }
@@ -340,11 +352,47 @@ SafetySupervisor::beat(crom::Time now)
   }
   heartbeat_.header.stamp = to_stamp(now);
   ++heartbeat_.sequence;
-  // While its loop runs, on time as far as a program knows: CROM stops EasyNav before it
-  // could say otherwise, and does not give a step what it counts.
-  heartbeat_.rt_status = Heartbeat::RT_OK;
-  heartbeat_.late_cycles = 0;
+  // Any late cycle since the heartbeat before. (Too many stop EasyNav, and the heartbeat.)
+  heartbeat_.rt_status = late_since_beat_ ? Heartbeat::RT_LATE : Heartbeat::RT_OK;
+  heartbeat_.late_cycles = late_cycles_;
+  late_since_beat_ = false;
   heartbeat_out_->set(heartbeat_);
+}
+
+double
+SafetySupervisor::heartbeat_rate() const
+{
+  return heartbeat_out_ ? 1.0 / heartbeat_period_ : kIdleRate;
+}
+
+bool
+SafetySupervisor::watch_rt_loop(NavState & nav_state, std::uint64_t late, std::uint64_t skipped)
+{
+  // The counters of a run start from zero: fewer than before are of another one.
+  const bool now_late = late > late_cycles_;
+  late_cycles_ = late;
+  late_since_beat_ = late_since_beat_ || now_late;
+  // Nothing to report until something goes wrong; then, only changes.
+  if (now_late == (rt_reported_ && rt_status_.level != Status::OK)) {
+    return false;
+  }
+  rt_reported_ = true;
+  rt_status_.level = now_late ? Status::WARN : Status::OK;
+  // In memory reserved before: nothing is allocated in the real-time cycle.
+  char message[kRtMessageSize];
+  if (now_late) {
+    std::snprintf(
+      message, sizeof(message), "A real-time cycle ended late, more than %g periods after "
+      "starting (%" PRIu64 " late and %" PRIu64 " skipped so far)", max_period_factor_, late,
+      skipped);
+  } else {
+    std::snprintf(message, sizeof(message), "Real-time cycles on time");
+  }
+  rt_status_.message.assign(message);
+  rt_status_.values.clear();
+  nav_state.set(kRtDiagnostic, rt_status_);
+  nav_state.add_to_group(kDiagnosticsGroup, kRtDiagnostic);
+  return true;
 }
 
 std::chrono::nanoseconds

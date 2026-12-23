@@ -140,13 +140,90 @@ TEST_F(SystemReconfigureTest, AParameterAskedForIsSetAndEasyNavRunsOnWithIt)
     log.count({"Reconfiguring EasyNav: the dummy recovery manager was told to"}, "WARN"), 1u)
     << "once: the new recovery manager sees it is already changed";
   EXPECT_FALSE(system.is_reconfigure_pending());
-  // It ran on after it, up to the cycles it was given in all.
-  EXPECT_GT(result.nort.whole.steps, 0u);
-  EXPECT_LT(result.nort.whole.steps, 80u) << "the cycles before the change count too";
+  // The same loops ran before and after it, up to the cycles they were given.
+  EXPECT_EQ(result.nort.whole.steps, 80u);
   // The recovery system was made again: its count started afresh.
   const auto manager = std::dynamic_pointer_cast<easynav::DummyRecoveryManager>(
     system.recovery_node().get_recovery_manager());
   EXPECT_EQ(manager, nullptr) << "EasyNav was shut down at the end of the run";
+}
+
+TEST_F(SystemReconfigureTest, TheLoopsOfTheRunGoOnWithTheNewRates)
+{
+  // The controller goes from 20 to 100 cycles per second, in the loop it was in.
+  SystemNode system(
+    asking("controller_node", "dummy.rt_freq", 100.0, {"controller_node:dummy.rt_freq:=20.0"}));
+  const auto result = system.run(200);
+  ASSERT_TRUE(result.ok) << result.reason;
+  const auto & rt = result.rt;
+  EXPECT_GT(rt.whole.steps, 180u) << "one run, from start to end";
+  // Two seconds: at 20 Hz it would have been 40, and the change comes in the first moments.
+  EXPECT_GT(rt.stages.at(3).steps, 120u);
+  EXPECT_EQ(
+    system.get_reconfigured_parameters(),
+    std::vector<std::string>{"controller_node/dummy.rt_freq"});
+}
+
+TEST_F(SystemReconfigureTest, WhatALoopKeepsWhileItRunsIsRefusedAndEasyNavGoesOnAsItWas)
+{
+  for (const std::string name : {"rt_freq", "freq", "slow_freq",
+      "safety.rt_monitor.max_period_factor"})
+  {
+    SystemNode system(asking("system_node", name, 150.0));
+    easynav::testing::LogCapture log;
+    const auto result = system.run(80);
+    EXPECT_TRUE(result.ok) << name << ": " << result.reason;
+    EXPECT_GE(
+      log.count({"Reconfiguration rejected", name + " cannot change while EasyNav runs"}, "ERROR"),
+      1u) << name;
+    EXPECT_EQ(log.count({"Reconfiguring EasyNav"}, "WARN"), 0u) << name << ": undisturbed";
+    EXPECT_TRUE(system.get_reconfigured_parameters().empty()) << name;
+    EXPECT_EQ(result.nort.whole.steps, 80u) << name;
+  }
+}
+
+TEST_F(SystemReconfigureTest, WhatALoopKeepsWhileItRunsIsRefusedFromOutsideTooUntilItIsPutBack)
+{
+  SystemNode system(arguments());
+  easynav::testing::LogCapture log;
+  st::Running run(system);
+  ASSERT_TRUE(run.wait_for(crom::State::Active));
+  ASSERT_TRUE(run.set_parameter("/system_node", {"rt_freq", 150.0})) << run.why();
+  ASSERT_TRUE(run.ask(crom::Transition::Deactivate)) << run.why();
+  ASSERT_TRUE(run.ask(crom::Transition::Cleanup)) << run.why();
+  EXPECT_FALSE(run.ask(crom::Transition::Configure));
+  EXPECT_EQ(system.state(), crom::State::Unconfigured);
+  EXPECT_GE(
+    log.count({"Invalid parameter: rt_freq cannot change while EasyNav runs"}, "ERROR"), 1u);
+
+  ASSERT_TRUE(run.set_parameter("/system_node", {"rt_freq", 100.0})) << run.why();
+  EXPECT_TRUE(run.ask(crom::Transition::Configure)) << run.why();
+  EXPECT_TRUE(run.ask(crom::Transition::Activate)) << run.why();
+  const auto result = run.end();
+  EXPECT_TRUE(result.ok) << result.reason;
+}
+
+TEST_F(SystemReconfigureTest, AShutdownAskedFromOutsideDuringReconfigurationsIsNeverLost)
+{
+  // The recovery manager reconfigures EasyNav and restores it, over and over.
+  for (int round = 0; round < 6; ++round) {
+    SystemNode system(
+      asking(
+        "controller_node", kSpeed, 0.1, {"recovery_node:recovery_manager.restore_after:=1",
+          "recovery_node:recovery_manager.reconfigure_after:=1"}));
+    st::Running run(system);
+    ASSERT_TRUE(run.wait_for(crom::State::Active));
+    std::this_thread::sleep_for(std::chrono::milliseconds(60 + 7 * round));
+    crom::Component plc("plc", "/", Parameters().arguments());
+    auto manager = plc.manager();
+    // Asked once.
+    const auto asked = manager.transition("/system_node", crom::Transition::Shutdown)
+      .wait(std::chrono::seconds(10));
+    EXPECT_TRUE(asked.done) << round << ": " << asked.why;
+    const auto result = run.join();
+    EXPECT_EQ(system.state(), crom::State::Finalized) << round;
+    EXPECT_TRUE(result.ok) << round << ": " << result.reason;
+  }
 }
 
 TEST_F(SystemReconfigureTest, WhatWasChangedIsRestoredWhenAsked)

@@ -302,9 +302,9 @@ TEST_F(SystemNodeTest, ItRunsItsThreeLoopsWithEveryStageAtItsRate)
   EXPECT_NEAR(static_cast<double>(slow[4].steps), 10.0 * slow_seconds, 3.0);
   EXPECT_NEAR(static_cast<double>(slow[5].steps), 5.0 * slow_seconds, 2.0);
 
-  // The real-time loop ran next to it for the same second: safety (no heartbeat: it has no
-  // period), sensors, localizer, controller, recovery, command.
-  ASSERT_EQ(result.rt.stages.size(), 6u);
+  // The real-time loop ran next to it for the same second: safety, sensors, localizer,
+  // controller, recovery, command, heartbeat (which is off: its stage hardly runs).
+  ASSERT_EQ(result.rt.stages.size(), 7u);
   const auto & rt = result.rt.stages;
   EXPECT_EQ(rt[0].steps, result.rt.whole.steps) << "safety, first in every cycle";
   EXPECT_GT(rt[1].steps, 60u);
@@ -321,6 +321,8 @@ TEST_F(SystemNodeTest, ItRunsItsThreeLoopsWithEveryStageAtItsRate)
   EXPECT_NEAR(static_cast<double>(rt[4].steps), static_cast<double>(rt[1].steps), 2.0);
   EXPECT_NEAR(static_cast<double>(rt[5].steps), static_cast<double>(rt[1].steps), 2.0);
   EXPECT_FALSE(result.rt.whole.realtime.has_value()) << "it was not asked for";
+
+  EXPECT_LE(rt[6].steps, 1u);
 
   // And when it ends, EasyNav is over.
   EXPECT_EQ(system.state(), State::Finalized);
@@ -374,8 +376,8 @@ static std::pair<std::uint64_t, std::uint64_t> triggered_steps(
   done = true;
   laser.join();
   EXPECT_TRUE(result.ok) << result.reason;
-  // safety, sensors, localizer, controller, recovery, command.
-  EXPECT_EQ(result.rt.stages.size(), 6u);
+  // safety, sensors, localizer, controller, recovery, command, heartbeat.
+  EXPECT_EQ(result.rt.stages.size(), 7u);
   return {result.rt.stages[2].steps, result.rt.stages[3].steps};
 }
 

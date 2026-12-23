@@ -41,7 +41,7 @@ const char kDiagnostic[] = "diagnostics.cmd_vel";
 // Updates before the fault: 1 s at 50 Hz, four times what the robot needs to reach its speed.
 constexpr int kFaultAfter = 50;
 // The stages of the real-time loop, in order.
-constexpr std::size_t kControllerStage = 2;
+constexpr std::size_t kControllerStage = 3;
 }  // namespace
 
 // EasyNav with a FaultyController that commands 0.5 m/s at 50 Hz, a localizer that always
@@ -363,9 +363,9 @@ INSTANTIATE_TEST_SUITE_P(
   Faults, ControllerFaultThenDeactivationTest,
   ::testing::Values("none", "throw", "stop_proposing", "freeze", "nan", "max_velocity"));
 
-// BUG (ControllerNode/CommandGuard): the old command of a frozen controller counts as new after
-// a deactivation, and the robot speeds up to it until cmd_timeout brakes it.
-TEST_F(SystemFaultInjectionTest, DISABLED_AFrozenControllerDoesNotMoveTheRobotWhenActivatedAgain)
+// Its command is the one it had before the stop: not a new one. (Official moves the robot
+// until cmd_timeout brakes it.)
+TEST_F(SystemFaultInjectionTest, AFrozenControllerDoesNotMoveTheRobotWhenActivatedAgain)
 {
   start("freeze", kFaultAfter);
   ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));

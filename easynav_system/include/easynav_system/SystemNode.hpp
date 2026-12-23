@@ -351,6 +351,15 @@ private:
   // Written by the stage of the recovery system (the slow loop) and read by that same
   // stage, which ends the run; then by run(), once no loop runs. No two threads at once.
   std::optional<ReconfigureRequest> pending_reconfigure_;
+
+  // Leaves a reconfiguration to be applied between cycles, without ending the loops.
+  void ask_reconfigure(ReconfigureRequest request);
+
+  // What a loop cannot change while it runs, and its values in the run in progress.
+  using FixedParameters = std::map<std::string, crom::ParamValue>;
+  FixedParameters fixed_parameters();
+  bool check_fixed_parameters();
+  std::optional<FixedParameters> fixed_while_running_;
   // What each parameter was before its first change: "node/parameter" -> its value then.
   std::map<std::string, ParameterChange> original_parameters_;
 };
