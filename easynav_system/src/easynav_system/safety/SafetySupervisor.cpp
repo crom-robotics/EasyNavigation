@@ -61,6 +61,7 @@ constexpr std::uint32_t kHeartbeatsKept = 16;
 constexpr std::size_t kPoseMessageSize = 160;
 constexpr std::size_t kRtMessageSize = 200;
 constexpr std::size_t kChannelMessageSize = 200;
+constexpr std::size_t kDeviceNameSize = 64;
 // The stage of a heartbeat that is off (Hz): slower than any loop.
 constexpr double kIdleRate = 0.001;
 
@@ -198,7 +199,6 @@ SafetySupervisor::check_system(crom::Component & node)
 
   // Made again on every configure: what was received before is forgotten.
   safety_status_in_.reset();
-  last_sample_.reset();
   if (std::isfinite(safety_status_timeout_) && safety_status_timeout_ > 0.0) {
     channel_.configure(safety_status_timeout_);
     crom::Options options;
@@ -373,17 +373,13 @@ void
 SafetySupervisor::listen_to_channel(crom::Time now)
 {
   try {
-    const SafetyStatus * status = safety_status_in_->get();
-    const auto sample = safety_status_in_->info();
-    if (status == nullptr || !sample) {
+    // The latest of each device: none hides what another says.
+    safety_status_in_->drain(
+      [&](const SafetyStatus & status, const crom::SampleInfo & sample) {
+        channel_.received(status, sample.writer, sample.stamp, now);
+      });
+    if (safety_status_in_->get() == nullptr) {
       channel_.expired();  // Its publisher says how long it is good for ("valid_for").
-      return;
-    }
-    const bool is_new = !last_sample_ || last_sample_->seq != sample->seq ||
-      last_sample_->writer != sample->writer || last_sample_->stamp != sample->stamp;
-    if (is_new) {
-      last_sample_ = sample;
-      channel_.received(*status, sample->stamp, now);
     }
   } catch (const std::exception & e) {
     channel_.unreadable(e.what());
@@ -414,38 +410,43 @@ SafetySupervisor::check_channel(NavState & nav_state, crom::Time now)
 
   // Written in a buffer and in memory reserved before: nothing is allocated here.
   char message[kChannelMessageSize];
+  // Who says it, if it has a name: " of <name>".
+  char who[kDeviceNameSize];
+  const char * const name = channel_.name(evaluation.device);
+  std::snprintf(who, sizeof(who), "%s%s", *name != '\0' ? " of " : "", name);
   std::uint8_t level = Status::ERROR;
   switch (evaluation.condition) {
-    case SafetyChannelMonitor::Condition::NO_STATUS:
+    case SafetyDevices::Condition::NO_STATUS:
       std::snprintf(
         message, sizeof(message), "No safety status received on %s: robot stopped",
         kSafetyStatusTopic);
       break;
-    case SafetyChannelMonitor::Condition::STALE:
+    case SafetyDevices::Condition::STALE:
       std::snprintf(
-        message, sizeof(message), "No safety status for more than %g s: robot stopped",
+        message, sizeof(message), "No safety status%s for more than %g s: robot stopped", who,
         safety_status_timeout_);
       break;
-    case SafetyChannelMonitor::Condition::INVALID:
+    case SafetyDevices::Condition::INVALID:
       std::snprintf(
-        message, sizeof(message), "Invalid safety status (%s): robot stopped",
-        channel_.invalid_reason());
+        message, sizeof(message), "Invalid safety status%s (%s): robot stopped", who,
+        channel_.invalid_reason(evaluation.device));
       break;
-    case SafetyChannelMonitor::Condition::VALID:
+    case SafetyDevices::Condition::VALID:
       level = evaluation.state.protective_stop ? Status::WARN : Status::OK;
       const char * const stop = evaluation.state.protective_stop ?
         "Protective stop by the safety channel" : "Safety channel: no stop";
       if (std::isfinite(evaluation.state.max_linear_vel)) {
         std::snprintf(
-          message, sizeof(message), "%s, speed limited to %g m/s, %g rad/s", stop,
+          message, sizeof(message), "%s%s, speed limited to %g m/s, %g rad/s", stop, who,
           evaluation.state.max_linear_vel, evaluation.state.max_angular_vel);
       } else {
-        std::snprintf(message, sizeof(message), "%s", stop);
+        std::snprintf(
+          message, sizeof(message), "%s%s", stop, evaluation.state.protective_stop ? who : "");
       }
       break;
   }
 
-  if (const auto & last = channel_.last_status()) {
+  if (const auto * last = channel_.last_status(evaluation.device)) {
     channel_status_.values.resize(2);
     channel_status_.values[0].key = "active_field";
     channel_status_.values[0].value = last->active_field;

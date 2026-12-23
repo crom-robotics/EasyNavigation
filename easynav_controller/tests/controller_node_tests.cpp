@@ -942,6 +942,41 @@ TEST_F(ControllerNodeTest, TakeoverAndOverrideAreTakenFromTheNavigationStateEach
   EXPECT_EQ(log.count({"No new velocity command in 0.05 s: stopping"}, "ERROR"), 1u);
 }
 
+TEST_F(ControllerNodeTest, AnOverrideIsNeverFasterThanTheSafetyChannelAllows)
+{
+  auto node = active(with_controller());
+  easynav::SafetyChannelState slow;
+  slow.max_linear_vel = 0.2;
+  slow.max_angular_vel = 0.5;
+  // Faster than allowed: slower along the same curve, at once.
+  parts_->safety(slow);
+  auto published = run(
+    *node, 1, [&](crom::Cycle &) {propose(VelocitySource::OVERRIDE, command(-0.4, 0.6));});
+  ASSERT_TRUE(published.back().has_value());
+  EXPECT_DOUBLE_EQ(published.back()->linear.x, -0.2);
+  EXPECT_DOUBLE_EQ(published.back()->angular.z, 0.3);
+  // The angular speed is the one over.
+  published = run(
+    *node, 1, [&](crom::Cycle &) {propose(VelocitySource::OVERRIDE, command(0.1, -2.0));});
+  EXPECT_DOUBLE_EQ(published.back()->linear.x, 0.025);
+  EXPECT_DOUBLE_EQ(published.back()->angular.z, -0.5);
+  // Within both, and once lifted, as it is asked.
+  published = run(
+    *node, 1, [&](crom::Cycle &) {propose(VelocitySource::OVERRIDE, command(0.2, 0.5));});
+  EXPECT_DOUBLE_EQ(published.back()->linear.x, 0.2);
+  EXPECT_DOUBLE_EQ(published.back()->angular.z, 0.5);
+  parts_->safety(easynav::SafetyChannelState());
+  published = run(
+    *node, 1, [&](crom::Cycle &) {propose(VelocitySource::OVERRIDE, command(-0.4, 0.6));});
+  EXPECT_DOUBLE_EQ(published.back()->linear.x, -0.4);
+  // A limit of zero is a stop also for it.
+  slow.max_linear_vel = 0.0;
+  parts_->safety(slow);
+  published = run(
+    *node, 1, [&](crom::Cycle &) {propose(VelocitySource::OVERRIDE, command(-0.4, 0.0));});
+  EXPECT_DOUBLE_EQ(published.back()->linear.x, 0.0);
+}
+
 TEST_F(ControllerNodeTest, InhibitedMotionBrakesInARampAndResumes)
 {
   auto node = active(with_controller().set("robot_limits.max_linear_acc", 1000.0));

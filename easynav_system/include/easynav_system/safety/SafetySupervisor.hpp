@@ -35,7 +35,7 @@
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_controller/ControllerNode.hpp"
 #include "easynav_system/safety/ConfigurationFingerprint.hpp"
-#include "easynav_system/safety/SafetyChannelMonitor.hpp"
+#include "easynav_system/safety/SafetyDevices.hpp"
 
 namespace easynav::safety
 {
@@ -204,10 +204,9 @@ private:
   // stage: CROM holds a stage whose input expired, and this one has to run to stop the robot.
   double safety_status_timeout_ {0.0};
   std::optional<crom::In<crom::easynav_interfaces::msg::SafetyStatus>> safety_status_in_;
-  std::optional<crom::SampleInfo> last_sample_;
-  SafetyChannelMonitor channel_;
+  SafetyDevices channel_;
   // What was last told of it, and whether it is to be told again (EasyNav was activated).
-  std::optional<SafetyChannelMonitor::Evaluation> last_channel_;
+  std::optional<SafetyDevices::Evaluation> last_channel_;
   bool tell_channel_again_ {false};
   Status channel_status_;
 

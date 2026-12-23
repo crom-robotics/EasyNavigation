@@ -19,7 +19,10 @@
 #define EASYNAV_CORE__SAFETYCHANNEL_HPP_
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
+
+#include "crom/geometry_msgs/msg/twist.hpp"
 
 #include "easynav_core/RobotLimits.hpp"
 
@@ -61,6 +64,28 @@ inline RobotLimits limited_by(RobotLimits limits, const SafetyChannelState & sta
   limits.max_vertical_vel = std::min(limits.max_vertical_vel, state.max_linear_vel);
   limits.max_angular_vel = std::min(limits.max_angular_vel, state.max_angular_vel);
   return limits;
+}
+
+/// @brief \p twist, no faster than the safely limited speed in \p state: the same direction,
+/// slower, so that a manoeuvre keeps its shape.
+inline crom::geometry_msgs::msg::Twist limited_by(
+  crom::geometry_msgs::msg::Twist twist, const SafetyChannelState & state)
+{
+  const double linear = std::hypot(twist.linear.x, twist.linear.y, twist.linear.z);
+  const double angular = std::hypot(twist.angular.x, twist.angular.y, twist.angular.z);
+  double scale = 1.0;
+  if (linear > state.max_linear_vel) {scale = std::min(scale, state.max_linear_vel / linear);}
+  if (angular > state.max_angular_vel) {
+    scale = std::min(scale, state.max_angular_vel / angular);
+  }
+  if (scale < 1.0) {
+    for (auto * const part : {&twist.linear, &twist.angular}) {
+      part->x *= scale;
+      part->y *= scale;
+      part->z *= scale;
+    }
+  }
+  return twist;
 }
 
 }  // namespace easynav

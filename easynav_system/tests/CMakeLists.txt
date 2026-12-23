@@ -38,6 +38,9 @@ target_link_libraries(safety_module_tests ${PROJECT_NAME})
 ament_add_gtest(safety_channel_monitor_tests safety_channel_monitor_tests.cpp)
 target_link_libraries(safety_channel_monitor_tests ${PROJECT_NAME})
 
+ament_add_gtest(safety_devices_tests safety_devices_tests.cpp)
+target_link_libraries(safety_devices_tests ${PROJECT_NAME})
+
 ament_add_gtest(safety_channel_rt_allocation_tests safety_channel_rt_allocation_tests.cpp)
 target_link_libraries(safety_channel_rt_allocation_tests ${PROJECT_NAME})
 

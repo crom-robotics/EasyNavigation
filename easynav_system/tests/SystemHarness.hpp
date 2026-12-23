@@ -359,8 +359,9 @@ class SafetyChannel
 {
 public:
   explicit SafetyChannel(
-    std::optional<SafetyStatus> status = std::nullopt, const crom::Options & options = {})
-  : node_("safety_channel", "/", Parameters().arguments()),
+    std::optional<SafetyStatus> status = std::nullopt, const crom::Options & options = {},
+    const std::string & device = "safety_channel")
+  : node_(device, "/", Parameters().arguments()),
     out_(node_.connect_out<SafetyStatus>("/easynav_safety_status", options)),
     status_(std::move(status)), thread_([this] {publish();})
   {

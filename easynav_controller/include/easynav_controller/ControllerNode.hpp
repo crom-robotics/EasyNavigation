@@ -169,6 +169,9 @@ private:
   // Applies what the safety channel imposes to the limits enforced.
   void apply_safety_channel(const SafetyChannelState & state);
 
+  // The speeds the safety channel allows now, as a state with nothing else.
+  SafetyChannelState safety_limits() const;
+
   // Which input of the controller is missing or too old at \p now, if any: why, or null.
   const char * stale_input(const NavState & nav_state, crom::Time now) const;
 

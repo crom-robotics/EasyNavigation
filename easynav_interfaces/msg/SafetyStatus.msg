@@ -2,6 +2,8 @@
 # "easynav_safety_status" by the integrator. EasyNav does not stop the robot by itself: it stops
 # commanding it while the safety channel stops it, and keeps within its safely limited speed.
 
+# Several devices may speak on it, each naming itself in header.frame_id: the most restrictive
+# wins, and one that goes silent is a stop, whatever the others say.
 std_msgs/Header header
 
 # The safety channel is stopping, or has stopped, the robot.

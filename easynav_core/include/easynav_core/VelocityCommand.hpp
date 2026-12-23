@@ -33,7 +33,7 @@ enum class VelocitySource
 {
   CONTROLLER,  ///< Nominal motion: the controller plugin's command.
   TAKEOVER,    ///< Takes over the robot's motion from the controller (smoothed).
-  OVERRIDE,    ///< Emergency override of everything else (published as is, not smoothed).
+  OVERRIDE,    ///< Emergency override: not smoothed, within the safety speed.
 };
 
 /// @brief NavState key (bool): while true, the command is zero, braking within the limits,

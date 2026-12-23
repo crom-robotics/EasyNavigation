@@ -285,6 +285,37 @@ TEST_F(SystemSafetyChannelTest, ASpeedLimitSlowsTheRobotDownAndIsLifted)
   expect_ends_stopped();
 }
 
+TEST_F(SystemSafetyChannelTest, WithTwoDevicesTheMostRestrictiveWins)
+{
+  const auto of = [](const std::string & name, bool stop) {
+      auto status = channel_status(stop);
+      status.header.frame_id = name;
+      return status;
+    };
+  SafetyChannel plc(of("plc", false), {}, "plc");
+  auto scanner = std::make_unique<SafetyChannel>(of("scanner", false), crom::Options(), "scanner");
+  start_with_safety_status();
+  ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
+
+  // The stop of one, while the other goes on saying that there is none.
+  scanner->say(of("scanner", true));
+  ASSERT_TRUE(robot_.is_sent(stopped));
+  expect_held(so_far(), 400ms);
+  EXPECT_TRUE(reported(DiagnosticStatus::WARN, "Protective stop by the safety channel of scanner"));
+  scanner->say(of("scanner", false));
+  ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
+
+  // One is gone: the other does not speak for it.
+  scanner.reset();
+  ASSERT_TRUE(robot_.is_sent(stopped));
+  EXPECT_TRUE(reported(DiagnosticStatus::ERROR, "No safety status of scanner for more than 0.3 s"));
+  expect_held(so_far(), 400ms);
+  // Until it is back.
+  scanner = std::make_unique<SafetyChannel>(of("scanner", false), crom::Options(), "scanner");
+  ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
+  expect_ends_stopped();
+}
+
 TEST_F(SystemSafetyChannelTest, WithoutSafetyStatusNothingChanges)
 {
   SafetyChannel channel(channel_status(true));  // It stops the robot, and nobody listens.

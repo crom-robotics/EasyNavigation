@@ -365,7 +365,9 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
     }
     cmd.twist = smoother_.step(selection.cmd.twist, dt);
   } else {
-    // An emergency override: published as is; the smoother continues from it.
+    // An emergency override: at once, not smoothed, but never faster than the safety channel
+    // allows; the smoother continues from it.
+    cmd.twist = limited_by(cmd.twist, safety_limits());
     smoother_.reset(cmd.twist);
   }
   cmd.header.stamp = to_stamp(now);
@@ -376,10 +378,16 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
 RobotLimits
 ControllerNode::get_robot_limits() const
 {
+  return limited_by(robot_limits_, safety_limits());
+}
+
+SafetyChannelState
+ControllerNode::safety_limits() const
+{
   SafetyChannelState channel;
   channel.max_linear_vel = safe_linear_vel_;
   channel.max_angular_vel = safe_angular_vel_;
-  return limited_by(robot_limits_, channel);
+  return channel;
 }
 
 bool

@@ -29,6 +29,7 @@ add_library(${PROJECT_NAME} SHARED
   src/easynav_system/RealTime.cpp
   src/easynav_system/safety/ConfigurationFingerprint.cpp
   src/easynav_system/safety/SafetyChannelMonitor.cpp
+  src/easynav_system/safety/SafetyDevices.cpp
   src/easynav_system/safety/SafetySupervisor.cpp
 )
 target_include_directories(${PROJECT_NAME} PUBLIC
