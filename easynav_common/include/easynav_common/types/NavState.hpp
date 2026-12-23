@@ -282,9 +282,11 @@ public:
   }
 
   /// @brief Every key and its value, one per line, sorted by key: with the printer of its
-  /// type if there is one, its type otherwise.
+  /// type if there is one, its type otherwise. A group is a line too, as official EasyNav
+  /// shows it: its name and the list of its keys.
   [[nodiscard]] std::string debug_string() const
   {
+    std::vector<std::pair<std::string, std::vector<std::string>>> groups;
     std::vector<std::string> keys = state_->index.with(
       [&](Index & index) {
         std::vector<std::string> found;
@@ -292,21 +294,35 @@ public:
         for (const auto & [key, entry] : index.entries) {
           if (entry->set.load()) {found.push_back(key);}
         }
+        groups.assign(index.groups.begin(), index.groups.end());
         return found;
       });
-    std::sort(keys.begin(), keys.end());
-    std::ostringstream out;
-    for (const std::string & key : keys) {
-      Seen & seen = seen_of(key);
-      Printer printer;
-      {
+    const auto printer_of = [](std::size_t type) {
         auto & registry = printer_registry();
         std::lock_guard<std::mutex> lock(registry.mutex);
-        const auto it = registry.printers.find(seen.entry->type);
-        if (it != registry.printers.end()) {printer = it->second;}
-      }
-      out << key << " = " <<
-        (printer ? printer(value_of(seen)) : "<" + seen.entry->type_name + ">") << "\n";
+        const auto it = registry.printers.find(type);
+        return it != registry.printers.end() ? it->second : Printer();
+      };
+    // The lines, formatted outside the lock: a printer may be slow.
+    std::vector<std::pair<std::string, std::string>> lines;
+    lines.reserve(keys.size() + groups.size());
+    for (const std::string & key : keys) {
+      Seen & seen = seen_of(key);
+      const Printer printer = printer_of(seen.entry->type);
+      lines.emplace_back(
+        key, printer ? printer(value_of(seen)) : "<" + seen.entry->type_name + ">");
+    }
+    const Printer list_printer = printer_of(typeid(std::vector<std::string>).hash_code());
+    for (const auto & [name, members] : groups) {
+      lines.emplace_back(name, list_printer ? list_printer(&members) : std::string("<group>"));
+    }
+    // A value before the group of its name.
+    std::stable_sort(
+      lines.begin(), lines.end(),
+      [](const auto & a, const auto & b) {return a.first < b.first;});
+    std::ostringstream out;
+    for (const auto & [key, text] : lines) {
+      out << key << " = " << text << "\n";
     }
     return out.str();
   }

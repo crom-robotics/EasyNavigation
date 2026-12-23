@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -56,6 +58,28 @@ std::string thrown_by(F && call)
   }
   return "";
 }
+
+// The keys of debug_string(), in the order it gives them ("key = ..." lines).
+std::vector<std::string> debug_keys(const NavState & state)
+{
+  std::vector<std::string> keys;
+  std::istringstream lines(state.debug_string());
+  std::string line;
+  while (std::getline(lines, line)) {
+    const auto sep = line.find(" = ");
+    if (sep != std::string::npos) {
+      keys.push_back(line.substr(0, sep));
+    }
+  }
+  return keys;
+}
+
+// A value of several parts, as a pose.
+struct Pose
+{
+  double x {0.0};
+  double w {1.0};
+};
 
 TEST(NavStateTest, AValueSetIsTheValueGot)
 {
@@ -520,6 +544,313 @@ TEST(NavStateTest, TwoStatesShareNothing)
   EXPECT_FALSE(other.has("key"));
   other.set("key", std::string("text"));
   EXPECT_EQ(one.get<int>("key"), 1);
+}
+
+// ─── The cases of official EasyNav, with their names ─────────────────────────────────────────
+
+TEST(NavStateStressTest, ConcurrentMultiKeyReadWrite)
+{
+  // Three keys of a node written from three threads at once (its cycles: one owner, a view
+  // each) while three others read them.
+  NavState state;
+  std::atomic<bool> start {false};
+  {
+    NavState first = state.view("node");
+    first.set("int_key", 0);
+    first.set("double_key", 0.0);
+    first.set("pose_key", Pose());
+  }
+  constexpr int kRounds = 10000;
+  std::atomic<int> wrong {0}, failures {0};
+  const auto writer = [&] {
+      NavState mine = state.view("node");
+      while (!start.load()) {std::this_thread::yield();}
+      try {
+        for (int i = 0; i < kRounds; ++i) {
+          mine.set("int_key", i);
+          mine.set("double_key", static_cast<double>(i) / 2.0);
+          mine.set("pose_key", Pose{static_cast<double>(i), 1.0});
+        }
+      } catch (const std::exception &) {
+        ++failures;
+      }
+    };
+  const auto reader = [&] {
+      NavState mine = state.view("reader");
+      while (!start.load()) {std::this_thread::yield();}
+      try {
+        for (int i = 0; i < kRounds; ++i) {
+          mine.begin_cycle();
+          const int vi = mine.get<int>("int_key");
+          const double vd = mine.get<double>("double_key");
+          const Pose vp = mine.get<Pose>("pose_key");
+          if (vi < 0 || vi >= kRounds || vd < 0.0 || vp.w != 1.0 || vp.x < 0.0) {++wrong;}
+        }
+      } catch (const std::exception &) {
+        ++failures;
+      }
+    };
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 3; ++i) {
+    threads.emplace_back(writer);
+    threads.emplace_back(reader);
+  }
+  start.store(true);
+  for (auto & thread : threads) {
+    thread.join();
+  }
+  EXPECT_EQ(wrong, 0);
+  EXPECT_EQ(failures, 0);
+  // Every set counted, and the last value of each key is the last of some writer.
+  EXPECT_EQ(state.changes("int_key"), 1u + 3u * kRounds);
+  EXPECT_EQ(state.changes("pose_key"), 1u + 3u * kRounds);
+  EXPECT_EQ(state.get<int>("int_key"), kRounds - 1);
+  EXPECT_DOUBLE_EQ(state.get<double>("double_key"), (kRounds - 1) / 2.0);
+  EXPECT_DOUBLE_EQ(state.get<Pose>("pose_key").x, kRounds - 1.0);
+}
+
+TEST(NavStateTest, VectorStringPrinterEmptyVector)
+{
+  NavState state;
+  state.set("keys", std::vector<std::string>{});
+  EXPECT_EQ(state.debug_string(), "keys = 0 []\n");
+}
+
+TEST(NavStateTest, VectorStringPrinterSingleElement)
+{
+  NavState state;
+  state.set("keys", std::vector<std::string>{"sensor_a"});
+  EXPECT_EQ(state.debug_string(), "keys = 1 [sensor_a]\n");
+}
+
+TEST(NavStateTest, VectorStringPrinterMultipleElements)
+{
+  NavState state;
+  state.set("keys", std::vector<std::string>{"sensor_a", "sensor_b", "sensor_c"});
+  EXPECT_EQ(state.debug_string(), "keys = 3 [sensor_a, sensor_b, sensor_c]\n");
+}
+
+TEST(NavStateTest, DebugStringSortsKeysWithCommonPrefixes)
+{
+  NavState state;
+  for (const auto & key : {"map.b", "map", "map.a", "map_time", "Z", "a10", "a2"}) {
+    state.set(key, 0);
+  }
+  EXPECT_EQ(
+    debug_keys(state),
+    std::vector<std::string>({"Z", "a10", "a2", "map", "map.a", "map.b", "map_time"}));
+  // Whatever the order they were set in.
+  NavState other;
+  for (const auto & key : {"map_time", "a2", "a10", "Z", "map.a", "map", "map.b"}) {
+    other.set(key, 0);
+  }
+  EXPECT_EQ(debug_keys(other), debug_keys(state));
+}
+
+TEST(NavStateTest, DebugStringIsSafeWhileOtherThreadsWrite)
+{
+  // The loops write (new keys and new values) while somebody dumps the state: a view each.
+  NavState state;
+  std::atomic<bool> stop {false};
+  std::string failure;
+  std::thread writer([&] {
+      NavState mine = state.view("writer");
+      try {
+        for (int i = 0; !stop.load(); ++i) {
+          mine.set("key_" + std::to_string(i % 50), i);
+          mine.set("counter", i);
+        }
+      } catch (const std::exception & e) {
+        failure = e.what();
+      }
+    });
+
+  NavState dumper = state.view("dumper");
+  int dumps = 0;
+  const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+  while (std::chrono::steady_clock::now() < end || dumps < 10) {
+    dumper.begin_cycle();
+    std::string text;
+    ASSERT_NO_THROW(text = dumper.debug_string());
+    // Whole lines, sorted, at every moment.
+    const auto keys = debug_keys(dumper);
+    ASSERT_TRUE(std::is_sorted(keys.begin(), keys.end()));
+    ASSERT_TRUE(text.empty() || text.back() == '\n');
+    ++dumps;
+  }
+  stop = true;
+  writer.join();
+
+  EXPECT_EQ(failure, "");
+  EXPECT_GT(dumps, 0);
+  dumper.begin_cycle();
+  const auto keys = debug_keys(dumper);
+  EXPECT_EQ(keys.size(), 51u);
+  EXPECT_TRUE(std::is_sorted(keys.begin(), keys.end()));
+  EXPECT_EQ(std::set<std::string>(keys.begin(), keys.end()).size(), 51u) << "each key once";
+}
+
+TEST(NavStateTest, SetGroupIsVisibleInDebugString)
+{
+  NavState state;
+  state.set_group("points", {"lidar_front", "lidar_back"});
+  // As official: the group is a line with the list of its keys, whether they have a value.
+  EXPECT_EQ(state.debug_string(), "points = 2 [lidar_front, lidar_back]\n");
+  // Among the keys, sorted; grown and set again, what it has now.
+  state.set("lidar_front", 1);
+  state.set("zone", std::string("a"));
+  state.add_to_group("points", "camera");
+  state.add_to_group("diagnostics", "diagnostics.sensors");
+  EXPECT_EQ(
+    state.debug_string(),
+    "diagnostics = 1 [diagnostics.sensors]\nlidar_front = 1\n"
+    "points = 3 [lidar_front, lidar_back, camera]\nzone = a\n");
+  state.set_group("points", {});
+  EXPECT_NE(state.debug_string().find("points = 0 []\n"), std::string::npos);
+  // For every view of the state; a key named as a group is a line of its own, before it.
+  NavState other = state.view("other");
+  other.set("points", 7);
+  EXPECT_EQ(
+    other.debug_string(),
+    "diagnostics = 1 [diagnostics.sensors]\nlidar_front = 1\npoints = 7\npoints = 0 []\n"
+    "zone = a\n");
+}
+
+TEST(NavStateTest, GetGroupKeysSupportsIncrementalGrowth)
+{
+  NavState state;
+  state.set_group("diagnostics", {"planner"});
+  auto keys = state.get_group_keys("diagnostics");
+  keys.push_back("controller");
+  state.set_group("diagnostics", keys);
+  EXPECT_EQ(
+    state.get_group_keys("diagnostics"), std::vector<std::string>({"planner", "controller"}));
+  // Set again with fewer, or none: what the last one said, and still a group.
+  state.set_group("diagnostics", {"controller"});
+  EXPECT_EQ(state.get_group_keys("diagnostics"), std::vector<std::string>({"controller"}));
+  state.set_group("diagnostics", {});
+  EXPECT_TRUE(state.get_group_keys("diagnostics").empty());
+  EXPECT_TRUE(state.has_group("diagnostics"));
+}
+
+TEST(NavStateTest, AddToGroupFromSeveralThreadsLosesNoMember)
+{
+  // E.g. the two cycles of several nodes leaving their diagnostics: a view each.
+  NavState state;
+  constexpr int kPerThread = 200;
+  const auto add = [&state](const std::string & prefix) {
+      NavState mine = state.view(prefix);
+      for (int i = 0; i < kPerThread; ++i) {
+        mine.add_to_group("diagnostics", prefix + std::to_string(i));
+        mine.add_to_group("diagnostics", prefix + std::to_string(i));  // Once all the same.
+      }
+    };
+  std::thread a(add, "a"), b(add, "b"), c(add, "c");
+  a.join();
+  b.join();
+  c.join();
+  const auto members = state.get_group_keys("diagnostics");
+  EXPECT_EQ(members.size(), 3u * kPerThread);
+  EXPECT_EQ(std::set<std::string>(members.begin(), members.end()).size(), 3u * kPerThread);
+  // Each thread's own, in the order it added them.
+  for (const char * prefix : {"a", "b", "c"}) {
+    int next = 0;
+    for (const std::string & member : members) {
+      if (member.rfind(prefix, 0) == 0) {
+        EXPECT_EQ(member, prefix + std::to_string(next++));
+      }
+    }
+    EXPECT_EQ(next, kPerThread) << prefix;
+  }
+}
+
+TEST(NavStateTest, GetByTypeExcludesOtherTypes)
+{
+  // In the port: the keys of a type (get_by_type() of easynav_sensors gives their values).
+  NavState state;
+  state.set("x", 42);
+  state.set("label", std::string("hello"));
+  state.set("ratio", 3.14);
+  state.set_group("numbers", {"x", "ratio"});
+  EXPECT_EQ(state.keys_of<int>(), (std::vector<std::string>{"x"}));
+  EXPECT_EQ(state.keys_of<std::string>(), (std::vector<std::string>{"label"}));
+  EXPECT_EQ(state.keys_of<double>(), (std::vector<std::string>{"ratio"}));
+  EXPECT_TRUE(state.keys_of<float>().empty());
+  EXPECT_TRUE(state.keys_of<std::vector<std::string>>().empty()) << "a group is no value";
+}
+
+TEST(NavStateTest, GetByTypeEmptyStateReturnsEmpty)
+{
+  NavState state;
+  EXPECT_TRUE(state.keys_of<double>().empty());
+  EXPECT_TRUE(state.view("reader").keys_of<int>().empty());
+}
+
+TEST(NavStateTest, GetSafeDoesNotAliasInternalStorage)
+{
+  NavState state;
+  state.set("pose", Pose{1.0, 1.0});
+  const Pose safe_copy = state.get_safe<Pose>("pose");
+  EXPECT_NE(&safe_copy, &state.get<Pose>("pose"));
+  // Nor the object the key was set to by pointer.
+  const auto object = std::make_shared<Pose>(Pose{2.0, 1.0});
+  state.set("pose_by_pointer", object);
+  const Pose other_copy = state.get_safe<Pose>("pose_by_pointer");
+  EXPECT_NE(&other_copy, object.get());
+  EXPECT_DOUBLE_EQ(other_copy.x, 2.0);
+}
+
+TEST(NavStateTest, GetSafeCopyIsUnaffectedByLaterSet)
+{
+  NavState state;
+  state.set("pose", Pose{1.0, 1.0});
+  const Pose snapshot = state.get_safe<Pose>("pose");
+  state.set("pose", Pose{999.0, 1.0});
+  EXPECT_DOUBLE_EQ(snapshot.x, 1.0);
+  EXPECT_DOUBLE_EQ(state.get_safe<Pose>("pose").x, 999.0);
+  // Whoever writes it, and however often: the copy is of nobody else.
+  NavState reader = state.view("reader");
+  const Pose kept = reader.get_safe<Pose>("pose");
+  for (int i = 0; i < 20; ++i) {
+    state.set("pose", Pose{static_cast<double>(i), 1.0});
+    reader.begin_cycle();
+  }
+  EXPECT_DOUBLE_EQ(kept.x, 999.0);
+  EXPECT_DOUBLE_EQ(reader.get_safe<Pose>("pose").x, 19.0);
+}
+
+TEST(NavStateTest, GetSafeMutatingReturnedCopyDoesNotAffectInternalState)
+{
+  NavState state;
+  state.set("count", 10);
+  int copy = state.get_safe<int>("count");
+  copy = 12345;
+  EXPECT_EQ(copy, 12345);
+  EXPECT_EQ(state.get_safe<int>("count"), 10);
+  EXPECT_EQ(state.get<int>("count"), 10);
+  auto list = state.view("reader").get_safe<int>("count");
+  ++list;
+  EXPECT_EQ(state.view("reader").get<int>("count"), 10);
+}
+
+TEST(NavStateTest, GetSafeWorksWithVectorType)
+{
+  NavState state;
+  std::vector<Pose> poses(3);
+  poses[1].x = 1.0;
+  poses[2].x = 2.0;
+  state.set("path", poses);
+  auto copy = state.get_safe<std::vector<Pose>>("path");
+  ASSERT_EQ(copy.size(), 3u);
+  EXPECT_DOUBLE_EQ(copy[0].x, 0.0);
+  EXPECT_DOUBLE_EQ(copy[1].x, 1.0);
+  EXPECT_DOUBLE_EQ(copy[2].x, 2.0);
+  // Room of its own: changing it changes nothing of the state.
+  EXPECT_NE(copy.data(), state.get<std::vector<Pose>>("path").data());
+  copy[1].x = 50.0;
+  copy.clear();
+  ASSERT_EQ(state.get<std::vector<Pose>>("path").size(), 3u);
+  EXPECT_DOUBLE_EQ(state.get<std::vector<Pose>>("path")[1].x, 1.0);
 }
 
 }  // namespace
