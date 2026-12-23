@@ -66,6 +66,7 @@ TEST_F(RobotGeometryTest, DefaultsWithoutAnyConfiguration)
   EXPECT_DOUBLE_EQ(geometry.radius, defaults.radius);
   EXPECT_DOUBLE_EQ(geometry.inscribed_radius, defaults.inscribed_radius);
   EXPECT_DOUBLE_EQ(geometry.height, defaults.height);
+  EXPECT_EQ(n.param_values().count("plugin.robot_radius"), 0u) << "not configured: not declared";
 }
 
 TEST_F(RobotGeometryTest, UsesTheSystemGeometry)

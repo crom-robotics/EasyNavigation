@@ -2576,6 +2576,23 @@ TEST_F(ControllerNodeTest, controller_change_while_unconfigured_and_switch_back)
   EXPECT_EQ(node.get_loaded_controller(), "first_ctrl");
 }
 
+TEST_F(ControllerNodeTest, parameters_of_not_yet_loaded_controller_come_from_overrides)
+{
+  ControllerNode node(two_controllers().set("second_ctrl.cycle_time_rt", 0.5).arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  // Given, but not declared until its controller is loaded; nothing else is affected.
+  EXPECT_FALSE(node.param_values().contains("second_ctrl.cycle_time_rt"));
+  EXPECT_DOUBLE_EQ(node.param("first_ctrl.cycle_time_rt", 0.0).get(), 0.0);
+
+  use_controller(node, "second_ctrl");
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  EXPECT_EQ(node.get_loaded_controller(), "second_ctrl");
+  // The plugin declared it now, and the value it was given is the one it starts with.
+  ASSERT_TRUE(node.param_values().contains("second_ctrl.cycle_time_rt"));
+  EXPECT_DOUBLE_EQ(node.param("second_ctrl.cycle_time_rt", 0.0).get(), 0.5);
+}
+
 TEST_F(ControllerNodeTest, controller_parameters_keep_runtime_value_after_cleanup)
 {
   ControllerNode node(two_controllers().set("first_ctrl.cycle_time_rt", 0.5).arguments());

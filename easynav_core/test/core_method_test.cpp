@@ -855,6 +855,16 @@ TEST_F(CoreMethodTest, AViewThatReadThePathKeepsItStillWhileThePlannerGoesOn)
 
 // ─── The controller stops the robot when it has no command ───────────────────────────────────
 
+TEST_F(CoreMethodTest, NoCollisionCheckerParameters)
+{
+  auto & component = node();
+  TestController controller;
+  controller.initialize(component, "controller");
+  for (const auto & name : component.param_names()) {
+    EXPECT_EQ(name.find("colision_checker"), std::string::npos) << name;
+  }
+}
+
 TEST_F(CoreMethodTest, TheControllerCommandIsNotAltered)
 {
   // Even configured as when the controller braked before obstacles: that is the recovery
