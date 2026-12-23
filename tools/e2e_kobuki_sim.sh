@@ -26,7 +26,8 @@
 # long after EasyNav: its time comes while the components already run. E2E_LOCKSTEP=1:
 # cromd drives Gazebo in lockstep with the cycles (crom clock pin gazebo, D-62 (2)).
 # E2E_SAFE=1: in safety mode, with a safety PLC that stops the robot, limits its speed and
-# goes silent on the way (tools/plc.py); the run is good if it did all that and arrived.
+# goes silent on the way (tools/plc.py), and at the end down and up by crom mode; the run is
+# good if it did all that and arrived.
 # E2E_LOAD=<n>: n processes that keep a processor busy each, for a slow machine.
 
 set -u
@@ -110,11 +111,16 @@ if [ -z "${E2E_LATE_CLOCK:-}" ]; then start_gazebo; fi
 SAFE=()
 if [ -n "${E2E_SAFE:-}" ]; then
   start plc "$ENV && exec python3 $HERE/plc.py"
+  # The system file of the Kobuki, with the parameters of this run.
+  SYSTEM="$WORK/kobuki.system.yaml"
+  sed "s|--params-file .*|--params-file $PARAMS|" \
+    "$HERE/../easynav_system/params/kobuki.system.yaml" > "$SYSTEM"
   SAFE=(-p system_node:safety.mode:=true
     -p system_node:safety.plc_limits.max_linear_vel:=1.0
     -p system_node:safety.plc_limits.max_angular_vel:=2.0
     -p system_node:safety.heartbeat.period:=0.1
     -p system_node:safety.status.timeout:=0.5
+    -p system_node:safety.system_file:=$SYSTEM
     -p controller_node:cmd_vel_keepalive_period:=0.1)
 fi
 start easynav "$ENV && exec ros2 run easynav_system system_main --ros-args --params-file $PARAMS ${SAFE[*]}"
@@ -141,6 +147,15 @@ if [ -n "${E2E_SAFE:-}" ]; then
   grep "^PLC" "$WORK/plc.log" || echo "PLC RESULT it said nothing"
 fi
 env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom ps" > "$WORK/crom_ps.txt" 2>&1
+if [ -n "${E2E_SAFE:-}" ]; then
+  # The modes of the system: EasyNav goes down and comes back up when asked.
+  MODES=ok; : > "$WORK/modes.txt"
+  for step in "load $SYSTEM" "set safe_stop --because e2e" "set nominal --because e2e"; do
+    env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 60 crom mode $step" \
+      >> "$WORK/modes.txt" 2>&1 || { MODES="failed: crom mode $step"; break; }
+  done
+  echo "MODES $MODES"
+fi
 env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom clock" > "$WORK/crom_clock.txt" 2>&1
 # What CROM knows of the topics the robot depends on: a run that does not move says why.
 for topic in /scan_raw /odom /clock /cmd_vel /localizer_node/costmap/pose /easynav_navstate; do
@@ -175,6 +190,9 @@ diagnose() {
     $in_env "$ENV && timeout -s KILL 20 crom topic info /scan_raw" 2>&1
   } > "$WORK/diagnosis.txt" 2>&1
 }
+if [ -n "${E2E_SAFE:-}" ] && [ "$MODES" != ok ]; then
+  echo "EasyNav on CROM: the modes of the system failed (logs in $WORK)"; exit 1
+fi
 if [ -n "${E2E_SAFE:-}" ] && ! grep -q "^PLC RESULT ok" "$WORK/plc.log"; then
   echo "EasyNav on CROM: the safety channel was not obeyed (logs in $WORK)"; exit 1
 fi

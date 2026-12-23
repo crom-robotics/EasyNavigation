@@ -119,7 +119,8 @@ Parameters safe()
 {
   return Parameters().set("safety.mode", true).set("safety.plc_limits.max_linear_vel", 1.0)
          .set("safety.plc_limits.max_angular_vel", 2.0).set("safety.heartbeat.period", 0.1)
-         .set("safety.status.timeout", 0.5);
+         .set("safety.status.timeout", 0.5)
+         .set("safety.system_file", std::string("robot.system.yaml"));
 }
 
 const double kNaN = std::nan("");
@@ -433,6 +434,7 @@ TEST_F(SafetyModuleTest, SafetyModeSaysWhatItRequires)
     "safety.plc_limits.max_angular_vel = 0.000000 (> 0, required in safety.mode)",
     "safety.heartbeat.period = 0.000000 (> 0, required in safety.mode)",
     "safety.status.timeout = 0.000000 (> 0, required in safety.mode)",
+    "safety.system_file = \"\" (the system of the robot, required in safety.mode)",
     "use_real_time = false (required in safety.mode)"})
   {
     EXPECT_EQ(log.count({"Invalid parameter: " + name}, "ERROR"), 1u) << name;

@@ -27,6 +27,7 @@ add_library(${PROJECT_NAME} SHARED
   src/easynav_system/GoalManager.cpp
   src/easynav_system/GoalManagerClient.cpp
   src/easynav_system/RealTime.cpp
+  src/easynav_system/SystemCheck.cpp
   src/easynav_system/safety/ConfigurationFingerprint.cpp
   src/easynav_system/safety/SafetyChannelMonitor.cpp
   src/easynav_system/safety/SafetyDevices.cpp

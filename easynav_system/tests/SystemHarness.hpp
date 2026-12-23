@@ -122,6 +122,14 @@ inline std::vector<std::string> no_ramps(std::vector<std::string> of_nodes = {})
   return of_nodes;
 }
 
+/// A check of the system of the robot that EasyNav passes.
+inline easynav::SystemCheck fits()
+{
+  return [](const std::string &, const std::string &) {
+           return easynav::SystemCheckResult{true, "fine"};
+         };
+}
+
 /// A valid safety mode configuration of EasyNav, plus `extra` (which wins). The robot only
 /// moves with a SafetyChannel that lets it.
 inline std::vector<std::string> safe(std::vector<std::string> extra = {})
@@ -133,6 +141,7 @@ inline std::vector<std::string> safe(std::vector<std::string> extra = {})
     "controller_node:cmd_vel_keepalive_period:=0.1",
     "system_node:safety.heartbeat.period:=0.1",
     "system_node:safety.status.timeout:=0.5",
+    "system_node:safety.system_file:=robot.system.yaml",
     "system_node:use_real_time:=true",
   };
   args.insert(args.end(), extra.begin(), extra.end());
@@ -429,7 +438,11 @@ public:
   : system_(system),
     name_((system.node_namespace() == "/" ? "" : system.node_namespace()) + "/system_node"),
     operator_("operator", "/", Parameters().arguments()), manager_(operator_.manager()),
-    thread_([this, max_cycles] {result_ = system_.run(max_cycles);})
+    // In safety mode, as if it fitted in the system of a robot (see system_check_tests.cpp).
+    thread_([this, max_cycles] {
+        system_.set_system_check(fits());
+        result_ = system_.run(max_cycles);
+      })
   {
   }
 

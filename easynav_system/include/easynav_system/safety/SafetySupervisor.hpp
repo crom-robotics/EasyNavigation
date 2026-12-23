@@ -172,6 +172,11 @@ public:
   /// @brief "safety.mode", as of the last configure.
   [[nodiscard]] bool is_safety_mode() const {return safety_mode_;}
 
+  /// @brief The CROM system file of the robot ("safety.system_file"; required in safety mode)
+  /// and the name EasyNav has there ("safety.system_process").
+  [[nodiscard]] const std::string & system_file() const {return system_file_;}
+  [[nodiscard]] const std::string & system_process() const {return system_process_;}
+
   /// @brief "safety.lock_memory", as of the last configure.
   [[nodiscard]] bool is_memory_lock_requested() const {return lock_memory_;}
 
@@ -180,6 +185,8 @@ public:
 
 private:
   std::atomic<bool> safety_mode_ {false};
+  std::string system_file_;
+  std::string system_process_;
   std::atomic<bool> lock_memory_ {false};
   double max_linear_vel_ {0.0};
   double max_angular_vel_ {0.0};

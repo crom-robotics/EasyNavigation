@@ -14,7 +14,9 @@
 
 #include <cstdio>
 #include <exception>
+#include <string>
 
+#include "easynav_system/SystemCheck.hpp"
 #include "easynav_system/SystemNode.hpp"
 
 /// EasyNav: `system_main --ros-args --params-file <parameters>`.
@@ -26,6 +28,11 @@ int main()
 {
   try {
     easynav::SystemNode system;
+    // Made in safety mode only, before the robot may move.
+    system.set_system_check(
+      [](const std::string & file, const std::string & process) {
+        return easynav::check_this_process(file, process);
+      });
     const auto result = system.run();
     if (!result.ok) {
       // Last thing on the terminal, after what every component said.

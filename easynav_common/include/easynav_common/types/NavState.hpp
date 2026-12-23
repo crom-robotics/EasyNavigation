@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
@@ -444,9 +445,16 @@ private:
     std::vector<std::string> open;  // Keys any view may set.
   };
 
+  // The most any lock of the navigation state is held: what `crom check` counts that a step
+  // may wait for it. A longer hold is counted and said.
+  static constexpr std::chrono::milliseconds kLongestHold {1};
+
   struct State
   {
-    crom::Guarded<Index> index {"nav_state", Index{}};
+    State() {index.max_hold(kLongestHold);}
+
+    // A family (nav_state*): each key has a lock of its own, made when the key is.
+    crom::Guarded<Index> index {"nav_state*", Index{}};
     std::atomic<std::uint64_t> keys_version {0};  // See keys_version().
   };
 

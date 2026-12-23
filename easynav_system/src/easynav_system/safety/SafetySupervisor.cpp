@@ -159,6 +159,12 @@ SafetySupervisor::check_system(crom::Component & node)
       " (> 1, at most 1000)");
     max_period_factor_ = 2.0;
   }
+  system_file_ = read(node, "safety.system_file", std::string(), errors);
+  system_process_ = read(node, "safety.system_process", std::string("easynav"), errors);
+  if (safety_mode_ && system_file_.empty()) {
+    errors.push_back(
+      "safety.system_file = \"\" (the system of the robot, required in safety.mode)");
+  }
   // What CROM looks back at: at most kWidestWindow cycles.
   const bool late_cycles_valid = max_late_cycles >= 1 && max_late_cycles <= kWidestWindow;
   if (!late_cycles_valid) {

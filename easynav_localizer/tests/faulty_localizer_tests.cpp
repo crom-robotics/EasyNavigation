@@ -552,7 +552,7 @@ TEST_F(FaultyLocalizerNodeTest, ANanPoseIsInTheNavStateForItsReadersToRefuse)
   EXPECT_FALSE(easynav::LocalizerMethodBase::is_valid_pose(pose()));
   EXPECT_EQ(stamp(), now);
   ASSERT_NO_THROW(cycles(20));
-  EXPECT_NO_THROW(state_.debug_string()) << "it can be shown";
+  EXPECT_NO_THROW((void)state_.debug_string()) << "it can be shown";
   EXPECT_EQ(node_->state(), State::Active);
 }
 

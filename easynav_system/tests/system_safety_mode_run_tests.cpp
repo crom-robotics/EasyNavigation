@@ -156,6 +156,7 @@ TEST_F(SystemSafetyModeRunTest, SafetyModeRunsInRealTime)
     GTEST_SKIP() << "the safety mode needs real-time scheduling, not allowed here";
   }
   SystemNode system(arguments(safe()));
+  system.set_system_check(fits());
   const auto result = system.run(20);
   EXPECT_TRUE(result.ok) << result.reason;
   EXPECT_EQ(result.nort.whole.steps, 20u);

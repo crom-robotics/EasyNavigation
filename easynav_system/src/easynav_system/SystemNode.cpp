@@ -573,18 +573,24 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
       return state() != from || make_transition(*this, transition);
     };
   const bool configured = up(crom::Transition::Configure, crom::State::Unconfigured);
-  // Before activating: the robot never moves if the memory cannot be locked.
+  // Before activating: the robot never moves if EasyNav does not fit in its system...
+  const std::string misfit = configured ? check_system_file() : "";
+  // ...nor if the memory cannot be locked.
   std::string lock_error;
-  if (configured && safety_.is_memory_lock_requested()) {
+  if (configured && misfit.empty() && safety_.is_memory_lock_requested()) {
     lock_error = lock_memory();
     if (lock_error.empty()) {
       info("[safety.lock_memory] Memory locked");
     }
   }
   const bool locked = lock_error.empty();
-  if (!configured || !locked || !up(crom::Transition::Activate, crom::State::Inactive)) {
+  if (!configured || !misfit.empty() || !locked || !up(crom::Transition::Activate,
+      crom::State::Inactive))
+  {
     result.ok = false;
-    if (!locked) {
+    if (!misfit.empty()) {
+      result.reason = "[safety.system_file] " + misfit;
+    } else if (!locked) {
       result.reason = "[safety.lock_memory] Unable to lock memory: " + lock_error;
     } else {
       result.reason = state() == crom::State::Unconfigured ?
@@ -625,6 +631,22 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
   result.ok = failure.empty();
   result.reason = failure;
   return result;
+}
+
+std::string
+SystemNode::check_system_file()
+{
+  // A process that describes itself is part of the check of another one.
+  if (!safety_.is_safety_mode() || is_describing_itself()) {return "";}
+  if (!system_check_) {return "Nobody gave the check of the system";}
+  const auto & file = safety_.system_file();
+  info("[safety.system_file] Checking EasyNav against %s", file.c_str());
+  const auto found = system_check_(file, safety_.system_process());
+  if (!found.ok) {
+    return "EasyNav does not fit in the system of the robot (" + file + "):\n" + found.report;
+  }
+  info("[safety.system_file] EasyNav fits in the system of the robot: %s", found.report.c_str());
+  return "";
 }
 
 void

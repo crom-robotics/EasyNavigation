@@ -25,6 +25,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "easynav_common/Diagnostics.hpp"
@@ -39,6 +40,7 @@
 #include "easynav_recovery/RecoveryManagerNode.hpp"
 #include "easynav_sensors/SensorsNode.hpp"
 #include "easynav_system/GoalManager.hpp"
+#include "easynav_system/SystemCheck.hpp"
 #include "easynav_system/safety/SafetySupervisor.hpp"
 #include "crom/std_msgs/msg/string.hpp"
 
@@ -175,6 +177,12 @@ public:
   Result run(std::optional<std::uint64_t> max_cycles = std::nullopt);
 
   /**
+   * @brief How EasyNav is checked against the system of its robot. In safety mode run() does
+   * it before activating, and nothing moves unless it passes: without a check, neither.
+   */
+  void set_system_check(SystemCheck check) {system_check_ = std::move(check);}
+
+  /**
    * @brief The code of this node for a transition of EasyNav's life cycle; CROM runs the
    * code of the other nodes after it (going up) or before it (going down).
    * @return Whether it accepts the transition.
@@ -236,6 +244,10 @@ private:
 
   // Once every node configured: the safety checks of the whole, and its fingerprint.
   bool on_configured();
+
+  // In safety mode: empty if this EasyNav fits in the system of its robot, or why not.
+  std::string check_system_file();
+  SystemCheck system_check_;
 
   // This node and the others, by name.
   safety::Nodes get_all_nodes();

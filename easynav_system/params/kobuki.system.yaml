@@ -1,0 +1,42 @@
+# EasyNav on a Kobuki with everything else of the robot in ROS 2, as a CROM system. Whether
+# it fits together, before anything runs:
+#
+#     crom check --file kobuki.system.yaml
+#
+# In safety mode EasyNav checks itself against this file ("safety.system_file"), with the
+# parameters it was really started with, and does not start if it does not fit.
+system: kobuki
+machines:
+  robot:
+    ssh: localhost
+    processes:
+      easynav:
+        run: ros2 run easynav_system system_main --ros-args --params-file kobuki_costmap_mpc.params.yaml
+
+# What ROS 2 writes: the base, the laser, RViz, and the safety controller.
+external:
+  - /clock
+  - /odom
+  - /scan_raw
+  - /goal_pose
+  - /initialpose
+  - /easynav_safety_status
+  - /maps_manager_node/costmap/incoming_map
+
+# Topics with several writers on purpose.
+multi: [/diagnostics]
+
+# What the whole robot is doing, seen and changed with crom mode. EasyNav is one life cycle:
+# down, it leaves the robot stopped; lost, the base stops by itself when no command comes
+# (crom check reminds of it: safe_stop activates nothing). A protective stop is not a mode: it is a pause of
+# the navigation, which goes on when the safety controller allows it.
+modes:
+  nominal:
+    active: [/system_node]
+  safe_stop:
+    active: []
+  initial: nominal
+  safe: safe_stop
+  within: 5s
+  when:
+    lost /system_node: safe_stop
