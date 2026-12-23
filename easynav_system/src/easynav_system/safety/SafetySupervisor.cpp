@@ -586,6 +586,13 @@ SafetySupervisor::on_rt_loop_ended(NavState & nav_state, const crom::RunReport &
   skipped_cycles.key = "skipped_cycles";
   skipped_cycles.value = std::to_string(rt.skipped);
   rt_status_.values = {late_cycles, skipped_cycles};
+  if (rt.allocations > 0) {
+    // A step that allocates may be why: only if the program watches them, as system_main.
+    crom::diagnostic_msgs::msg::KeyValue allocations;
+    allocations.key = "allocations";
+    allocations.value = std::to_string(rt.allocations);
+    rt_status_.values.push_back(allocations);
+  }
 
   if (node_ != nullptr) {
     if (stopped) {

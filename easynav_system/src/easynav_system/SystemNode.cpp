@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cinttypes>
 #include <cmath>
 #include <exception>
 #include <set>
@@ -625,6 +626,12 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
       "The real-time loop ran without real-time scheduling: the system does not allow it "
       "(ulimit -r, ulimit -l)");
   }
+  if (result.rt.whole.allocations > 0) {
+    // The first cycles make what the others use: a few are always there.
+    info(
+      "The real-time loop allocated memory %" PRIu64 " times in %" PRIu64 " cycles",
+      result.rt.whole.allocations, result.rt.whole.steps);
+  }
   if (failure.empty() && is_shutdown_requested()) {
     failure = get_shutdown_reason();
   }
@@ -684,6 +691,10 @@ SystemNode::run_loops(
     rt_schedule.on_miss(
       crom::Miss::Stop, safety_.max_late_cycles(), safety_.late_cycles_window());
   }
+  // A step that allocates memory may wait for whoever has the heap: CROM counts it and says it
+  // (system_main watches them). In safety mode too: what stops EasyNav is a cycle that is late,
+  // whatever made it so, never an allocation that kept the deadline.
+  rt_schedule.on_alloc(crom::Miss::Warn);
   crom::Loop rt("rt", rt_schedule);
   add_rt_stages(rt);
   auto main_schedule = crom::Schedule::hz(freq_);

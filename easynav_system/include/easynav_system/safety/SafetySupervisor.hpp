@@ -73,7 +73,8 @@ inline constexpr char kSafetyStatusTopic[] = "easynav_safety_status";
  *   EasyNav. What CROM counts (late, skipped) is told in "diagnostics.rt_cycle": a WARN from a
  *   late cycle until one is on time, an ERROR if they stopped EasyNav; the heartbeat carries it
  *   too. CROM reacts only on the clock of the system: with the clock of a simulator a late
- *   cycle is told, and stops nothing.
+ *   cycle is told, and stops nothing. Memory allocated in a real-time step is counted and said
+ *   by CROM in any mode, and stops nothing either unless it makes the cycles late.
  * - "safety.max_pose_age" (s, default 1.0; 0: off): a "robot_pose" older than this (its stamp,
  *   time of the domain), or not finite, is an ERROR ("diagnostics.robot_pose"); in safety mode,
  *   motion is also inhibited ("inhibit_motion": the robot brakes to zero) until it is usable.

@@ -63,7 +63,8 @@ foreach(test
     system_safety_channel_tests
     system_fault_injection_tests
     system_component_faults_tests
-    system_check_tests)
+    system_check_tests
+    system_rt_allocation_tests)
   # (The configuration of every EasyNav configured is saved in the log directory.)
   ament_add_gtest(${test} ${test}.cpp TIMEOUT 300
     ENV ROS_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/log
@@ -74,3 +75,5 @@ endforeach()
 target_compile_definitions(system_check_tests PRIVATE
   SYSTEM_MAIN="$<TARGET_FILE:system_main>")
 add_dependencies(system_check_tests system_main)
+# As system_main: CROM counts what its real-time steps allocate.
+crom_watch_allocations(system_rt_allocation_tests)

@@ -57,6 +57,8 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
 
 add_executable(system_main src/system_main.cpp)
 target_link_libraries(system_main ${PROJECT_NAME})
+# What its real-time steps allocate is counted and said by CROM (Schedule::on_alloc()).
+crom_watch_allocations(system_main)
 
 install(
   DIRECTORY include/

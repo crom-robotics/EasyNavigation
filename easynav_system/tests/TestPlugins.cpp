@@ -25,6 +25,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <string>
 #include <thread>
@@ -179,6 +180,7 @@ private:
 /// point perceptions it found), "test.controller.max_linear_vel" (double: the top speed of
 /// the robot limits it was configured with). While "test.controller.block_ms" (int) is more
 /// than zero, every update first blocks its cycle for that long: a controller that overruns.
+/// While "test.controller.allocate" (int) is, every update allocates memory that many times.
 class Controller : public easynav::ControllerMethodBase
 {
 public:
@@ -200,6 +202,10 @@ protected:
     static const std::string block_ms = "test.controller.block_ms";
     if (nav_state.has(block_ms) && nav_state.get<int>(block_ms) > 0) {
       std::this_thread::sleep_for(std::chrono::milliseconds(nav_state.get<int>(block_ms)));
+    }
+    static const std::string allocate = "test.controller.allocate";
+    for (int i = nav_state.has(allocate) ? nav_state.get<int>(allocate) : 0; i > 0; --i) {
+      allocated_ = std::make_unique<int>(i);
     }
     nav_state.set(updates, ++updates_);
     if (nav_state.has(kPath)) {
@@ -230,6 +236,7 @@ private:
   TwistStamped cmd_vel_;
   easynav::PointPerceptionsReader points_;
   std::optional<double> max_linear_vel_;
+  std::unique_ptr<int> allocated_;
   int updates_ {0};
 };
 
