@@ -107,7 +107,13 @@ TEST_F(SystemSafetyModeTest, InvalidSystemParametersFailToConfigureInAnyMode)
     "system_node:safety.plc_limits.max_angular_vel:=.nan",
     "system_node:safety.plc_limits.max_angular_vel:=.inf",
     "system_node:safety.heartbeat.period:=-0.1", "system_node:safety.heartbeat.period:=.nan",
-    "system_node:safety.max_pose_age:=-1.0", "system_node:safety.max_pose_age:=.nan"})
+    "system_node:safety.max_pose_age:=-1.0", "system_node:safety.max_pose_age:=.nan",
+    "system_node:safety.rt_monitor.max_period_factor:=1.0",
+    "system_node:safety.rt_monitor.max_late_cycles:=0",
+    "system_node:safety.rt_monitor.max_late_cycles:=65",
+    "system_node:safety.rt_monitor.window:=5",
+    // The heartbeat comes from the real-time loop (100 Hz here): no more often than it.
+    "system_node:safety.heartbeat.period:=0.005"})
   {
     EXPECT_FALSE(configures({param})) << param;
     if (real_time()) {
@@ -414,6 +420,9 @@ TEST_F(SystemSafetyModeTest, ConfigurationHashIsAStableSha256OfEveryParameter)
       "system_node/safety.heartbeat.period (double) = 0\n",
       "system_node/safety.status.timeout (double) = 0\n",
       "system_node/safety.max_pose_age (double) = 1\n",
+      "system_node/safety.rt_monitor.max_period_factor (double) = 2\n",
+      "system_node/safety.rt_monitor.max_late_cycles (integer) = 10\n",
+      "system_node/safety.rt_monitor.window (integer) = 0\n",
       "system_node/rt_freq (double) = 100\n", "system_node/use_real_time (bool) = false\n",
       "localizer_node/dummy.plugin (string) = \"easynav_localizer/DummyLocalizer\"\n",
       "planner_node/dummy.plugin (string) = \"easynav_planner/DummyPlanner\"\n",
@@ -451,6 +460,9 @@ TEST_F(SystemSafetyModeTest, AnyParameterOfAnyNodeChangesTheConfigurationHash)
     "system_node:safety.plc_limits.max_angular_vel:=1.9",
     "system_node:safety.heartbeat.period:=0.2", "system_node:safety.status.timeout:=0.7",
     "system_node:safety.max_pose_age:=0.9",
+    "system_node:safety.rt_monitor.max_period_factor:=2.5",
+    "system_node:safety.rt_monitor.max_late_cycles:=11",
+    "system_node:safety.rt_monitor.window:=12",
     "controller_node:robot_limits.max_linear_vel:=0.4",
     "controller_node:robot_limits.max_linear_vel:=0.4000001",
     "controller_node:cmd_timeout:=0.6", "controller_node:cmd_vel_keepalive_period:=0.1",

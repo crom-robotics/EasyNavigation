@@ -420,7 +420,7 @@ TEST_F(SystemNavStateTest, TheLocalizerLeavesTheRobotPose)
     EXPECT_GE(easynav::to_time(pose.header.stamp), before) << "stamped in the run";
     EXPECT_LE(easynav::to_time(pose.header.stamp), clock.now());
     // In every cycle of the localizer, at its rate.
-    const auto & stage = slow ? result.slow.stages.at(0) : result.rt.stages.at(1);
+    const auto & stage = slow ? result.slow.stages.at(0) : result.rt.stages.at(2);
     EXPECT_EQ(seen.changes("robot_pose"), stage.steps) << slow;
     EXPECT_GT(stage.steps, 2u);
   }

@@ -470,7 +470,6 @@ TEST_F(ControllerNodeTest, LimitsThatMakeNoSenseRefuseTheConfiguration)
     {"cmd_timeout", -1.0, 0.5}, {"cmd_timeout", -0.1, 0.5}, {"cmd_timeout", inf, 0.5},
     {"cmd_timeout", -inf, 0.0}, {"cmd_vel_keepalive_period", -1.0, 0.0},
     {"cmd_vel_keepalive_period", -1e-9, 0.05}, {"cmd_vel_keepalive_period", inf, 0.0},
-    {"pose_max_age", 0.0, 0.5}, {"pose_max_age", -0.5, 0.5}, {"pose_max_age", inf, 0.5},
     {"perceptions_max_age", -0.1, 0.0}, {"perceptions_max_age", inf, 0.0}};
   for (const auto & [name, bad, good] : cases) {
     ControllerNode node(with_controller().set(name, bad).arguments());
@@ -491,7 +490,7 @@ TEST_F(ControllerNodeTest, LimitsThatMakeNoSenseRefuseTheConfiguration)
   for (const std::string name : {"robot_limits.max_linear_vel", "robot_limits.max_angular_decel",
       "robot_limits.max_lateral_decel", "robot_limits.max_vertical_vel",
       "robot_limits.min_turning_radius", "cmd_timeout", "cmd_vel_keepalive_period",
-      "pose_max_age", "perceptions_max_age"})
+      "perceptions_max_age"})
   {
     try {
       ControllerNode node(with_controller().set(name, nan).arguments());
@@ -1263,12 +1262,10 @@ TEST_F(ControllerNodeTest, ActiveAgainNothingOfBeforeIsFollowed)
   }
 }
 
-TEST_F(ControllerNodeTest, WithoutARecentRobotPoseTheControllerDoesNotCompute)
+TEST_F(ControllerNodeTest, WithoutARobotPoseTheControllerDoesNotCompute)
 {
   easynav::testing::LogCapture log;
-  // 50 ms of pose at most, cycles of 1 ms.
-  auto node = active(with_controller().set("pose_max_age", 0.05));
-  const crom::Duration max_age = crom::Duration::from_seconds(0.05);
+  auto node = active(with_controller());
   // The plugin would give a new command in every cycle: proposed only when it computes.
   const auto computes = [&](crom::Cycle & cycle) {
       parts_->plugin_commands(0.4, cycle.now());
@@ -1293,50 +1290,113 @@ TEST_F(ControllerNodeTest, WithoutARecentRobotPoseTheControllerDoesNotCompute)
     }, 20);
   EXPECT_EQ(log.count({"The controller computes again"}, "INFO"), 1u);
 
-  // The localizer stops: it goes on while the last pose is recent, and then it does not.
-  std::optional<crom::Time> last_pose;
-  std::size_t computed = 0, held = 0;
+  // The localizer stops: it goes on with the last pose (its age is the system's to judge).
   in_rt_cycles(
     *node, [&](crom::Cycle & cycle) {
-      if (!last_pose) {
-        last_pose = cycle.now();
-        parts_->pose(*last_pose);
-      }
-      const bool recent = cycle.now() - *last_pose <= max_age;
-      EXPECT_EQ(computes(cycle), recent) << "pose of " << (cycle.now() - *last_pose).seconds();
-      if (recent) {
-        ++computed;
-        EXPECT_EQ(node->held_by(), nullptr);
-      } else {
-        ++held;
-        EXPECT_STREQ(node->held_by(), "its robot pose is too old");
-      }
+      EXPECT_TRUE(computes(cycle));
+      EXPECT_EQ(node->held_by(), nullptr);
     }, 300);
-  EXPECT_GE(computed, 1u);
-  EXPECT_GE(held, 200u);
-  EXPECT_EQ(log.count({"The controller does not compute: its robot pose is too old"}), 1u);
-  EXPECT_EQ(log.count({"The controller does not compute"}), 2u) << "said when it changes";
+  EXPECT_EQ(log.count({"The controller does not compute"}), 1u) << "said when it changes";
 }
 
-TEST_F(ControllerNodeTest, ThePoseIsRecentUpToItsMaximumAgeExactly)
+// (Official: the controller never looked at the age of the pose; "safety.max_pose_age" does.)
+TEST_F(ControllerNodeTest, TheAgeOfTheRobotPoseIsNotTheControllersBusiness)
 {
-  auto node = active(with_controller().set("pose_max_age", 0.05));
+  easynav::testing::LogCapture log;
+  auto node = active(with_controller());
   const auto ns = [](std::int64_t n) {return crom::Duration::from_nanoseconds(n);};
-  // (age of the pose, whether the controller computes)
-  const std::vector<std::pair<crom::Duration, bool>> cases {
-    {ns(0), true}, {ns(49'999'999), true}, {ns(50'000'000), true}, {ns(50'000'001), false},
-    {ns(1'000'000'000), false}, {ns(50'000'000), true},
-    // A pose stamped after the cycle (a localizer that extrapolates) is recent.
-    {ns(-1'000'000), true}};
+  // Ages of the pose: new, old, very old, and stamped after the cycle (extrapolated).
+  const std::vector<crom::Duration> ages {
+    ns(0), ns(1), ns(500'000'000), ns(500'000'001), ns(1'000'000'000),
+    crom::Duration(std::chrono::hours(1)), ns(0), ns(-1'000'000),
+    crom::Duration(std::chrono::hours(24 * 365))};
   std::size_t i = 0;
   in_rt_cycles(
     *node, [&](crom::Cycle & cycle) {
-      parts_->pose(cycle.now() - cases[i].first);
+      parts_->pose(cycle.now() - ages[i]);
       parts_->plugin_commands(0.4, cycle.now());
-      EXPECT_EQ(node->cycle_rt(cycle).has_value(), cases[i].second) << "case " << i;
-      EXPECT_EQ(node->held_by() == nullptr, cases[i].second) << "case " << i;
+      EXPECT_TRUE(node->cycle_rt(cycle).has_value()) << "case " << i;
+      EXPECT_EQ(node->held_by(), nullptr) << "case " << i;
       ++i;
-    }, cases.size());
+    }, ages.size());
+  EXPECT_EQ(i, ages.size());
+
+  // Nor at whether it is localized yet (stamp 0): a pose is a pose.
+  in_rt_cycles(
+    *node, [&](crom::Cycle & cycle) {
+      parts_->pose(crom::Time());
+      parts_->plugin_commands(0.4, cycle.now());
+      EXPECT_TRUE(node->cycle_rt(cycle).has_value());
+    }, 3);
+  EXPECT_EQ(log.count({"The controller does not compute"}), 0u);
+}
+
+TEST_F(ControllerNodeTest, WithAnOldRobotPoseTheRobotMovesUntilMotionIsInhibited)
+{
+  auto node = active(
+    with_controller().set("cmd_timeout", 10.0).set("dummy.rt_freq", 1000.0)
+    .set("robot_limits.max_linear_acc", 1000.0).set("robot_limits.max_linear_decel", 1000.0));
+  std::optional<crom::Time> last_pose;
+  // What the robot was last sent after `cycles` more cycles, the localizer giving a pose in
+  // the first `poses` of them.
+  const auto drive = [&](int cycles, int poses) {
+      std::optional<double> sent;
+      in_rt_cycles(
+        *node, [&](crom::Cycle & cycle) {
+          if (cycle.number() <= static_cast<std::uint64_t>(poses)) {
+            last_pose = cycle.now();
+            parts_->pose(*last_pose);
+          }
+          parts_->plugin_commands(0.5, cycle.now());
+          (void)node->cycle_rt(cycle);
+          node->publish_cmd_vel_rt(cycle);
+          if (cmd_vel_.updated()) {
+            sent = cmd_vel_.get()->linear.x;
+          }
+        }, cycles);
+      return sent;
+    };
+  // The localizer gives a pose for 20 cycles and then dies: outside safety mode nobody
+  // inhibits motion, and the robot goes on (an ERROR of the system says the pose is old).
+  auto sent = drive(300, 20);
+  ASSERT_TRUE(sent.has_value());
+  EXPECT_NEAR(*sent, 0.5, 1e-9);
+  EXPECT_EQ(node->held_by(), nullptr);
+
+  // In safety mode the system inhibits motion: braked, whatever the controller commands.
+  parts_->inhibit(true);
+  sent = drive(50, 0);
+  ASSERT_TRUE(sent.has_value());
+  EXPECT_DOUBLE_EQ(*sent, 0.0);
+  EXPECT_EQ(node->held_by(), nullptr) << "the controller still computes";
+
+  // The pose is back, and motion is allowed again.
+  parts_->inhibit(false);
+  sent = drive(50, 50);
+  ASSERT_TRUE(sent.has_value());
+  EXPECT_NEAR(*sent, 0.5, 1e-9);
+
+  // Old again, inhibited again: the same, as many times as it happens.
+  parts_->inhibit(true);
+  sent = drive(50, 0);
+  ASSERT_TRUE(sent.has_value());
+  EXPECT_DOUBLE_EQ(*sent, 0.0);
+}
+
+// "pose_max_age" was the controller's: it is "safety.max_pose_age" of the system now.
+TEST_F(ControllerNodeTest, ItsOwnMaximumPoseAgeIsRefusedAndToldWhereItWent)
+{
+  for (const double age : {0.5, 0.0, -1.0}) {
+    easynav::testing::LogCapture log;
+    ControllerNode node(with_controller().set("pose_max_age", age).arguments());
+    EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure)) << age;
+    EXPECT_EQ(node.state(), State::Unconfigured);
+    EXPECT_EQ(node.get_loaded_controller(), "") << "nothing is left loaded";
+    EXPECT_EQ(
+      log.count(
+        {"Invalid parameter: controller_node.pose_max_age",
+          "system_node.safety.max_pose_age"}, "ERROR"), 1u) << age;
+  }
 }
 
 TEST_F(ControllerNodeTest, ItAsksForRecentPerceptionsOnlyIfToldTo)
@@ -1372,7 +1432,7 @@ TEST_F(ControllerNodeTest, ItAsksForRecentPerceptionsOnlyIfToldTo)
 
 TEST_F(ControllerNodeTest, WithoutRecentPerceptionsTheControllerDoesNotCompute)
 {
-  auto node = active(with_controller().set("perceptions_max_age", 0.25).set("pose_max_age", 0.05));
+  auto node = active(with_controller().set("perceptions_max_age", 0.25));
   // The age of the perceptions of each cycle, as the sensors would have left them; none: no
   // perception arrived yet.
   std::optional<crom::Duration> age;
@@ -1398,9 +1458,9 @@ TEST_F(ControllerNodeTest, WithoutRecentPerceptionsTheControllerDoesNotCompute)
     {ns(250'000'001), true, "its perceptions are too old"},
     {ns(10'000'000'000), true, "its perceptions are too old"},
     {ns(-5'000'000), true, nullptr},
-    // The pose comes first: without it the perceptions do not matter.
-    {ns(0), false, "its robot pose is too old"},
-    {std::nullopt, false, "its robot pose is too old"},
+    // An old pose changes nothing: only the perceptions are looked at.
+    {ns(0), false, nullptr},
+    {std::nullopt, false, "it has no perceptions"},
     {ns(100'000'000), true, nullptr},
     {std::nullopt, true, "it has no perceptions"}};
   std::size_t i = 0;
@@ -1424,48 +1484,49 @@ TEST_F(ControllerNodeTest, WhenItDoesNotComputeTheRobotIsBrakedAtOnce)
   // (A message of this kind may have gone out less than a second ago, in another test.)
   std::this_thread::sleep_for(1100ms);
   easynav::testing::LogCapture log;
-  // A pose of 50 ms at most, and a command timeout that never comes into it: what brakes
-  // the robot is that its controller does not compute.
+  // Perceptions of 50 ms at most, and a command timeout that never comes into it: what
+  // brakes the robot is that its controller does not compute.
   auto node = active(
-    with_controller().set("pose_max_age", 0.05).set("cmd_timeout", 10.0)
+    with_controller().set("perceptions_max_age", 0.05).set("cmd_timeout", 10.0)
     .set("dummy.rt_freq", 1000.0).set("robot_limits.max_linear_acc", 1000.0)
     .set("robot_limits.max_linear_decel", 1000.0));
-  // (age of the pose, linear velocity) of what the robot was sent.
+  std::optional<crom::Time> perceptions;
+  node->set_perceptions_stamp([&](const easynav::NavState &) {return perceptions;});
+  // (age of the perceptions, linear velocity) of what the robot was sent.
   std::vector<std::pair<double, double>> sent;
-  std::optional<crom::Time> last_pose;
-  // The localizer gives a pose for 20 cycles and then dies; the controller commands half a
+  // The sensors give data for 20 cycles and then die; the controller commands half a
   // metre per second while it computes.
-  const auto drive = [&](int cycles, int poses) {
+  const auto drive = [&](int cycles, int with_data) {
       in_rt_cycles(
         *node, [&](crom::Cycle & cycle) {
-          if (cycle.number() <= static_cast<std::uint64_t>(poses)) {
-            last_pose = cycle.now();
-            parts_->pose(*last_pose);
+          if (cycle.number() <= static_cast<std::uint64_t>(with_data)) {
+            perceptions = cycle.now();
           }
+          parts_->pose(cycle.now());
           parts_->plugin_commands(0.5, cycle.now());
           (void)node->cycle_rt(cycle);
           node->publish_cmd_vel_rt(cycle);
           if (cmd_vel_.updated()) {
-            sent.emplace_back((cycle.now() - *last_pose).seconds(), cmd_vel_.get()->linear.x);
+            sent.emplace_back((cycle.now() - *perceptions).seconds(), cmd_vel_.get()->linear.x);
           }
         }, cycles);
     };
   drive(300, 20);
   ASSERT_FALSE(sent.empty());
-  // It moved while its pose was recent...
+  // It moved while its perceptions were recent...
   const auto moving = std::find_if(
     sent.begin(), sent.end(), [](const auto & s) {return std::abs(s.second - 0.5) < 1e-9;});
   ASSERT_NE(moving, sent.end());
   EXPECT_DOUBLE_EQ(sent.back().second, 0.0) << "and was braked";
-  // ...and was braked in the cycle that found the pose too old, not after cmd_timeout.
+  // ...and was braked in the cycle that found them too old, not after cmd_timeout.
   const auto stop = std::find_if(moving, sent.end(), [](const auto & s) {return s.second == 0.0;});
   ASSERT_NE(stop, sent.end());
   EXPECT_GT(stop->first, 0.05);
   for (auto it = moving; it != stop; ++it) {
-    EXPECT_LE(it->first, 0.05) << "it never moved with an older pose";
+    EXPECT_LE(it->first, 0.05) << "it never moved with older perceptions";
   }
   EXPECT_EQ(
-    log.count({"The controller is held (its robot pose is too old): stopping the robot"}), 1u);
+    log.count({"The controller is held (its perceptions are too old): stopping the robot"}), 1u);
 
   // The recovery system may still move it: its commands do not need the controller.
   auto published = run(
@@ -1477,7 +1538,7 @@ TEST_F(ControllerNodeTest, WhenItDoesNotComputeTheRobotIsBrakedAtOnce)
   EXPECT_NEAR(published.back()->linear.x, -0.1, 1e-9);
   ASSERT_NE(node->held_by(), nullptr);
 
-  // The localizer is back: the controller commands again.
+  // The sensors are back: the controller commands again.
   sent.clear();
   drive(10, 10);
   ASSERT_FALSE(sent.empty());

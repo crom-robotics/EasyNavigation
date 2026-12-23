@@ -27,6 +27,7 @@
 #include <string>
 #include <vector>
 
+#include "easynav_common/Diagnostics.hpp"
 #include "easynav_common/NodeNavState.hpp"
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_controller/ControllerNode.hpp"
@@ -71,6 +72,8 @@ namespace easynav
  * schedule EasyNav really keeps.
  *
  *     rt, in real time ("use_real_time"), "rt_freq" times per second:
+ *       /system_node:safety      every cycle     is the robot pose usable?
+ *       /system_node:heartbeat   its period      "easynav_heartbeat", if it has a period
  *       /sensors_node:rt         every cycle     the sensors are read     raises "perceptions"
  *       /localizer_node:rt       <loc>.rt_freq   where the robot is       on it; raises "pose"
  *       /controller_node:rt      <ctrl>.rt_freq  the command is computed  on both
@@ -90,6 +93,9 @@ namespace easynav
  *       /recovery_node           <rec>.freq      the recovery system looks at it all
  *       /system_node:nav_state   nav_state_freq  the navigation state as text
  *
+ * A real-time cycle has a deadline ("safety.rt_monitor.max_period_factor" periods): CROM
+ * counts the late ones and says them, and in safety mode too many of them end the run.
+ *
  * Every stage runs when the schedule says, and three of them also at once when there is
  * something new to work on (triggers of CROM: in the same cycle and in order, never a
  * callback): the localizer when a sensor has new data ("<sensor>.trigger", true by
@@ -99,7 +105,8 @@ namespace easynav
  *
  * It is also what the recovery system asks things of (SystemActions).
  *
- * Safety ("safety.*" parameters, configuration hash): safety::SafetySupervisor.
+ * Safety ("safety.*" parameters, configuration hash, heartbeat, age of the robot pose, late
+ * real-time cycles): safety::SafetySupervisor.
  */
 class SystemNode : public crom::Component, public SystemActions
 {
@@ -113,6 +120,14 @@ public:
 
   /// @brief The name of the cycles of this node that tell the planner the goals changed.
   static constexpr char kGoalsWatchCycle[] = "goals_watch";
+
+  /// @brief The name of the cycles of this node that check, first in the real-time loop,
+  /// what the rest of the cycle counts on (the age of the robot pose).
+  static constexpr char kSafetyCycle[] = "safety";
+
+  /// @brief The name of the cycles of this node that publish the heartbeat, on
+  /// safety::kHeartbeatTopic, from the real-time loop.
+  static constexpr char kHeartbeatCycle[] = "heartbeat";
 
   /// @brief The name of the cycles of this node that tell the navigation state as text, on
   /// kNavStateTopic, "nav_state_freq" times per second (0: never), while somebody reads it.
@@ -237,6 +252,9 @@ private:
   // A stage cannot run more often than its loop: reports every rate that would.
   bool check_stage_rates();
 
+  // Nor can the heartbeat, which comes from the real-time loop. Once configured.
+  bool check_heartbeat_rate();
+
   // The step of the supervision cycles of this node.
   void supervise(crom::Cycle & cycle);
 
@@ -250,14 +268,21 @@ private:
   // The navigation state as text, for whoever reads it.
   void tell_nav_state();
 
+  // The step of its safety stage, first in the real-time loop.
+  void check_safety_rt(crom::Cycle & cycle);
+
   // The navigation state: one for the whole of EasyNav, given to every node. It outlives a
   // reconfiguration, so the last pose, the mission and the maps do too.
   NavState state_;
-  // The views of this node: of its goals stage (main loop), and of the two stages it has in
-  // the slow loop, which watch the goals and tell the state as text.
+  // The views of this node: of its goals stage (main loop) and its safety stage (real-time
+  // loop), and of the two stages it has in the slow loop, which watch the goals and tell the
+  // state as text.
   NodeNavState nav_state_ {"system_node"};
   NavState watched_ {state_.view("system_node")};
   NavState told_ {state_.view("system_node")};
+  // The safety diagnostics on "diagnostics": said by the safety stage, and when the loops
+  // end. Between the first configure and the end.
+  std::optional<Diagnostics> diagnostics_;
 
   std::unique_ptr<ControllerNode> controller_node_;
   std::unique_ptr<LocalizerNode> localizer_node_;

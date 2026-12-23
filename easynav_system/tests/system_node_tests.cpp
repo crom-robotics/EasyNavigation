@@ -34,6 +34,7 @@
 #include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
+#include "easynav_core/VelocityCommand.hpp"
 #include "easynav_recovery/DummyRecoveryManager.hpp"
 #include "easynav_system/SystemNode.hpp"
 
@@ -301,23 +302,24 @@ TEST_F(SystemNodeTest, ItRunsItsThreeLoopsWithEveryStageAtItsRate)
   EXPECT_NEAR(static_cast<double>(slow[4].steps), 10.0 * slow_seconds, 3.0);
   EXPECT_NEAR(static_cast<double>(slow[5].steps), 5.0 * slow_seconds, 2.0);
 
-  // The real-time loop ran next to it for the same second: sensors, localizer, controller,
-  // recovery, command.
-  ASSERT_EQ(result.rt.stages.size(), 5u);
+  // The real-time loop ran next to it for the same second: safety (no heartbeat: it has no
+  // period), sensors, localizer, controller, recovery, command.
+  ASSERT_EQ(result.rt.stages.size(), 6u);
   const auto & rt = result.rt.stages;
-  EXPECT_GT(rt[0].steps, 60u);
-  EXPECT_LT(rt[0].steps, 140u);
-  const double seconds = static_cast<double>(rt[0].steps) / 100.0;
-  EXPECT_NEAR(static_cast<double>(rt[1].steps), 50.0 * seconds, 5.0);
+  EXPECT_EQ(rt[0].steps, result.rt.whole.steps) << "safety, first in every cycle";
+  EXPECT_GT(rt[1].steps, 60u);
+  EXPECT_LT(rt[1].steps, 140u);
+  const double seconds = static_cast<double>(rt[1].steps) / 100.0;
+  EXPECT_NEAR(static_cast<double>(rt[2].steps), 50.0 * seconds, 5.0);
   // The controller runs behind the localizer, whose cycles make it run besides its 25 Hz.
   // The dummy localizer gives no pose: its node never computes, and says so once.
-  EXPECT_NEAR(static_cast<double>(rt[2].steps), 50.0 * seconds, 6.0);
-  EXPECT_EQ(rt[2].held, 0u) << "it is the node that decides, looking at the navigation state";
+  EXPECT_NEAR(static_cast<double>(rt[3].steps), 50.0 * seconds, 6.0);
+  EXPECT_EQ(rt[3].held, 0u) << "it is the node that decides, looking at the navigation state";
   EXPECT_EQ(log.count({"The controller does not compute: it has no robot pose"}), 1u);
   EXPECT_FALSE(st::look(seen).has("cmd_vel.proposal.controller")) << "nothing was proposed";
   // The recovery system and the command, in every cycle of the loop: nothing to configure.
-  EXPECT_NEAR(static_cast<double>(rt[3].steps), static_cast<double>(rt[0].steps), 2.0);
-  EXPECT_NEAR(static_cast<double>(rt[4].steps), static_cast<double>(rt[0].steps), 2.0);
+  EXPECT_NEAR(static_cast<double>(rt[4].steps), static_cast<double>(rt[1].steps), 2.0);
+  EXPECT_NEAR(static_cast<double>(rt[5].steps), static_cast<double>(rt[1].steps), 2.0);
   EXPECT_FALSE(result.rt.whole.realtime.has_value()) << "it was not asked for";
 
   // And when it ends, EasyNav is over.
@@ -372,9 +374,9 @@ static std::pair<std::uint64_t, std::uint64_t> triggered_steps(
   done = true;
   laser.join();
   EXPECT_TRUE(result.ok) << result.reason;
-  // sensors, localizer, controller, recovery, command.
-  EXPECT_EQ(result.rt.stages.size(), 5u);
-  return {result.rt.stages[1].steps, result.rt.stages[2].steps};
+  // safety, sensors, localizer, controller, recovery, command.
+  EXPECT_EQ(result.rt.stages.size(), 6u);
+  return {result.rt.stages[2].steps, result.rt.stages[3].steps};
 }
 
 TEST_F(SystemNodeTest, TheLocalizerAndTheControllerRunAtOnceWhenASensorHasNewData)
@@ -471,48 +473,36 @@ TEST_F(SystemNodeTest, ALimitBelowItsRateOrAboveItsLoopIsToldAndNothingRuns)
   }
 }
 
-TEST_F(SystemNodeTest, TheControllerComputesOnlyWhileTheRobotPoseIsRecent)
+// (How old the pose may be is "safety.max_pose_age": see the tests of the safety mode.)
+TEST_F(SystemNodeTest, TheControllerComputesWithARobotPoseOfAnyAge)
 {
   // The localizer of the tests leaves the pose the test gives, with the stamp it gave it.
   SystemNode system(
     st::arguments(
-      {"controller_node:dummy.rt_freq:=100.0", "controller_node:pose_max_age:=0.1",
-        "localizer_node:dummy.restamp:=false"}, st::Plugins::TEST));
+      {"controller_node:dummy.rt_freq:=100.0", "localizer_node:dummy.restamp:=false"},
+      st::Plugins::TEST));
   auto mine = system.nav_state().view("test");
   crom::Component clock("clock", "/", Parameters().arguments());
-  // From the start a pose of long ago: nothing to compute with.
-  mine.set("test.robot_pose", st::robot_at(1.0));
+  // From the start a pose of an hour ago, and never another.
+  auto pose = st::robot_at(1.0);
+  pose.header.stamp =
+    easynav::to_stamp(clock.now() - crom::Duration(std::chrono::hours(1)));
+  mine.set("test.robot_pose", pose);
   easynav::testing::LogCapture log;
-  std::thread giving([&] {
-      // A pose every few milliseconds for 400 ms once EasyNav works, and then none.
-      const auto deadline = std::chrono::steady_clock::now() + 10s;
-      while (system.state() != State::Active && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(1ms);
-      }
-      std::this_thread::sleep_for(100ms);
-      const auto until = std::chrono::steady_clock::now() + 400ms;
-      while (std::chrono::steady_clock::now() < until) {
-        auto pose = st::robot_at(1.0);
-        pose.header.stamp = easynav::to_stamp(clock.now());
-        mine.set("test.robot_pose", pose);
-        std::this_thread::sleep_for(2ms);
-      }
-    });
   const auto result = system.run(100);
-  giving.join();
   ASSERT_TRUE(result.ok) << result.reason;
-  // About 40 cycles with a recent pose: loose, the loops are not real-time here.
   auto seen = system.nav_state().view("reader");
   const int computed = st::value_of<int>(seen, "test.controller.updates");
-  EXPECT_GE(computed, 15);
-  EXPECT_LE(computed, 70);
-  EXPECT_GT(result.rt.stages.at(2).steps, static_cast<std::uint64_t>(computed) + 15u)
-    << "its stage ran all along";
-  // Told when it stops computing and when it computes again, each once.
-  EXPECT_EQ(log.count({"The controller does not compute: its robot pose is too old"}), 2u);
-  EXPECT_EQ(log.count({"The controller computes again"}, "INFO"), 1u);
+  // Its stage is the fourth: safety, sensors, localizer, controller.
+  EXPECT_GE(result.rt.stages.at(3).steps, 15u);
+  EXPECT_EQ(static_cast<std::uint64_t>(computed), result.rt.stages.at(3).steps) <<
+    "it computed in every cycle of its stage";
+  EXPECT_EQ(log.count({"The controller does not compute"}), 0u);
   EXPECT_DOUBLE_EQ(
     seen.get<crom::nav_msgs::msg::Odometry>("robot_pose").pose.pose.position.x, 1.0);
+  // Outside safety mode an old pose is an ERROR of the system, and nothing else.
+  EXPECT_EQ(log.count({"robot_pose is", "s old (safety.max_pose_age: 1 s)"}, "ERROR"), 1u);
+  EXPECT_FALSE(st::look(seen).has(easynav::kInhibitMotionKey));
 }
 
 TEST_F(SystemNodeTest, IfItCannotBeConfiguredItEndsAndSaysSo)

@@ -19,11 +19,15 @@
 /// What a test asks (it writes these keys with a view of its own):
 ///  - "test.robot_pose" (Odometry): where the robot is. The localizer leaves it as "robot_pose".
 ///  - "test.command" (TwistStamped): what the controller commands.
+///  - "test.localizer.silent" (bool): the localizer stops leaving the pose.
+///  - "test.controller.block_ms" (int): the controller blocks its cycle that long.
 /// What each plugin says it found ("test.<kind>.*"): see each class.
 
+#include <chrono>
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <thread>
 
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
 #include "crom/nav_msgs/msg/goals.hpp"
@@ -63,7 +67,8 @@ const std::string kMapsUpdates {"test.maps.updates"};  // NOLINT(runtime/string)
 
 /// Leaves "robot_pose" in every real-time update: the pose the test asks for, or (".x",
 /// ".y") while it asks for none, stamped with the time of the cycle (unless ".restamp" is
-/// false: then with the stamp the test gave). With ".write" false it leaves nothing.
+/// false: then with the stamp the test gave). With ".write" false it leaves nothing, and
+/// neither while "test.localizer.silent" (bool) is true: a localizer that stops.
 /// With ".slow" true it is the update that is not real-time the one that leaves it.
 class Localizer : public easynav::LocalizerMethodBase
 {
@@ -94,7 +99,8 @@ protected:
 private:
   void leave(NavState & nav_state)
   {
-    if (!write_) {return;}
+    static const std::string silent = "test.localizer.silent";
+    if (!write_ || (nav_state.has(silent) && nav_state.get<bool>(silent))) {return;}
     const bool asked = nav_state.has(kAskedPose);
     if (asked) {
       pose_ = nav_state.get<Odometry>(kAskedPose);
@@ -171,7 +177,8 @@ private:
 /// "test.controller.updates" (int), "test.controller.path_end_x" (double: where the path it
 /// found ends, once there is one with poses), "test.controller.perceptions" (int: the valid
 /// point perceptions it found), "test.controller.max_linear_vel" (double: the top speed of
-/// the robot limits it was configured with).
+/// the robot limits it was configured with). While "test.controller.block_ms" (int) is more
+/// than zero, every update first blocks its cycle for that long: a controller that overruns.
 class Controller : public easynav::ControllerMethodBase
 {
 public:
@@ -190,6 +197,10 @@ protected:
     static const std::string path_end_x = "test.controller.path_end_x";
     static const std::string perceptions = "test.controller.perceptions";
     static const std::string max_linear_vel = "test.controller.max_linear_vel";
+    static const std::string block_ms = "test.controller.block_ms";
+    if (nav_state.has(block_ms) && nav_state.get<int>(block_ms) > 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(nav_state.get<int>(block_ms)));
+    }
     nav_state.set(updates, ++updates_);
     if (nav_state.has(kPath)) {
       const Path & path = nav_state.get<Path>(kPath);

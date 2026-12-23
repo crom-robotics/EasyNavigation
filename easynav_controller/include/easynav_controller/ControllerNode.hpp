@@ -64,10 +64,13 @@ namespace easynav
  * followed; if nobody proposes a command for "cmd_timeout" seconds (0: never) the robot is
  * braked to a stop; with "cmd_vel_keepalive_period" the command is said again that often; and
  * what goes wrong is said in "diagnostics.cmd_vel" and on "diagnostics". Besides, the
- * controller only computes with a robot pose ("robot_pose") at most "pose_max_age" seconds
- * old and, if "perceptions_max_age" is given, with perceptions that recent, and the robot is
- * braked meanwhile; and when EasyNav is deactivated or shut down it is braked within its
- * deceleration limits, and the last command published is an exact zero.
+ * controller only computes with a robot pose ("robot_pose") and, if "perceptions_max_age" is
+ * given, with perceptions that recent, and the robot is braked meanwhile; and when EasyNav is
+ * deactivated or shut down it is braked within its deceleration limits, and the last command
+ * published is an exact zero.
+ *
+ * How old the robot pose may be is not its business: the system says it ("safety.max_pose_age",
+ * safety::SafetySupervisor), and in safety mode inhibits motion ("inhibit_motion") meanwhile.
  */
 class ControllerNode : public crom::Component, public RobotLimitsProvider
 {
@@ -109,14 +112,14 @@ public:
   void set_perceptions_stamp(PerceptionsStamp stamp) {perceptions_stamp_ = std::move(stamp);}
 
   /// @brief One real-time cycle of the controller: it computes, and its command is proposed.
-  /// It does not compute while its robot pose or its perceptions are too old.
+  /// It does not compute without a robot pose, or while its perceptions are too old.
   /// @return The command proposed in this cycle: none if the controller gave none, or the
   /// one it gave is not new (the same as the last one, stamp and value).
   std::optional<crom::geometry_msgs::msg::TwistStamped> cycle_rt(
     crom::Cycle & cycle);
 
-  /// @brief Why the controller does not compute (an input it needs is too old), or null
-  /// if it does.
+  /// @brief Why the controller does not compute (an input it needs is missing or too old),
+  /// or null if it does.
   [[nodiscard]] const char * held_by() const {return held_by_;}
 
   /// @brief The alias of the loaded controller plugin, or empty if none.
@@ -156,7 +159,7 @@ private:
   // Brakes the robot within its deceleration limits and ends with an exact zero.
   void stop_robot();
 
-  // Which input of the controller is too old at \p now, if any: its reason, or null.
+  // Which input of the controller is missing or too old at \p now, if any: why, or null.
   const char * stale_input(const NavState & nav_state, crom::Time now) const;
 
   NodeNavState nav_state_ {"controller_node"};
@@ -166,8 +169,6 @@ private:
   std::set<std::string> configured_limits_;
 
   bool use_cmd_vel_stamped_ {false};
-  // The oldest robot pose the controller computes with (s).
-  double pose_max_age_ {0.5};
   // The oldest perceptions the controller computes with (s); 0: whatever their age.
   double perceptions_max_age_ {0.0};
   PerceptionsStamp perceptions_stamp_;

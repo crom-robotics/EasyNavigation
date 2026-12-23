@@ -19,7 +19,10 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -29,23 +32,35 @@
 #include <optional>
 #include <regex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
 
+#include "crom/diagnostic_msgs/msg/diagnostic_status.hpp"
+#include "crom/easynav_interfaces/msg/heartbeat.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
 #include "crom/std_msgs/msg/string.hpp"
 
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
+#include "easynav_common/Time.hpp"
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_controller/ControllerNode.hpp"
+#include "easynav_core/VelocityCommand.hpp"
 #include "easynav_system/RealTime.hpp"
 #include "easynav_system/safety/ConfigurationFingerprint.hpp"
 #include "easynav_system/safety/SafetySupervisor.hpp"
 
+using namespace std::chrono_literals;
+using easynav::NavState;
 using easynav::safety::Nodes;
+using easynav::safety::SafetySupervisor;
 using easynav::testing::Parameters;
+using crom::diagnostic_msgs::msg::DiagnosticStatus;
+using crom::easynav_interfaces::msg::Heartbeat;
+using crom::nav_msgs::msg::Odometry;
 
 namespace
 {
@@ -726,16 +741,67 @@ TEST_F(SafetyModuleTest, AConfigurationThatCannotBeSavedIsStillFingerprinted)
 
 // ─── Parameters checked here, acted on by what comes with them ──────────────────────────────
 
-// (Official: HeartbeatAndRtMonitorParametersAreChecked. The real-time cycle is supervised by
-// CROM in the port: there are no "safety.rt_monitor.*" parameters.)
-TEST_F(SafetyModuleTest, HeartbeatParametersAreChecked)
+TEST_F(SafetyModuleTest, HeartbeatAndRtMonitorParametersAreChecked)
 {
-  const std::vector<std::pair<double, bool>> cases {
-    {-0.1, false}, {kNaN, false}, {kInf, false},
+  const std::vector<std::pair<double, bool>> periods {
+    {-0.1, false}, {kNaN, false}, {kInf, false}, {-kInf, false},
     {0.0, true},  // Off, outside the safety mode
-    {0.1, true}};
-  for (const auto & [period, expected] : cases) {
+    {0.1, true}, {86400.0, true}, {86400.5, false}, {1e300, false}};
+  for (const auto & [period, expected] : periods) {
     EXPECT_EQ(valid(Parameters().set("safety.heartbeat.period", period)), expected) << period;
+  }
+
+  const std::vector<std::pair<double, bool>> factors {
+    {1.0, false}, {0.5, false}, {0.0, false}, {-2.0, false}, {kNaN, false}, {kInf, false},
+    {1.01, true}, {2.0, true}, {1000.0, true}, {1000.5, false}};
+  for (const auto & [factor, expected] : factors) {
+    EXPECT_EQ(
+      valid(Parameters().set("safety.rt_monitor.max_period_factor", factor)), expected) << factor;
+  }
+
+  // CROM looks back at 64 cycles at most.
+  const std::vector<std::pair<int, bool>> late_cycles {
+    {0, false}, {-1, false}, {1, true}, {10, true}, {64, true}, {65, false}, {1000000, false}};
+  for (const auto & [cycles, expected] : late_cycles) {
+    EXPECT_EQ(
+      valid(Parameters().set("safety.rt_monitor.max_late_cycles", cycles)), expected) << cycles;
+  }
+
+  struct Window
+  {
+    int max_late_cycles;
+    int window;
+    bool valid;
+  };
+  // 0: as many as max_late_cycles (in a row); otherwise no fewer, and 64 at most.
+  for (const auto & [cycles, window, expected] : std::vector<Window> {
+    {10, 0, true}, {10, 10, true}, {10, 11, true}, {10, 64, true}, {10, 65, false},
+    {10, 9, false}, {10, 1, false}, {10, -1, false}, {1, 1, true}, {64, 64, true},
+    {64, 63, false}, {3, 5, true}})
+  {
+    EXPECT_EQ(
+      valid(
+        Parameters().set("safety.rt_monitor.max_late_cycles", cycles)
+        .set("safety.rt_monitor.window", window)), expected) << cycles << " in " << window;
+  }
+}
+
+TEST_F(SafetyModuleTest, EachInvalidRtMonitorParameterSaysWhatItAdmits)
+{
+  easynav::testing::LogCapture log;
+  EXPECT_FALSE(
+    valid(
+      Parameters().set("safety.heartbeat.period", 90000.0)
+      .set("safety.rt_monitor.max_period_factor", 1.0)
+      .set("safety.rt_monitor.max_late_cycles", 65).set("safety.rt_monitor.window", 3)));
+  for (const std::string said : {
+    "safety.heartbeat.period = 90000.000000 (at most a day)",
+    "safety.rt_monitor.max_period_factor = 1.000000 (> 1, at most 1000)",
+    "safety.rt_monitor.max_late_cycles = 65 (from 1 to 64)",
+    "safety.rt_monitor.window = 3 (0: as many as max_late_cycles; or from max_late_cycles "
+    "to 64)"})
+  {
+    EXPECT_EQ(log.count({"Invalid parameter: " + said}, "ERROR"), 1u) << said;
   }
 }
 
@@ -791,4 +857,913 @@ TEST_F(SafetyModuleTest, AParameterOfAnotherTypeIsInvalidNotFatal)
   EXPECT_FALSE(valid(Parameters().set("safety.plc_limits.max_linear_vel", "fast")));
   EXPECT_EQ(log.count({"Invalid parameter: safety.mode ("}, "ERROR"), 1u);
   EXPECT_EQ(log.count({"Invalid parameter: safety.plc_limits.max_linear_vel ("}, "ERROR"), 1u);
+}
+
+// ─── What runs in the real-time loop: the age of the robot pose, the heartbeat ───────────────
+
+namespace
+{
+
+// An instant of the domain to count from: any will do, the supervisor only compares.
+const crom::Time kStart = crom::Time::from_nanoseconds(1'000'000'000'000);
+
+crom::Duration ns(std::int64_t n) {return crom::Duration::from_nanoseconds(n);}
+
+// A supervisor that checked a SystemNode-like node, and the navigation state it works on,
+// with the views of who writes there: the system (the supervisor) and the localizer.
+struct Supervised
+{
+  explicit Supervised(const Parameters & parameters = {})
+  : node("system_node", "/", parameters.arguments()), valid(supervisor.check_system(node))
+  {
+    if (valid) {
+      supervisor.on_configured({{"system_node", &node}}, system);
+      supervisor.on_activate();
+    }
+  }
+
+  // The first stage of a real-time cycle at `now`.
+  void cycle(crom::Time now)
+  {
+    system.begin_cycle();
+    supervisor.cycle_rt(system, now);
+  }
+
+  // The real-time loop ended: why, and what CROM counted of it. What the supervisor answers.
+  std::string ended(
+    crom::Stop stop, std::uint64_t late = 0, std::uint64_t skipped = 0, std::uint64_t steps = 100)
+  {
+    crom::RunReport rt;
+    rt.stop = stop;
+    rt.steps = steps;
+    rt.deadline_misses = late;
+    rt.skipped = skipped;
+    system.begin_cycle();
+    return supervisor.on_rt_loop_ended(system, rt);
+  }
+
+  // The localizer leaves a pose stamped `stamp`.
+  void pose(crom::Time stamp, const Odometry & at = Odometry())
+  {
+    Odometry odom = at;
+    odom.header.stamp = easynav::to_stamp(stamp);
+    localizer.set("robot_pose", odom);
+  }
+
+  // A cycle at `now` with a pose `age` old.
+  void cycle_with_pose(crom::Time now, crom::Duration age)
+  {
+    pose(now - age);
+    cycle(now);
+  }
+
+  std::optional<DiagnosticStatus> diagnostic(const std::string & name)
+  {
+    reader.begin_cycle();
+    if (!reader.has("diagnostics." + name)) {return std::nullopt;}
+    return reader.get<DiagnosticStatus>("diagnostics." + name);
+  }
+
+  // Whether motion is inhibited; nothing while nobody said.
+  std::optional<bool> inhibited()
+  {
+    reader.begin_cycle();
+    if (!reader.has(easynav::kInhibitMotionKey)) {return std::nullopt;}
+    return reader.get<bool>(easynav::kInhibitMotionKey);
+  }
+
+  bool in_diagnostics(const std::string & name)
+  {
+    reader.begin_cycle();
+    const auto keys = reader.get_group_keys("diagnostics");
+    return std::find(keys.begin(), keys.end(), "diagnostics." + name) != keys.end();
+  }
+
+  crom::Component node;
+  SafetySupervisor supervisor;
+  NavState state;
+  NavState system {state.view("system_node")};
+  NavState localizer {state.view("localizer_node")};
+  NavState reader {state.view("test")};
+  bool valid;
+};
+
+// Who listens to the heartbeat: every one it was sent since it last listened, in order (the
+// last ones are kept for it: sixteen at least).
+struct Plc
+{
+  std::vector<Heartbeat> & listen()
+  {
+    in.drain([this](const Heartbeat & beat, const crom::SampleInfo &) {beats.push_back(beat);});
+    return beats;
+  }
+
+  crom::Component node {"plc", "/", Parameters().arguments()};
+  crom::In<Heartbeat> in {node.connect_in<Heartbeat>("/easynav_heartbeat")};
+  std::vector<Heartbeat> beats;
+};
+
+// Runs `step` as a stage of a real-time loop of `hz`, every `period`, for `cycles` cycles
+// of the loop: as SystemNode runs the heartbeat.
+template<typename Step>
+crom::SequenceReport in_a_loop(
+  crom::Component & node, double hz, std::uint64_t cycles, std::chrono::nanoseconds period,
+  Step && step)
+{
+  auto schedule = crom::Schedule::hz(hz);
+  schedule.max_cycles(cycles).handle_signals(false);
+  crom::Loop rt("rt", schedule);
+  rt.add(node, step).cycle("heartbeat").every(period);
+  return crom::run(
+    node, {}, {&rt}, crom::State::Active, [](crom::Transition) {return true;}).loops.at(0);
+}
+
+}  // namespace
+
+TEST_F(SafetyModuleTest, HeartbeatIsPublishedAtItsPeriodFromTheRtCycle)
+{
+  Supervised s(Parameters().set("safety.heartbeat.period", 0.05));
+  ASSERT_TRUE(s.valid);
+  ASSERT_TRUE(s.supervisor.heartbeat_period().has_value());
+  EXPECT_EQ(*s.supervisor.heartbeat_period(), 50ms) << "the rate of its stage";
+  Plc plc;
+  EXPECT_EQ(s.node.topic_watch("/easynav_heartbeat").look().writers, 1u);
+
+  // 1 s of 200 Hz cycles: a heartbeat every 50 ms, the first one right away.
+  const auto start = std::chrono::steady_clock::now();
+  const auto report = in_a_loop(
+    s.node, 200.0, 200, *s.supervisor.heartbeat_period(),
+    [&](crom::Cycle & cycle) {
+      s.supervisor.beat(cycle.now());
+      plc.listen();
+    });
+  const double seconds =
+    std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  const auto & received = plc.listen();
+  // (On a loaded machine cycles are skipped, never the instants of the heartbeat.)
+  const auto expected = static_cast<std::size_t>(seconds / 0.05);
+  EXPECT_EQ(report.stages.at(0).steps, received.size());
+  EXPECT_GE(received.size(), 20u);
+  EXPECT_LE(received.size(), expected + 1);
+  for (std::size_t i = 0; i < received.size(); ++i) {
+    EXPECT_EQ(received[i].sequence, i + 1) << "consecutive, no gaps";
+    EXPECT_EQ(received[i].rt_status, Heartbeat::RT_OK);
+    EXPECT_EQ(received[i].late_cycles, 0u);
+    EXPECT_FALSE(received[i].safety_mode);
+    EXPECT_EQ(received[i].configuration_hash, s.supervisor.get_configuration_hash());
+    EXPECT_EQ(received[i].configuration_hash.size(), 64u);
+    if (i > 0) {
+      const auto gap = easynav::to_time(received[i].header.stamp) -
+        easynav::to_time(received[i - 1].header.stamp);
+      EXPECT_GE(gap, ns(45'000'000)) << "stamped with the time of its cycle: " << i;
+    }
+  }
+}
+
+TEST_F(SafetyModuleTest, NoHeartbeatIfItsPeriodIsZero)
+{
+  Supervised s;
+  ASSERT_TRUE(s.valid);
+  EXPECT_FALSE(s.supervisor.heartbeat_period().has_value()) << "no stage for it";
+  EXPECT_EQ(s.node.topic_watch("/easynav_heartbeat").look().writers, 0u);
+  Plc plc;
+  // Asked all the same, it does nothing.
+  s.supervisor.beat(kStart);
+  s.supervisor.beat(kStart + ns(1));
+  EXPECT_TRUE(plc.listen().empty());
+}
+
+// (Official: the QoS of the publisher promised a deadline of two periods.)
+TEST_F(SafetyModuleTest, AHeartbeatIsGoodForTwoPeriods)
+{
+  Supervised s(Parameters().set("safety.heartbeat.period", 0.05));
+  ASSERT_TRUE(s.valid);
+  crom::Component plc("plc", "/", Parameters().arguments());
+  auto in = plc.connect_in<Heartbeat>("/easynav_heartbeat");
+  EXPECT_EQ(in.get(), nullptr) << "none yet";
+
+  s.supervisor.beat(kStart);
+  const auto sent = std::chrono::steady_clock::now();
+  const Heartbeat * beat = in.get();
+  if (std::chrono::steady_clock::now() - sent < 90ms) {
+    ASSERT_NE(beat, nullptr);
+    EXPECT_EQ(beat->sequence, 1u);
+  }
+  // Nobody says another: who reads it has none any more.
+  std::this_thread::sleep_for(120ms);
+  EXPECT_EQ(in.get(), nullptr) << "older than two periods";
+
+  s.supervisor.beat(kStart + ns(1));
+  if (const Heartbeat * again = in.get()) {
+    EXPECT_EQ(again->sequence, 2u);
+  }
+}
+
+TEST_F(SafetyModuleTest, AReaderThatLooksNowAndThenFindsNoGapInTheLastHeartbeats)
+{
+  Supervised s(Parameters().set("safety.heartbeat.period", 30.0));
+  ASSERT_TRUE(s.valid);
+  Plc plc;
+  crom::Time now = kStart;
+  for (int i = 0; i < 10; ++i) {
+    s.supervisor.beat(now = now + ns(1));
+  }
+  ASSERT_EQ(plc.listen().size(), 10u);
+  for (std::size_t i = 0; i < 10; ++i) {
+    EXPECT_EQ(plc.beats[i].sequence, i + 1);
+  }
+  // It looks again much later: the last one and (at least) the sixteen before it, in order.
+  plc.beats.clear();
+  for (int i = 0; i < 40; ++i) {
+    s.supervisor.beat(now = now + ns(1));
+  }
+  const auto found = plc.listen().size();
+  ASSERT_GE(found, 17u);
+  EXPECT_EQ(plc.beats.back().sequence, 50u);
+  for (std::size_t i = 1; i < found; ++i) {
+    EXPECT_EQ(plc.beats[i].sequence, plc.beats[i - 1].sequence + 1) << "no gap";
+  }
+  EXPECT_EQ(plc.listen().size(), found) << "nothing new, nothing again";
+}
+
+TEST_F(SafetyModuleTest, TheHeartbeatFollowsEveryConfigure)
+{
+  Supervised s(Parameters().set("safety.heartbeat.period", 30.0));
+  ASSERT_TRUE(s.valid);
+  Plc plc;
+  s.supervisor.beat(kStart);
+  const auto first_hash = s.supervisor.get_configuration_hash();
+
+  // Turned off: nothing more, and no stage for it.
+  s.node.param("safety.heartbeat.period", 0.0).set(0.0);
+  ASSERT_TRUE(s.supervisor.check_system(s.node));
+  s.supervisor.on_configured({{"system_node", &s.node}}, s.system);
+  s.supervisor.on_activate();
+  EXPECT_FALSE(s.supervisor.heartbeat_period().has_value());
+  s.supervisor.beat(kStart + ns(1));
+
+  // On again with another period: it goes on counting, with the new fingerprint.
+  s.node.param("safety.heartbeat.period", 0.0).set(25.0);
+  ASSERT_TRUE(s.supervisor.check_system(s.node));
+  s.supervisor.on_configured({{"system_node", &s.node}}, s.system);
+  s.supervisor.on_activate();
+  ASSERT_TRUE(s.supervisor.heartbeat_period().has_value());
+  EXPECT_EQ(*s.supervisor.heartbeat_period(), 25s);
+  s.supervisor.beat(kStart + ns(2));
+
+  const auto & received = plc.listen();
+  ASSERT_EQ(received.size(), 2u);
+  EXPECT_EQ(received[0].sequence, 1u);
+  EXPECT_EQ(received[0].configuration_hash, first_hash);
+  EXPECT_EQ(received[1].sequence, 2u) << "a gap would mean lost heartbeats";
+  EXPECT_NE(received[1].configuration_hash, first_hash);
+  EXPECT_EQ(received[1].configuration_hash, s.supervisor.get_configuration_hash());
+  EXPECT_EQ(easynav::to_time(received[1].header.stamp), kStart + ns(2));
+}
+
+TEST_F(SafetyModuleTest, AnInvalidHeartbeatPeriodLeavesNoHeartbeat)
+{
+  for (const double period : {-0.1, kInf, 90000.0}) {
+    Supervised s(Parameters().set("safety.heartbeat.period", period));
+    EXPECT_FALSE(s.valid) << period;
+    EXPECT_FALSE(s.supervisor.heartbeat_period().has_value()) << period;
+    EXPECT_NO_THROW(s.supervisor.beat(kStart)) << period;
+  }
+}
+
+// ─── Late real-time cycles: CROM counts them and reacts, the supervisor tells ────────────────
+
+TEST_F(SafetyModuleTest, TheRtDeadlineAndTheReactionAreWhatTheParametersSay)
+{
+  {
+    Supervised s;
+    ASSERT_TRUE(s.valid);
+    EXPECT_EQ(s.supervisor.rt_deadline(5ms), 10ms) << "two periods by default";
+    EXPECT_EQ(s.supervisor.max_late_cycles(), 10u);
+    EXPECT_EQ(s.supervisor.late_cycles_window(), 10u) << "in a row by default";
+  }
+  struct Case
+  {
+    double factor;
+    int max_late_cycles;
+    int window;
+    std::chrono::nanoseconds deadline_of_10ms;
+    std::uint32_t expected_window;
+  };
+  for (const auto & c : std::vector<Case> {
+    {1.5, 1, 0, 15ms, 1}, {3.0, 3, 0, 30ms, 3}, {2.0, 3, 5, 20ms, 5}, {1.01, 64, 0, 10100us, 64},
+    {1000.0, 1, 64, 10s, 64}, {2.5, 7, 7, 25ms, 7}})
+  {
+    Supervised s(
+      Parameters().set("safety.rt_monitor.max_period_factor", c.factor)
+      .set("safety.rt_monitor.max_late_cycles", c.max_late_cycles)
+      .set("safety.rt_monitor.window", c.window));
+    ASSERT_TRUE(s.valid) << c.factor;
+    EXPECT_EQ(s.supervisor.rt_deadline(10ms), c.deadline_of_10ms) << c.factor;
+    EXPECT_EQ(s.supervisor.max_late_cycles(), static_cast<std::uint32_t>(c.max_late_cycles));
+    EXPECT_EQ(s.supervisor.late_cycles_window(), c.expected_window);
+    // CROM takes them as they are.
+    auto schedule = crom::Schedule::hz(100.0);
+    EXPECT_NO_THROW(
+      schedule.deadline(s.supervisor.rt_deadline(schedule.period()))
+      .on_miss(
+        crom::Miss::Stop, s.supervisor.max_late_cycles(), s.supervisor.late_cycles_window()));
+  }
+  // Refused, they still leave something CROM takes: nothing throws later.
+  Supervised bad(
+    Parameters().set("safety.rt_monitor.max_period_factor", -1.0)
+    .set("safety.rt_monitor.max_late_cycles", 100).set("safety.rt_monitor.window", 200));
+  EXPECT_FALSE(bad.valid);
+  auto schedule = crom::Schedule::hz(100.0);
+  EXPECT_NO_THROW(
+    schedule.deadline(bad.supervisor.rt_deadline(schedule.period()))
+    .on_miss(
+      crom::Miss::Stop, bad.supervisor.max_late_cycles(), bad.supervisor.late_cycles_window()));
+  EXPECT_EQ(bad.supervisor.rt_deadline(10ms), 20ms);
+}
+
+// The reaction of CROM for real: a loop with the deadline and the reaction the supervisor
+// gives ends when its cycles are late, and the supervisor tells why EasyNav must stop.
+TEST_F(SafetyModuleTest, ALoopWithItsDeadlineAndReactionEndsWhenItsCyclesAreLate)
+{
+  Supervised s(
+    Parameters().set("safety.rt_monitor.max_late_cycles", 2)
+    .set("safety.rt_monitor.max_period_factor", 2.0));
+  ASSERT_TRUE(s.valid);
+  // 20 Hz: late above 100 ms, so that the load of the machine never makes a cycle late.
+  const auto run = [&](std::chrono::milliseconds blocked_from_the_tenth, std::uint64_t cycles) {
+      auto schedule = crom::Schedule::hz(20.0);
+      schedule.max_cycles(cycles).handle_signals(false)
+      .deadline(s.supervisor.rt_deadline(schedule.period()))
+      .on_miss(
+        crom::Miss::Stop, s.supervisor.max_late_cycles(), s.supervisor.late_cycles_window());
+      crom::Loop rt("rt", schedule);
+      crom::Component looper("looper", "/", Parameters().arguments());
+      rt.add(
+        looper, [&](crom::Cycle & cycle) {
+          if (cycle.number() >= 10) {std::this_thread::sleep_for(blocked_from_the_tenth);}
+        })
+      .cycle("work");
+      return crom::run(
+        looper, {}, {&rt}, crom::State::Active, [](crom::Transition) {return true;}).loops.at(0);
+    };
+
+  // On time: it runs to its end, and there is nothing to tell.
+  {
+    const auto report = run(0ms, 20);
+    EXPECT_EQ(report.whole.stop, crom::Stop::MaxCycles);
+    EXPECT_EQ(report.whole.deadline_misses, 0u);
+    s.system.begin_cycle();
+    EXPECT_EQ(s.supervisor.on_rt_loop_ended(s.system, report.whole), "");
+    EXPECT_FALSE(s.diagnostic("rt_cycle"));
+  }
+
+  // Every cycle from the tenth takes three periods: two in a row, and CROM ends it.
+  const auto report = run(150ms, 1000);
+  EXPECT_EQ(report.whole.stop, crom::Stop::DeadlineMissed);
+  EXPECT_EQ(report.whole.steps, 11u) << "the tenth and the eleventh were late";
+  EXPECT_EQ(report.whole.deadline_misses, 2u);
+  EXPECT_GE(report.whole.skipped, 2u);
+  s.system.begin_cycle();
+  const auto failure = s.supervisor.on_rt_loop_ended(s.system, report.whole);
+  EXPECT_NE(failure.find("2 of the last 2 real-time cycles ended late"), std::string::npos) <<
+    failure;
+  ASSERT_TRUE(s.diagnostic("rt_cycle"));
+  EXPECT_EQ(s.diagnostic("rt_cycle")->level, DiagnosticStatus::ERROR);
+}
+
+// CROM says the late cycles itself while the loop runs, now and then: the supervisor says
+// them once, when it ends, and nothing of a loop that was on time.
+TEST_F(SafetyModuleTest, RtLogsDoNotFollowEverySingleLateCycle)
+{
+  Supervised s(Parameters().set("safety.rt_monitor.max_late_cycles", 3));
+  ASSERT_TRUE(s.valid);
+  easynav::testing::LogCapture log;
+  const auto said = [&] {return log.count({"eal-time cycles"}, "");};
+
+  EXPECT_EQ(s.ended(crom::Stop::Shutdown), "");
+  EXPECT_EQ(s.ended(crom::Stop::MaxCycles, 0, 12), "") << "slower, but none late";
+  EXPECT_EQ(said(), 0u) << "nothing to log while all is fine";
+
+  // A run with twenty late cycles, none in a row: one line for all of them.
+  EXPECT_EQ(s.ended(crom::Stop::Shutdown, 20, 40, 500), "");
+  EXPECT_EQ(said(), 1u);
+  EXPECT_EQ(
+    log.count(
+      {"Real-time cycles ended late, more than 2 periods after starting (20 late and 40 "
+        "skipped of 500 in this run)"}, "WARN"), 1u);
+
+  // The next run is on time: said once, and no more while it stays so.
+  EXPECT_EQ(s.ended(crom::Stop::Shutdown), "");
+  EXPECT_EQ(s.ended(crom::Stop::Shutdown), "");
+  EXPECT_EQ(s.ended(crom::Stop::Together, 0, 3), "");
+  EXPECT_EQ(log.count({"Real-time cycles on time"}, "INFO"), 1u);
+  EXPECT_EQ(said(), 2u);
+
+  // They stop EasyNav: an ERROR, once.
+  EXPECT_FALSE(s.ended(crom::Stop::DeadlineMissed, 24, 4).empty());
+  EXPECT_EQ(log.count({"3 of the last 3 real-time cycles ended late"}, "ERROR"), 1u);
+  EXPECT_EQ(said(), 3u);
+}
+
+// (Official: the diagnostic followed RtMonitor cycle by cycle. CROM counts the cycles now,
+// and gives a program what it counted when the loop ends.)
+TEST_F(SafetyModuleTest, RtDiagnosticFollowsTheMonitorOutsideSafetyMode)
+{
+  Supervised s(Parameters().set("safety.rt_monitor.max_late_cycles", 3));
+  ASSERT_TRUE(s.valid);
+  EXPECT_EQ(s.supervisor.rt_status(), nullptr);
+  EXPECT_EQ(s.ended(crom::Stop::Shutdown), "");
+  EXPECT_EQ(s.ended(crom::Stop::MaxCycles, 0, 7), "");
+  EXPECT_FALSE(s.diagnostic("rt_cycle")) << "nothing to report while all is fine";
+  EXPECT_FALSE(s.in_diagnostics("rt_cycle"));
+  EXPECT_EQ(s.supervisor.rt_status(), nullptr);
+
+  // One cycle of the run ended late.
+  EXPECT_EQ(s.ended(crom::Stop::Shutdown, 1, 2, 300), "") << "only reported";
+  auto status = s.diagnostic("rt_cycle");
+  ASSERT_TRUE(status);
+  EXPECT_EQ(status->level, DiagnosticStatus::WARN);
+  EXPECT_EQ(status->name, "rt_cycle");
+  EXPECT_EQ(status->hardware_id, "system_node");
+  EXPECT_EQ(
+    status->message,
+    "Real-time cycles ended late, more than 2 periods after starting (1 late and 2 skipped of "
+    "300 in this run)");
+  ASSERT_EQ(status->values.size(), 2u);
+  EXPECT_EQ(status->values[0].key, "late_cycles");
+  EXPECT_EQ(status->values[0].value, "1");
+  EXPECT_EQ(status->values[1].key, "skipped_cycles");
+  EXPECT_EQ(status->values[1].value, "2");
+  EXPECT_TRUE(s.in_diagnostics("rt_cycle"));
+  ASSERT_NE(s.supervisor.rt_status(), nullptr);
+  EXPECT_EQ(*s.supervisor.rt_status(), *status) << "what goes on 'diagnostics' too";
+
+  // Many more, far beyond what would stop it in safety mode: still a WARN, only reported.
+  EXPECT_EQ(s.ended(crom::Stop::Shutdown, 40, 90, 1000), "");
+  status = s.diagnostic("rt_cycle");
+  EXPECT_EQ(status->level, DiagnosticStatus::WARN) <<
+    "a WARN: outside safety mode EasyNav goes on";
+  EXPECT_NE(status->message.find("(40 late and 90 skipped of 1000 in this run)"),
+    std::string::npos) << status->message;
+  EXPECT_EQ(status->values[0].value, "40");
+
+  // A run on time: said, once.
+  const auto written = s.reader.changes("diagnostics.rt_cycle");
+  EXPECT_EQ(s.ended(crom::Stop::Shutdown), "");
+  status = s.diagnostic("rt_cycle");
+  EXPECT_EQ(status->level, DiagnosticStatus::OK);
+  EXPECT_EQ(status->message, "Real-time cycles on time");
+  EXPECT_EQ(status->values[0].value, "0");
+  EXPECT_EQ(s.reader.changes("diagnostics.rt_cycle"), written + 1);
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_EQ(s.ended(crom::Stop::Shutdown, 0, i), "");
+  }
+  s.reader.begin_cycle();
+  EXPECT_EQ(s.reader.changes("diagnostics.rt_cycle"), written + 1) << "not written again";
+
+  // And late again.
+  EXPECT_EQ(s.ended(crom::Stop::Shutdown, 2), "");
+  EXPECT_EQ(s.diagnostic("rt_cycle")->level, DiagnosticStatus::WARN);
+}
+
+TEST_F(SafetyModuleTest, TooManyLateRtCyclesStopEasyNavInSafetyMode)
+{
+  if (!real_time()) {
+    GTEST_SKIP() << "the safety mode needs real-time scheduling, not allowed here";
+  }
+  Supervised s(safe().set("safety.rt_monitor.max_late_cycles", 2));
+  ASSERT_TRUE(s.valid);
+  easynav::testing::LogCapture log;
+
+  // Whatever else ends the loop does not stop EasyNav: one late cycle is tolerated.
+  for (const auto stop : {crom::Stop::Step, crom::Stop::Shutdown, crom::Stop::MaxCycles,
+      crom::Stop::Finalized, crom::Stop::Stale, crom::Stop::Together, crom::Stop::DaemonLost,
+      crom::Stop::Allocated})
+  {
+    EXPECT_EQ(s.ended(stop, 1), "") << static_cast<int>(stop);
+    EXPECT_EQ(s.diagnostic("rt_cycle")->level, DiagnosticStatus::WARN);
+  }
+
+  // CROM ended it for its late cycles: EasyNav must stop, and why.
+  const auto failure = s.ended(crom::Stop::DeadlineMissed, 2, 5, 40);
+  EXPECT_EQ(
+    failure,
+    "[safety.mode] 2 of the last 2 real-time cycles ended late, more than 2 periods after "
+    "starting (2 late and 5 skipped of 40 in this run)");
+  EXPECT_NE(failure.find("late"), std::string::npos);
+  const auto status = s.diagnostic("rt_cycle");
+  ASSERT_TRUE(status);
+  EXPECT_EQ(status->level, DiagnosticStatus::ERROR);
+  EXPECT_EQ(status->hardware_id, "system_node");
+  EXPECT_EQ("[safety.mode] " + status->message, failure);
+  EXPECT_EQ(status->values[0].value, "2");
+  EXPECT_EQ(status->values[1].value, "5");
+  EXPECT_TRUE(s.in_diagnostics("rt_cycle"));
+  EXPECT_EQ(log.count({"2 of the last 2 real-time cycles ended late"}, "ERROR"), 1u);
+
+  // Started again (e.g. after a restart), a run on time says it is over.
+  s.supervisor.on_activate();
+  EXPECT_EQ(s.ended(crom::Stop::Shutdown), "");
+  EXPECT_EQ(s.diagnostic("rt_cycle")->level, DiagnosticStatus::OK);
+  // And it stops again as many times as it happens.
+  EXPECT_FALSE(s.ended(crom::Stop::DeadlineMissed, 2).empty());
+  EXPECT_EQ(s.diagnostic("rt_cycle")->level, DiagnosticStatus::ERROR);
+}
+
+TEST_F(SafetyModuleTest, ALoopEndedByItsLateCyclesIsToldInAnyMode)
+{
+  // Outside safety mode CROM is not asked to stop; were it to, it is still said, plainly.
+  Supervised s(
+    Parameters().set("safety.rt_monitor.max_late_cycles", 4).set("safety.rt_monitor.window", 9)
+    .set("safety.rt_monitor.max_period_factor", 1.5));
+  ASSERT_TRUE(s.valid);
+  EXPECT_EQ(
+    s.ended(crom::Stop::DeadlineMissed, 12, 0, 30),
+    "4 of the last 9 real-time cycles ended late, more than 1.5 periods after starting "
+    "(12 late and 0 skipped of 30 in this run)");
+  EXPECT_EQ(s.diagnostic("rt_cycle")->level, DiagnosticStatus::ERROR);
+}
+
+// (Official: TheHeartbeatCarriesTheRtStatus. While its loop runs CROM gives a step nothing
+// of what it counts: the heartbeat says on time, and stops when the late cycles stop EasyNav.)
+TEST_F(SafetyModuleTest, TheHeartbeatSaysOnTimeWhileItsLoopRuns)
+{
+  // (A period long enough for every heartbeat to be still good when the test reads them.)
+  Supervised s(
+    Parameters().set("safety.heartbeat.period", 30.0)
+    .set("safety.rt_monitor.max_late_cycles", 2));
+  ASSERT_TRUE(s.valid);
+  Plc plc;
+  crom::Time now = kStart;
+  const auto beat = [&] {s.supervisor.beat(now = now + ns(1'000'000));};
+
+  beat();
+  // A run that had late cycles, and one they stopped: nothing of it in the next heartbeats.
+  EXPECT_EQ(s.ended(crom::Stop::Shutdown, 3), "");
+  beat();
+  EXPECT_FALSE(s.ended(crom::Stop::DeadlineMissed, 5).empty());
+  s.supervisor.on_activate();
+  beat();
+
+  const auto & received = plc.listen();
+  ASSERT_EQ(received.size(), 3u);
+  for (std::size_t i = 0; i < received.size(); ++i) {
+    EXPECT_EQ(received[i].sequence, i + 1);
+    EXPECT_EQ(received[i].rt_status, Heartbeat::RT_OK) << i;
+    EXPECT_EQ(received[i].late_cycles, 0u) << i;
+    EXPECT_FALSE(received[i].safety_mode);
+  }
+}
+
+TEST_F(SafetyModuleTest, TheHeartbeatSaysTheSafetyMode)
+{
+  if (!real_time()) {
+    GTEST_SKIP() << "the safety mode needs real-time scheduling, not allowed here";
+  }
+  Supervised s(safe());
+  ASSERT_TRUE(s.valid);
+  Plc plc;
+  s.supervisor.beat(kStart);
+  const auto & received = plc.listen();
+  ASSERT_EQ(received.size(), 1u);
+  EXPECT_TRUE(received[0].safety_mode);
+  EXPECT_EQ(received[0].configuration_hash, s.supervisor.get_configuration_hash());
+  EXPECT_EQ(*s.supervisor.heartbeat_period(), 100ms);
+}
+
+// ─── The age of the robot pose ───────────────────────────────────────────────────────────────
+
+TEST_F(SafetyModuleTest, AnOldRobotPoseIsAnErrorOutsideSafetyModeButDoesNotStopTheRobot)
+{
+  Supervised s(Parameters().set("safety.max_pose_age", 0.5));
+  ASSERT_TRUE(s.valid);
+  easynav::testing::LogCapture log;
+
+  s.cycle_with_pose(kStart, 100ms);
+  EXPECT_FALSE(s.diagnostic("robot_pose")) << "nothing to report until something goes wrong";
+  EXPECT_FALSE(s.in_diagnostics("robot_pose"));
+
+  s.cycle_with_pose(kStart + ns(1), 600ms);
+  auto status = s.diagnostic("robot_pose");
+  ASSERT_TRUE(status);
+  EXPECT_EQ(status->level, DiagnosticStatus::ERROR);
+  EXPECT_EQ(status->name, "robot_pose");
+  EXPECT_EQ(status->hardware_id, "system_node");
+  EXPECT_EQ(status->message, "robot_pose is 0.6 s old (safety.max_pose_age: 0.5 s)");
+  EXPECT_TRUE(s.in_diagnostics("robot_pose"));
+  EXPECT_FALSE(s.inhibited().has_value()) << "only in safety mode";
+  EXPECT_EQ(log.count({"robot_pose is 0.6 s old"}, "ERROR"), 1u);
+
+  s.cycle_with_pose(kStart + ns(2), 0ms);
+  status = s.diagnostic("robot_pose");
+  EXPECT_EQ(status->level, DiagnosticStatus::OK);
+  EXPECT_EQ(status->message, "robot_pose up to date");
+  EXPECT_FALSE(s.inhibited().has_value());
+  EXPECT_EQ(log.count({"robot_pose up to date"}, "INFO"), 1u);
+}
+
+TEST_F(SafetyModuleTest, TheSupervisorSaysWhenWhatItReportsOfThePoseChanges)
+{
+  Supervised s(Parameters().set("safety.max_pose_age", 0.5));
+  ASSERT_TRUE(s.valid);
+  const auto changed = [&](crom::Time now, crom::Duration age) {
+      s.pose(now - age);
+      s.system.begin_cycle();
+      return s.supervisor.cycle_rt(s.system, now);
+    };
+  EXPECT_EQ(s.supervisor.pose_status(), nullptr);
+  EXPECT_FALSE(changed(kStart, 100ms));
+  EXPECT_EQ(s.supervisor.pose_status(), nullptr) << "nothing said yet";
+  EXPECT_TRUE(changed(kStart + ns(1), 600ms));
+  ASSERT_NE(s.supervisor.pose_status(), nullptr);
+  EXPECT_EQ(*s.supervisor.pose_status(), *s.diagnostic("robot_pose"));
+  EXPECT_EQ(s.supervisor.pose_status()->level, DiagnosticStatus::ERROR);
+  EXPECT_FALSE(changed(kStart + ns(2), 700ms));
+  EXPECT_FALSE(changed(kStart + ns(3), 800ms));
+  EXPECT_TRUE(changed(kStart + ns(4), 0ms));
+  EXPECT_EQ(s.supervisor.pose_status()->level, DiagnosticStatus::OK);
+  EXPECT_EQ(*s.supervisor.pose_status(), *s.diagnostic("robot_pose"));
+  EXPECT_FALSE(changed(kStart + ns(5), 0ms));
+  // Activated again: it starts over, with nothing said.
+  s.supervisor.on_activate();
+  EXPECT_EQ(s.supervisor.pose_status(), nullptr);
+  EXPECT_FALSE(changed(kStart + ns(6), 0ms));
+  EXPECT_TRUE(changed(kStart + ns(7), 10s));
+}
+
+TEST_F(SafetyModuleTest, TheRobotPoseAgeIsReportedOnlyOnChanges)
+{
+  Supervised s(Parameters().set("safety.max_pose_age", 0.5));
+  ASSERT_TRUE(s.valid);
+  easynav::testing::LogCapture log;
+  const auto changes = [&] {
+      s.reader.begin_cycle();
+      return s.reader.changes("diagnostics.robot_pose");
+    };
+
+  crom::Time now = kStart;
+  s.cycle_with_pose(now, 600ms);
+  const auto written = changes();
+  // Older and older, for many cycles: the same thing, said once.
+  for (int i = 0; i < 50; ++i) {
+    s.cycle(now = now + ns(10'000'000));
+  }
+  EXPECT_EQ(changes(), written);
+  EXPECT_EQ(
+    s.diagnostic("robot_pose")->message, "robot_pose is 0.6 s old (safety.max_pose_age: 0.5 s)");
+  EXPECT_EQ(log.count({"robot_pose is"}, "ERROR"), 1u);
+
+  s.supervisor.on_activate();  // Starts over: reported again, as it is now.
+  s.cycle(now);
+  EXPECT_EQ(changes(), written + 1);
+  EXPECT_EQ(
+    s.diagnostic("robot_pose")->message, "robot_pose is 1.1 s old (safety.max_pose_age: 0.5 s)");
+  EXPECT_EQ(log.count({"robot_pose is"}, "ERROR"), 2u);
+
+  // Usable for many cycles: said once too.
+  for (int i = 0; i < 50; ++i) {
+    s.cycle_with_pose(now = now + ns(10'000'000), 1ms);
+  }
+  EXPECT_EQ(changes(), written + 2);
+  EXPECT_EQ(log.count({"robot_pose up to date"}, "INFO"), 1u);
+
+  // Activated again with a usable pose: nothing to report.
+  s.supervisor.on_activate();
+  s.cycle_with_pose(now, 1ms);
+  EXPECT_EQ(changes(), written + 2);
+}
+
+TEST_F(SafetyModuleTest, NoRobotPoseOrNotLocalizedYetOrOffIsNotChecked)
+{
+  {
+    Supervised s(Parameters().set("safety.max_pose_age", 0.5));
+    ASSERT_TRUE(s.valid);
+    s.cycle(kStart);  // No robot_pose.
+    EXPECT_FALSE(s.diagnostic("robot_pose"));
+    s.localizer.set("robot_pose", Odometry());  // Stamp 0: not localized yet.
+    s.cycle(kStart + ns(1));
+    s.cycle(kStart + crom::Duration(std::chrono::hours(1)));
+    EXPECT_FALSE(s.diagnostic("robot_pose"));
+    EXPECT_FALSE(s.inhibited().has_value());
+    // Nor is it looked at whether it is finite: there is no pose to speak of.
+    Odometry nowhere;
+    nowhere.pose.pose.position.x = kNaN;
+    s.localizer.set("robot_pose", nowhere);
+    s.cycle(kStart + ns(2));
+    EXPECT_FALSE(s.diagnostic("robot_pose"));
+  }
+  {
+    Supervised s(Parameters().set("safety.max_pose_age", 0.0));
+    ASSERT_TRUE(s.valid);
+    s.cycle_with_pose(kStart, 10s);
+    EXPECT_FALSE(s.diagnostic("robot_pose")) << "off";
+    Odometry nowhere;
+    nowhere.pose.pose.position.x = kNaN;
+    s.pose(kStart, nowhere);
+    s.cycle(kStart);
+    EXPECT_FALSE(s.diagnostic("robot_pose")) << "off, whatever the pose";
+    EXPECT_FALSE(s.inhibited().has_value());
+  }
+}
+
+TEST_F(SafetyModuleTest, TheRobotPoseIsUsableUpToItsMaximumAgeExactly)
+{
+  Supervised s(Parameters().set("safety.max_pose_age", 0.05));
+  ASSERT_TRUE(s.valid);
+  // (age of the pose, whether it is usable)
+  const std::vector<std::pair<crom::Duration, bool>> cases {
+    {ns(0), true}, {ns(1), true}, {ns(49'999'999), true}, {ns(50'000'000), true},
+    {ns(50'000'001), false}, {ns(1'000'000'000), false},
+    {crom::Duration(std::chrono::hours(24 * 365)), false}, {ns(50'000'000), true},
+    // A pose stamped after the cycle (a localizer that extrapolates) is usable.
+    {ns(-1), true}, {ns(-1'000'000'000), true}, {ns(50'000'001), false}};
+  crom::Time now = kStart;
+  bool reported = false;
+  for (std::size_t i = 0; i < cases.size(); ++i) {
+    s.cycle_with_pose(now = now + ns(1'000'000), cases[i].first);
+    reported = reported || !cases[i].second;
+    const auto status = s.diagnostic("robot_pose");
+    ASSERT_EQ(status.has_value(), reported) << "case " << i;
+    if (status) {
+      EXPECT_EQ(status->level == DiagnosticStatus::OK, cases[i].second) << "case " << i;
+    }
+  }
+}
+
+TEST_F(SafetyModuleTest, ARobotPoseThatIsNotFiniteIsNotUsableHoweverRecent)
+{
+  using Field = std::function<double & (Odometry &)>;
+  const std::vector<Field> fields {
+    [](Odometry & o) -> double & {return o.pose.pose.position.x;},
+    [](Odometry & o) -> double & {return o.pose.pose.position.y;},
+    [](Odometry & o) -> double & {return o.pose.pose.position.z;},
+    [](Odometry & o) -> double & {return o.pose.pose.orientation.x;},
+    [](Odometry & o) -> double & {return o.pose.pose.orientation.y;},
+    [](Odometry & o) -> double & {return o.pose.pose.orientation.z;},
+    [](Odometry & o) -> double & {return o.pose.pose.orientation.w;}};
+  for (std::size_t i = 0; i < fields.size(); ++i) {
+    for (const double value : {kNaN, kInf, -kInf}) {
+      Supervised s(Parameters().set("safety.max_pose_age", 0.5));
+      ASSERT_TRUE(s.valid);
+      Odometry odom;
+      odom.pose.pose.orientation.w = 1.0;
+      s.pose(kStart, odom);
+      s.cycle(kStart);
+      ASSERT_FALSE(s.diagnostic("robot_pose")) << "a good pose first";
+
+      fields[i](odom) = value;
+      s.pose(kStart + ns(1), odom);
+      s.cycle(kStart + ns(1));
+      const auto status = s.diagnostic("robot_pose");
+      ASSERT_TRUE(status) << "field " << i << " = " << value;
+      EXPECT_EQ(status->level, DiagnosticStatus::ERROR) << "field " << i << " = " << value;
+      EXPECT_EQ(status->message, "robot_pose is not finite");
+
+      // A good one again: usable again.
+      odom = Odometry();
+      odom.pose.pose.orientation.w = 1.0;
+      s.pose(kStart + ns(2), odom);
+      s.cycle(kStart + ns(2));
+      EXPECT_EQ(s.diagnostic("robot_pose")->level, DiagnosticStatus::OK);
+    }
+  }
+  // What is not the pose itself (twist, covariance) is not looked at.
+  Supervised s(Parameters().set("safety.max_pose_age", 0.5));
+  Odometry odom;
+  odom.twist.twist.linear.x = kNaN;
+  odom.pose.covariance[0] = kInf;
+  s.pose(kStart, odom);
+  s.cycle(kStart);
+  EXPECT_FALSE(s.diagnostic("robot_pose"));
+}
+
+TEST_F(SafetyModuleTest, OldThenFreshThenOldIsToldEachTime)
+{
+  Supervised s(Parameters().set("safety.max_pose_age", 0.2));
+  ASSERT_TRUE(s.valid);
+  easynav::testing::LogCapture log;
+  crom::Time now = kStart;
+  const auto level = [&] {return s.diagnostic("robot_pose")->level;};
+  for (int round = 1; round <= 3; ++round) {
+    // The localizer stops: its last pose grows old.
+    s.pose(now);
+    for (int i = 0; i < 30; ++i) {
+      s.cycle(now = now + ns(10'000'000));
+      if (round > 1 || i >= 20) {
+        ASSERT_TRUE(s.diagnostic("robot_pose")) << round << ", " << i;
+        EXPECT_EQ(level(), i >= 20 ? DiagnosticStatus::ERROR : DiagnosticStatus::OK) <<
+          round << ", " << i;
+      } else {
+        EXPECT_FALSE(s.diagnostic("robot_pose")) << i;
+      }
+    }
+    EXPECT_EQ(log.count({"robot_pose is 0.21 s old"}, "ERROR"), static_cast<std::size_t>(round));
+    // And it is back.
+    for (int i = 0; i < 10; ++i) {
+      s.cycle_with_pose(now = now + ns(10'000'000), 0ms);
+      EXPECT_EQ(level(), DiagnosticStatus::OK);
+    }
+    EXPECT_EQ(
+      log.count({"robot_pose up to date"}, "INFO"), static_cast<std::size_t>(round));
+  }
+  EXPECT_FALSE(s.inhibited().has_value()) << "never, outside safety mode";
+}
+
+TEST_F(SafetyModuleTest, AnOldRobotPoseInhibitsMotionInSafetyMode)
+{
+  if (!real_time()) {
+    GTEST_SKIP() << "the safety mode needs real-time scheduling, not allowed here";
+  }
+  Supervised s(safe().set("safety.max_pose_age", 0.5));
+  ASSERT_TRUE(s.valid);
+
+  // Said from the first cycle, also before there is a pose: nobody is left to guess.
+  s.cycle(kStart);
+  ASSERT_TRUE(s.inhibited().has_value());
+  EXPECT_FALSE(*s.inhibited());
+
+  s.cycle_with_pose(kStart + ns(1), 100ms);
+  EXPECT_FALSE(*s.inhibited());
+
+  s.cycle_with_pose(kStart + ns(2), 600ms);
+  EXPECT_TRUE(*s.inhibited()) << "EasyNav keeps running, and the robot brakes";
+  EXPECT_EQ(
+    s.diagnostic("robot_pose")->message,
+    "robot_pose is 0.6 s old (safety.max_pose_age: 0.5 s): motion inhibited");
+
+  s.cycle_with_pose(kStart + ns(3), 0ms);
+  EXPECT_FALSE(*s.inhibited());
+  EXPECT_EQ(s.diagnostic("robot_pose")->level, DiagnosticStatus::OK);
+
+  // Not finite is not usable either.
+  Odometry nowhere;
+  nowhere.pose.pose.position.y = kNaN;
+  s.pose(kStart + ns(4), nowhere);
+  s.cycle(kStart + ns(4));
+  EXPECT_TRUE(*s.inhibited());
+  EXPECT_EQ(s.diagnostic("robot_pose")->message, "robot_pose is not finite: motion inhibited");
+  s.cycle_with_pose(kStart + ns(5), 0ms);
+  EXPECT_FALSE(*s.inhibited());
+}
+
+TEST_F(SafetyModuleTest, MotionIsInhibitedForAsLongAsThePoseIsOldAndWrittenOnlyWhenItChanges)
+{
+  if (!real_time()) {
+    GTEST_SKIP() << "the safety mode needs real-time scheduling, not allowed here";
+  }
+  Supervised s(safe().set("safety.max_pose_age", 0.2));
+  ASSERT_TRUE(s.valid);
+  const auto changes = [&] {
+      s.reader.begin_cycle();
+      return s.reader.changes(easynav::kInhibitMotionKey);
+    };
+  crom::Time now = kStart;
+  s.pose(now);
+  std::uint64_t expected = 0;
+  for (int round = 0; round < 3; ++round) {
+    for (int i = 1; i <= 40; ++i) {
+      s.cycle(now = now + ns(10'000'000));
+      EXPECT_EQ(*s.inhibited(), i > 20) << round << ", " << i;
+    }
+    s.pose(now);
+    s.cycle(now);
+    EXPECT_FALSE(*s.inhibited());
+    // false (first round only), true, false.
+    expected += round == 0 ? 3 : 2;
+    EXPECT_EQ(changes(), expected) << round;
+  }
+}
+
+TEST_F(SafetyModuleTest, MotionIsNotLeftInhibitedWhenThePoseIsNotCheckedAnyMore)
+{
+  if (!real_time()) {
+    GTEST_SKIP() << "the safety mode needs real-time scheduling, not allowed here";
+  }
+  Supervised s(safe().set("safety.max_pose_age", 0.5));
+  ASSERT_TRUE(s.valid);
+  s.cycle_with_pose(kStart, 10s);
+  ASSERT_TRUE(*s.inhibited());
+
+  // Configured again with the check off: what it inhibited is released.
+  s.node.param("safety.max_pose_age", 1.0).set(0.0);
+  ASSERT_TRUE(s.supervisor.check_system(s.node));
+  s.supervisor.on_activate();
+  s.cycle(kStart + ns(1));
+  EXPECT_FALSE(*s.inhibited());
+
+  // On again, old again; then out of safety mode: released too, and only an ERROR.
+  s.node.param("safety.max_pose_age", 1.0).set(0.5);
+  ASSERT_TRUE(s.supervisor.check_system(s.node));
+  s.supervisor.on_activate();
+  s.cycle(kStart + ns(2));
+  ASSERT_TRUE(*s.inhibited());
+  s.node.param("safety.mode", true).set(false);
+  ASSERT_TRUE(s.supervisor.check_system(s.node));
+  s.supervisor.on_activate();
+  s.cycle(kStart + ns(3));
+  EXPECT_FALSE(*s.inhibited());
+  EXPECT_EQ(s.diagnostic("robot_pose")->level, DiagnosticStatus::ERROR);
+  EXPECT_EQ(
+    s.diagnostic("robot_pose")->message, "robot_pose is 10 s old (safety.max_pose_age: 0.5 s)");
 }

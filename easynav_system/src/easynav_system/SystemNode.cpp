@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <exception>
 #include <set>
@@ -121,6 +122,9 @@ SystemNode::on_transition(crom::Transition transition)
   if (transition == crom::Transition::Configure) {
     return on_configure();
   }
+  if (transition == crom::Transition::Activate) {
+    safety_.on_activate();
+  }
   // The other nodes do their part; the goal manager is kept (see on_configure()).
   return true;
 }
@@ -131,7 +135,7 @@ SystemNode::on_configure()
   // Both, to report every error.
   const bool system_valid = check_system_parameters();
   const bool safety_valid = safety_.check_system(*this);
-  if (!system_valid || !safety_valid) {
+  if (!system_valid || !safety_valid || !check_heartbeat_rate()) {
     return false;
   }
 
@@ -157,6 +161,9 @@ SystemNode::on_configure()
 
   if (nav_state_freq_ > 0.0 && !nav_state_out_) {
     nav_state_out_.emplace(connect_out<crom::std_msgs::msg::String>(kNavStateTopic));
+  }
+  if (!diagnostics_) {
+    diagnostics_.emplace(*this);
   }
 
   // Kept across cleanup and configure: a reconfiguration does not lose the mission.
@@ -312,6 +319,21 @@ SystemNode::check_system_parameters()
 }
 
 bool
+SystemNode::check_heartbeat_rate()
+{
+  // The heartbeat comes from the real-time loop: no more often than its cycles.
+  const auto heartbeat = safety_.heartbeat_period();
+  if (heartbeat && *heartbeat < crom::Schedule::hz(rt_freq_).period()) {
+    error(
+      "Invalid parameter: safety.heartbeat.period = %f s: shorter than the period of "
+      "rt_freq = %.1f Hz, the loop that publishes it",
+      std::chrono::duration<double>(*heartbeat).count(), rt_freq_);
+    return false;
+  }
+  return true;
+}
+
+bool
 SystemNode::check_stage_rates()
 {
   bool valid = true;
@@ -371,6 +393,17 @@ SystemNode::add_rt_stages(crom::Loop & rt)
   auto & recovery = *recovery_node_;
   // A plugin that gives no limit runs for new data as often as the loop.
   const auto most = [this](double rate) {return rate > 0.0 ? rate : rt_freq_;};
+
+  // Safety first: what it finds (a robot pose too old to move with) holds for the cycle.
+  rt.add(*this, [this](crom::Cycle & cycle) {check_safety_rt(cycle);})
+  .cycle(kSafetyCycle);
+
+  // The heartbeat is of this loop: if its cycles stop, so does the heartbeat.
+  if (const auto period = safety_.heartbeat_period()) {
+    rt.add(*this, [this](crom::Cycle & cycle) {safety_.beat(cycle.now());})
+    .cycle(kHeartbeatCycle)
+    .every(*period);
+  }
 
   // Every stage has its rate. Besides it, new data makes what follows run at once, in the
   // same cycle: the sensors say "perceptions", the localizer says "pose".
@@ -477,6 +510,16 @@ SystemNode::add_slow_stages(crom::Loop & slow)
     slow.add(*this, [this](crom::Cycle &) {tell_nav_state();})
     .cycle(kNavStateCycle)
     .hz(nav_state_freq_);
+  }
+}
+
+void
+SystemNode::check_safety_rt(crom::Cycle & cycle)
+{
+  // What it says when something changes goes on "diagnostics" too.
+  if (safety_.cycle_rt(nav_state_.begin_rt(), cycle.now()) && diagnostics_) {
+    diagnostics_->report(*safety_.pose_status());
+    diagnostics_->publish(cycle.now());
   }
 }
 
@@ -617,6 +660,13 @@ SystemNode::run_loops(
   }
   // A stage held for want of fresh data is never silent: which input, and since when.
   rt_schedule.on_stale(crom::Miss::Warn, 15);
+  // A cycle that takes too long is late: CROM counts it and says it. In safety mode, too
+  // many late ones end the run, and EasyNav with it.
+  rt_schedule.deadline(safety_.rt_deadline(rt_schedule.period()));
+  if (safety_.is_safety_mode()) {
+    rt_schedule.on_miss(
+      crom::Miss::Stop, safety_.max_late_cycles(), safety_.late_cycles_window());
+  }
   crom::Loop rt("rt", rt_schedule);
   add_rt_stages(rt);
   auto main_schedule = crom::Schedule::hz(freq_);
@@ -639,6 +689,16 @@ SystemNode::run_loops(
     result.rt = reports.loops[0];
     result.nort = reports.loops[1];
     result.slow = reports.loops[2];
+    // What CROM counted of the real-time loop: late cycles that ended the run end EasyNav.
+    // No loop runs now: the view and the diagnostics of the safety stage are free.
+    failure = safety_.on_rt_loop_ended(nav_state_.begin_rt(), result.rt.whole);
+    if (const auto * status = safety_.rt_status(); status != nullptr && diagnostics_) {
+      diagnostics_->report(*status);
+      diagnostics_->publish(now());
+    }
+    if (!failure.empty()) {
+      request_shutdown(failure);
+    }
   } catch (const std::exception & e) {
     failure = e.what();
   } catch (...) {

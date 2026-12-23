@@ -15,12 +15,19 @@
 /// \file
 /// \brief Implementation of the SafetySupervisor class.
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "crom/diagnostic_msgs/msg/key_value.hpp"
+#include "crom/nav_msgs/msg/odometry.hpp"
+
+#include "easynav_common/Time.hpp"
+#include "easynav_core/VelocityCommand.hpp"
 #include "easynav_system/RealTime.hpp"
 #include "easynav_system/safety/SafetySupervisor.hpp"
 
@@ -29,6 +36,29 @@ namespace easynav::safety
 
 namespace
 {
+
+using crom::easynav_interfaces::msg::Heartbeat;
+
+// Built once: used in every real-time cycle.
+const std::string kRobotPose {"robot_pose"};  // NOLINT(runtime/string)
+const std::string kInhibitMotion {kInhibitMotionKey};  // NOLINT(runtime/string)
+const std::string kDiagnosticsGroup {"diagnostics"};  // NOLINT(runtime/string)
+const std::string kPoseDiagnostic {"diagnostics.robot_pose"};  // NOLINT(runtime/string)
+const std::string kRtDiagnostic {"diagnostics.rt_cycle"};  // NOLINT(runtime/string)
+
+// The longest a period may be: what CROM takes as the period of a stage.
+constexpr double kLongestPeriod = 86400.0;
+// The most cycles CROM looks back at for late ones (crom::Schedule::on_miss()).
+constexpr std::int64_t kWidestWindow = 64;
+// The heartbeats kept besides the last one, for a reader that drains them.
+constexpr std::uint32_t kHeartbeatsKept = 16;
+// The longest message about the robot pose: reserved once, written in real time.
+constexpr std::size_t kPoseMessageSize = 160;
+
+std::chrono::nanoseconds nanoseconds(double seconds)
+{
+  return std::chrono::nanoseconds(std::llround(seconds * 1e9));
+}
 
 // The value of a parameter of \p node, declared if it was not. One CROM refuses (not a
 // number) is reported like any other invalid value.
@@ -70,6 +100,10 @@ SafetySupervisor::check_system(crom::Component & node)
   heartbeat_period_ = read(node, "safety.heartbeat.period", 0.0, errors);
   safety_status_timeout_ = read(node, "safety.status.timeout", 0.0, errors);
   max_pose_age_ = read(node, "safety.max_pose_age", 1.0, errors);
+  max_period_factor_ = read(node, "safety.rt_monitor.max_period_factor", 2.0, errors);
+  const std::int64_t max_late_cycles =
+    read(node, "safety.rt_monitor.max_late_cycles", std::int64_t{10}, errors);
+  const std::int64_t window = read(node, "safety.rt_monitor.window", std::int64_t{0}, errors);
   // Read in any mode: it is part of the configuration that is fingerprinted.
   const bool use_real_time = read(node, "use_real_time", true, errors);
 
@@ -99,7 +133,65 @@ SafetySupervisor::check_system(crom::Component & node)
   }
   if (!std::isfinite(max_pose_age_) || max_pose_age_ < 0.0) {
     errors.push_back("safety.max_pose_age = " + std::to_string(max_pose_age_) + " (>= 0)");
+  } else {
+    // Once, here: nothing is converted in the real-time cycle.
+    max_pose_age_limit_ = crom::Duration::from_seconds(max_pose_age_);
   }
+  if (std::isfinite(heartbeat_period_) && heartbeat_period_ > kLongestPeriod) {
+    errors.push_back(
+      "safety.heartbeat.period = " + std::to_string(heartbeat_period_) + " (at most a day)");
+  }
+  if (!std::isfinite(max_period_factor_) || max_period_factor_ <= 1.0 ||
+    max_period_factor_ > 1000.0)
+  {
+    errors.push_back(
+      "safety.rt_monitor.max_period_factor = " + std::to_string(max_period_factor_) +
+      " (> 1, at most 1000)");
+    max_period_factor_ = 2.0;
+  }
+  // What CROM looks back at: at most kWidestWindow cycles.
+  const bool late_cycles_valid = max_late_cycles >= 1 && max_late_cycles <= kWidestWindow;
+  if (!late_cycles_valid) {
+    errors.push_back(
+      "safety.rt_monitor.max_late_cycles = " + std::to_string(max_late_cycles) +
+      " (from 1 to " + std::to_string(kWidestWindow) + ")");
+  }
+  const bool window_valid = window == 0 ||
+    (window >= std::max<std::int64_t>(max_late_cycles, 1) && window <= kWidestWindow);
+  if (!window_valid) {
+    errors.push_back(
+      "safety.rt_monitor.window = " + std::to_string(window) +
+      " (0: as many as max_late_cycles; or from max_late_cycles to " +
+      std::to_string(kWidestWindow) + ")");
+  }
+  // Always something CROM takes, also when configuring fails.
+  max_late_cycles_ = late_cycles_valid ? static_cast<std::uint32_t>(max_late_cycles) : 10u;
+  late_cycles_window_ = window_valid && window != 0 && late_cycles_valid ?
+    static_cast<std::uint32_t>(window) : max_late_cycles_;
+
+  // Each heartbeat is good for two periods: who reads it sees when EasyNav stops. The last
+  // ones are kept, so that a reader that drains them finds no gap in their sequence. Its
+  // memory is reserved whole, as real time needs. Made again on every configure.
+  heartbeat_out_.reset();
+  if (std::isfinite(heartbeat_period_) && heartbeat_period_ > 0.0 &&
+    heartbeat_period_ <= kLongestPeriod)
+  {
+    crom::Options options;
+    options.depth = 1;
+    options.reliable = true;
+    options.capacity = 512;
+    options.history = kHeartbeatsKept;
+    options.valid_for = nanoseconds(2.0 * heartbeat_period_);
+    heartbeat_out_.emplace(
+      node.connect_out<Heartbeat>(kHeartbeatTopic, options.as_fixed()));
+  }
+  heartbeat_.safety_mode = safety_mode_;
+
+  pose_status_.name = "robot_pose";
+  pose_status_.hardware_id = node.name();
+  pose_status_.message.reserve(kPoseMessageSize);
+  rt_status_.name = "rt_cycle";
+  rt_status_.hardware_id = node.name();
 
   // Checked now, before anything is activated, whoever drives SystemNode.
   if (safety_mode_) {
@@ -182,6 +274,7 @@ SafetySupervisor::on_configured(const Nodes & nodes, NavState & nav_state)
     configuration_hash_ = hash;
   }
   nav_state.set("configuration_hash", hash);
+  heartbeat_.configuration_hash = hash;
 
   // Saved and published, to see what differs when two fingerprints do.
   const auto path =
@@ -215,6 +308,169 @@ SafetySupervisor::allows_reconfiguration(const std::string & reason) const
     }
     return false;
   }
+  return true;
+}
+
+void
+SafetySupervisor::on_activate()
+{
+  last_pose_stale_.reset();
+}
+
+bool
+SafetySupervisor::cycle_rt(NavState & nav_state, crom::Time now)
+{
+  return check_pose_age(nav_state, now);
+}
+
+std::optional<std::chrono::nanoseconds>
+SafetySupervisor::heartbeat_period() const
+{
+  if (!heartbeat_out_) {
+    return std::nullopt;
+  }
+  return nanoseconds(heartbeat_period_);
+}
+
+void
+SafetySupervisor::beat(crom::Time now)
+{
+  if (!heartbeat_out_) {
+    return;
+  }
+  heartbeat_.header.stamp = to_stamp(now);
+  ++heartbeat_.sequence;
+  // While its loop runs, on time as far as a program knows: CROM stops EasyNav before it
+  // could say otherwise, and does not give a step what it counts.
+  heartbeat_.rt_status = Heartbeat::RT_OK;
+  heartbeat_.late_cycles = 0;
+  heartbeat_out_->set(heartbeat_);
+}
+
+std::chrono::nanoseconds
+SafetySupervisor::rt_deadline(std::chrono::nanoseconds period) const
+{
+  return std::chrono::nanoseconds(
+    std::llround(static_cast<double>(period.count()) * max_period_factor_));
+}
+
+std::string
+SafetySupervisor::on_rt_loop_ended(NavState & nav_state, const crom::RunReport & rt)
+{
+  const bool stopped = rt.stop == crom::Stop::DeadlineMissed;
+  const bool late = rt.deadline_misses > 0;
+  // Nothing to report until something goes wrong; then, also that it is over, once.
+  if (!stopped && !late && (!rt_reported_ || rt_status_.level == Status::OK)) {
+    return "";
+  }
+  char factor[32];
+  std::snprintf(factor, sizeof(factor), "%g", max_period_factor_);
+  const std::string counted = std::to_string(rt.deadline_misses) + " late and " +
+    std::to_string(rt.skipped) + " skipped of " + std::to_string(rt.steps) + " in this run";
+  std::string message;
+  if (stopped) {
+    rt_status_.level = Status::ERROR;
+    message = std::to_string(max_late_cycles_) + " of the last " +
+      std::to_string(late_cycles_window_) + " real-time cycles ended late, more than " + factor +
+      " periods after starting (" + counted + ")";
+  } else if (late) {
+    rt_status_.level = Status::WARN;
+    message = std::string("Real-time cycles ended late, more than ") + factor +
+      " periods after starting (" + counted + ")";
+  } else {
+    rt_status_.level = Status::OK;
+    message = "Real-time cycles on time";
+  }
+  rt_reported_ = true;
+  rt_status_.message = message;
+  crom::diagnostic_msgs::msg::KeyValue late_cycles;
+  late_cycles.key = "late_cycles";
+  late_cycles.value = std::to_string(rt.deadline_misses);
+  crom::diagnostic_msgs::msg::KeyValue skipped_cycles;
+  skipped_cycles.key = "skipped_cycles";
+  skipped_cycles.value = std::to_string(rt.skipped);
+  rt_status_.values = {late_cycles, skipped_cycles};
+
+  if (node_ != nullptr) {
+    if (stopped) {
+      node_->error(message);
+    } else if (late) {
+      node_->warn(message);
+    } else {
+      node_->info(message);
+    }
+  }
+  nav_state.set(kRtDiagnostic, rt_status_);
+  nav_state.add_to_group(kDiagnosticsGroup, kRtDiagnostic);
+  if (!stopped) {
+    return "";
+  }
+  return (safety_mode_ ? "[safety.mode] " : "") + message;
+}
+
+bool
+SafetySupervisor::check_pose_age(NavState & nav_state, crom::Time now)
+{
+  bool checked = false;
+  bool finite = true;
+  crom::Duration age;
+  // Off, no localizer leaves a pose, or it is not localized yet (stamp 0): not checked.
+  if (max_pose_age_ > 0.0 && nav_state.has(kRobotPose)) {
+    // A reference, not a copy: nothing is allocated in the real-time cycle.
+    const auto & pose = nav_state.get<crom::nav_msgs::msg::Odometry>(kRobotPose);
+    const crom::Time stamp = to_time(pose.header.stamp);
+    if (stamp.nanoseconds() != 0) {
+      checked = true;
+      age = now - stamp;
+      const auto & p = pose.pose.pose;
+      finite = std::isfinite(p.position.x) && std::isfinite(p.position.y) &&
+        std::isfinite(p.position.z) && std::isfinite(p.orientation.x) &&
+        std::isfinite(p.orientation.y) && std::isfinite(p.orientation.z) &&
+        std::isfinite(p.orientation.w);
+    }
+  }
+  // Not usable, either way.
+  const bool stale = checked && (age > max_pose_age_limit_ || !finite);
+
+  // Only in safety mode; and never left inhibited by a check that is not made any more.
+  const bool inhibit = safety_mode_ && stale;
+  const bool written = nav_state.has(kInhibitMotion);
+  if (written ? nav_state.get<bool>(kInhibitMotion) != inhibit : safety_mode_.load()) {
+    nav_state.set(kInhibitMotion, inhibit);
+  }
+  if (!checked) {
+    return false;
+  }
+  // Nothing to report until something goes wrong; then, only changes.
+  if (last_pose_stale_ ? *last_pose_stale_ == stale : !stale) {
+    return false;
+  }
+  last_pose_stale_ = stale;
+
+  // Written in a buffer and in memory reserved before: no allocation here either.
+  char message[kPoseMessageSize];
+  if (!stale) {
+    std::snprintf(message, sizeof(message), "robot_pose up to date");
+  } else if (finite) {
+    std::snprintf(
+      message, sizeof(message), "robot_pose is %g s old (safety.max_pose_age: %g s)%s",
+      age.seconds(), max_pose_age_, safety_mode_ ? ": motion inhibited" : "");
+  } else {
+    std::snprintf(
+      message, sizeof(message), "robot_pose is not finite%s",
+      safety_mode_ ? ": motion inhibited" : "");
+  }
+  pose_status_.level = stale ? Status::ERROR : Status::OK;
+  pose_status_.message.assign(message);
+  if (node_ != nullptr) {
+    if (stale) {
+      node_->error(pose_status_.message);
+    } else {
+      node_->info(pose_status_.message);
+    }
+  }
+  nav_state.set(kPoseDiagnostic, pose_status_);
+  nav_state.add_to_group(kDiagnosticsGroup, kPoseDiagnostic);
   return true;
 }
 

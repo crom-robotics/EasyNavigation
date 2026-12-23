@@ -143,8 +143,11 @@ ControllerNode::on_configure()
   if (!command_guard_.configure(*this)) {
     return false;
   }
-  if (!std::isfinite(pose_max_age_) || pose_max_age_ <= 0.0) {
-    error("Invalid parameter: pose_max_age = %f (> 0)", pose_max_age_);
+  // It was the controller's once: said, so that nobody counts on a check that is not made.
+  if (param_given("pose_max_age")) {
+    error(
+      "Invalid parameter: controller_node.pose_max_age (it is system_node.safety.max_pose_age "
+      "now)");
     return false;
   }
   if (!std::isfinite(perceptions_max_age_) || perceptions_max_age_ < 0.0) {
@@ -248,8 +251,8 @@ ControllerNode::cycle_rt(crom::Cycle & cycle)
   // The time started again (a simulator, a recording): the last command is of another time.
   if (cycle.time_reset()) {command_guard_.forget_command();}
 
-  // It computes only with a recent robot pose, and recent perceptions if asked for:
-  // meanwhile nobody stands behind its last command (see publish_cmd_vel_rt()).
+  // It computes only with a robot pose, and with recent perceptions if asked for: meanwhile
+  // nobody stands behind its last command (see publish_cmd_vel_rt()).
   const char * const stale = stale_input(nav_state, cycle.now());
   if (stale != held_by_) {
     if (stale != nullptr) {
@@ -275,11 +278,6 @@ const char *
 ControllerNode::stale_input(const NavState & nav_state, crom::Time now) const
 {
   if (!nav_state.has(kRobotPose)) {return "it has no robot pose";}
-  const crom::Time pose = to_time(
-    nav_state.get<crom::nav_msgs::msg::Odometry>(kRobotPose).header.stamp);
-  if (now - pose > crom::Duration::from_seconds(pose_max_age_)) {
-    return "its robot pose is too old";
-  }
   if (perceptions_max_age_ > 0.0) {
     const auto perceptions = perceptions_stamp_ ? perceptions_stamp_(nav_state) : std::nullopt;
     if (!perceptions) {return "it has no perceptions";}
@@ -318,7 +316,7 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
   if (selection.choice != VelocityMux::Choice::NONE) {
     following_controller_ = selection.choice == VelocityMux::Choice::CONTROLLER;
   }
-  // The controller does not compute (its pose or its perceptions are too old): its last
+  // The controller does not compute (no pose, or its perceptions are too old): its last
   // command has nobody behind it any more, and the robot is braked now, not after cmd_timeout.
   const bool held = following_controller_ && !selection.fresh && held_by_ != nullptr &&
     !is_zero(selection.cmd.twist);
@@ -401,7 +399,6 @@ ControllerNode::read_parameters()
     limits, [&configured](const std::string & field) {return configured.count(field) > 0;});
 
   use_cmd_vel_stamped_ = param("use_cmd_vel_stamped", false).get();
-  pose_max_age_ = param("pose_max_age", 0.5).get();
   perceptions_max_age_ = param("perceptions_max_age", 0.0).get();
 
   configured_limits_ = std::move(configured);
