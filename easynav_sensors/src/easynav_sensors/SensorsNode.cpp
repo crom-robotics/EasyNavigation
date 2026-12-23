@@ -191,7 +191,9 @@ std::vector<std::string>
 SensorsNode::input_topics()
 {
   std::vector<std::string> topics;
-  for (const auto & sensor : param("sensors", std::vector<std::string>{}).get()) {
+  // A copy: the value of a parameter lasts as long as what gave it.
+  const std::vector<std::string> sensors = param("sensors", std::vector<std::string>{}).get();
+  for (const auto & sensor : sensors) {
     const std::string topic = param(sensor + ".topic", std::string()).get();
     if (!topic.empty() && std::find(topics.begin(), topics.end(), topic) == topics.end()) {
       topics.push_back(topic);
