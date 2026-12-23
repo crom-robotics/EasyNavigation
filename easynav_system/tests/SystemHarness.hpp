@@ -22,8 +22,11 @@
 #include <sys/resource.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
+#include <map>
 #include <optional>
 #include <string>
 #include <thread>
@@ -32,6 +35,7 @@
 
 #include "gtest/gtest.h"
 
+#include "crom/diagnostic_msgs/msg/diagnostic_status.hpp"
 #include "crom/geometry_msgs/msg/pose_stamped.hpp"
 #include "crom/geometry_msgs/msg/twist.hpp"
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
@@ -54,6 +58,7 @@ using easynav::SystemNode;
 using easynav::testing::Parameters;
 using Client = easynav::GoalManagerClient;
 using Mission = easynav::GoalManager::State;
+using DiagnosticStatus = crom::diagnostic_msgs::msg::DiagnosticStatus;
 using Odometry = crom::nav_msgs::msg::Odometry;
 using PoseStamped = crom::geometry_msgs::msg::PoseStamped;
 using Twist = crom::geometry_msgs::msg::Twist;
@@ -126,6 +131,40 @@ inline std::vector<std::string> safe(std::vector<std::string> extra = {})
   };
   args.insert(args.end(), extra.begin(), extra.end());
   return args;
+}
+
+/// The Faulty plugin of `kind` ("controller", "localizer", "planner" or "maps_manager") in
+/// place of the Dummy one: it fails with `fault` after `fault_after` updates. Plus `more`
+/// parameters of the plugin ("name:=value").
+inline std::vector<std::string> faulty(
+  const std::string & kind, const std::string & fault, int fault_after = 0,
+  const std::vector<std::string> & more = {})
+{
+  static const std::map<std::string, std::string> plugins {
+    {"controller", "easynav_controller/FaultyController"},
+    {"localizer", "easynav_localizer/FaultyLocalizer"},
+    {"planner", "easynav_planner/FaultyPlanner"},
+    {"maps_manager", "easynav_maps_manager/FaultyMapsManager"}};
+  const std::string prefix = kind + "_node:dummy.";
+  // (The fault quoted: nan alone would be read as a number.)
+  std::vector<std::string> parameters {
+    prefix + "plugin:=" + plugins.at(kind), prefix + "fault:=\"" + fault + "\"",
+    prefix + "fault_after:=" + std::to_string(fault_after)};
+  for (const auto & parameter : more) {
+    parameters.push_back(prefix + parameter);
+  }
+  return parameters;
+}
+
+/// Several lists of parameters as one, in order: of a parameter given twice, the last wins.
+inline std::vector<std::string> together(
+  std::initializer_list<std::vector<std::string>> lists)
+{
+  std::vector<std::string> all;
+  for (const auto & list : lists) {
+    all.insert(all.end(), list.begin(), list.end());
+  }
+  return all;
 }
 
 /// Whether this process may run in real time as CROM gives it (with the memory locked): the
@@ -210,6 +249,89 @@ inline crom::Options events(std::uint32_t history = 1000)
   options.history = history;
   return options;
 }
+
+/// A brake nobody renews ends within the smoother's tolerance of the stop, not at an exact zero.
+constexpr double kAtRest = 1e-6;
+
+/// What a test asks of a command.
+using TwistCheck = std::function<bool (const Twist &)>;
+
+/// Whether `twist` goes straight at `linear` m/s (and turns at `angular` rad/s).
+inline TwistCheck moving_at(double linear, double angular = 0.0)
+{
+  return [linear, angular](const Twist & twist) {
+           return std::abs(twist.linear.x - linear) < 1e-9 &&
+                  std::abs(twist.angular.z - angular) < 1e-9;
+         };
+}
+
+/// Whether `twist` is an exact stop.
+inline bool stopped(const Twist & twist) {return twist == Twist();}
+
+/// Whether `twist` is a stop within kAtRest.
+inline bool at_rest(const Twist & twist)
+{
+  for (const double v : {twist.linear.x, twist.linear.y, twist.linear.z, twist.angular.x,
+      twist.angular.y, twist.angular.z})
+  {
+    if (!(std::abs(v) <= kAtRest)) {return false;}
+  }
+  return true;
+}
+
+/// A robot that keeps the commands EasyNav sends it on "cmd_vel_stamped" (its controller is to
+/// be given use_cmd_vel_stamped), and knows the one in force. EasyNav keeps only the latest
+/// command for its readers: the robot has those it found each time it listened.
+class CommandedRobot
+{
+public:
+  CommandedRobot()
+  : node_("robot", "/", Parameters().arguments()),
+    cmd_vel_(node_.connect_in<TwistStamped>("/cmd_vel_stamped", events(8000))),
+    in_force_(node_.connect_in<TwistStamped>("/cmd_vel_stamped"))
+  {
+  }
+
+  /// Takes what arrived since the last time: the commands so far, in order.
+  const std::vector<TwistStamped> & listen()
+  {
+    cmd_vel_.drain(
+      [this](const TwistStamped & cmd, const crom::SampleInfo &) {sent_.push_back(cmd);});
+    return sent_;
+  }
+
+  /// Listens until the last command it was sent is as `wanted` says: whether one was.
+  [[nodiscard]] bool is_sent(
+    const TwistCheck & wanted,
+    std::chrono::milliseconds timeout = std::chrono::seconds(10))
+  {
+    return until([&] {return !listen().empty() && wanted(sent_.back().twist);}, timeout);
+  }
+
+  /// Listens for `duration`, every two milliseconds: the commands so far.
+  const std::vector<TwistStamped> & listen_for(std::chrono::milliseconds duration)
+  {
+    const auto end = std::chrono::steady_clock::now() + duration;
+    while (std::chrono::steady_clock::now() < end) {
+      listen();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return listen();
+  }
+
+  /// The commands so far, as of the last time it listened.
+  [[nodiscard]] const std::vector<TwistStamped> & sent() const {return sent_;}
+
+  /// The command in force now: none before the first, or once it is no longer good (see
+  /// "cmd_vel_keepalive_period").
+  [[nodiscard]] const TwistStamped * in_force() {return in_force_.get();}
+
+private:
+  crom::Component node_;
+  crom::In<TwistStamped> cmd_vel_;
+  crom::In<TwistStamped> in_force_;
+  std::vector<TwistStamped> sent_;
+};
 
 /// EasyNav running in a thread of its own, as system_main runs it, and an operator that
 /// takes it through its life cycle from outside (what `crom lifecycle set` does).
@@ -375,6 +497,13 @@ template<typename T>
 T value_of(NavState & view, const std::string & key, const T & otherwise = T())
 {
   return look(view).has(key) ? view.get<T>(key) : otherwise;
+}
+
+/// The diagnostic `key` ("diagnostics.<...>") now: none while nobody reported it.
+inline std::optional<DiagnosticStatus> diagnostic(NavState & view, const std::string & key)
+{
+  if (!look(view).has(key)) {return std::nullopt;}
+  return view.get<DiagnosticStatus>(key);
 }
 
 }  // namespace easynav_system_tests
