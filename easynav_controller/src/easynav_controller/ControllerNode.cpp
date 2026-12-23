@@ -314,7 +314,8 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
   // The time started again: what was timed by the time before (both cycles of the rt loop,
   // one thread) is of another time.
   if (cycle.time_reset()) {
-    last_fresh_.reset();
+    // The command that is followed is not cut by the jump: its timeout counts from it.
+    if (last_fresh_) {last_fresh_ = now;}
     last_smoother_step_.reset();
   }
 

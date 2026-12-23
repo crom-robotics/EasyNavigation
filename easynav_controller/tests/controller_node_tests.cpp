@@ -168,6 +168,60 @@ protected:
     return published;
   }
 
+  // One cycle of drive(): its time, whether time had started again, what was published.
+  struct Seen
+  {
+    crom::Time now;
+    bool time_reset;
+    std::optional<Twist> published;
+  };
+
+  // Like run(); `before(n, cycle)` is called first in the n-th cycle (from 1: the numbers of
+  // CROM start again with the time).
+  template<typename Before>
+  std::vector<Seen> drive(ControllerNode & node, int cycles, Before && before)
+  {
+    std::vector<Seen> seen;
+    in_rt_cycles(
+      node, [&](crom::Cycle & cycle) {
+        before(seen.size() + 1, cycle);
+        node.publish_cmd_vel_rt(cycle);
+        const bool news = cmd_vel_.updated();
+        const auto * twist = cmd_vel_.get();
+        seen.push_back(
+          {cycle.now(), cycle.time_reset(),
+            news && twist ? std::optional<Twist>(*twist) : std::nullopt});
+      }, cycles);
+    return seen;
+  }
+
+  // The cycles of `seen` that were told the time had started again.
+  static std::vector<std::size_t> resets(const std::vector<Seen> & seen)
+  {
+    std::vector<std::size_t> found;
+    for (std::size_t i = 0; i < seen.size(); ++i) {
+      if (seen[i].time_reset) {found.push_back(i);}
+    }
+    return found;
+  }
+
+  // The first cycle from `from` on in which the robot was sent a stop, if any.
+  static std::optional<std::size_t> stopped(const std::vector<Seen> & seen, std::size_t from = 0)
+  {
+    for (std::size_t i = from; i < seen.size(); ++i) {
+      if (seen[i].published && *seen[i].published == Twist()) {return i;}
+    }
+    return std::nullopt;
+  }
+
+  // A node whose commands expire after `timeout` seconds and that brakes in one cycle.
+  std::unique_ptr<ControllerNode> with_timeout(double timeout)
+  {
+    return active(
+      with_controller().set("dummy.rt_freq", 100.0).set("cmd_timeout", timeout)
+      .set("robot_limits.max_linear_acc", 1000.0).set("robot_limits.max_linear_decel", 1000.0));
+  }
+
   // How many of `published` say something.
   static std::size_t said(const std::vector<std::optional<Twist>> & published)
   {
@@ -1145,4 +1199,141 @@ TEST_F(ControllerNodeTest, WithoutRecentPerceptionsTheRobotIsBrakedWithinItsLimi
   }
   EXPECT_EQ(
     log.count({"The controller is held (its perceptions are too old): stopping the robot"}), 1u);
+}
+
+// ─── The command timeout when the time starts again (official CommandGuardTest) ──────────────
+
+TEST_F(ControllerNodeTest, AZeroTargetNeverTimesOut)
+{
+  // (A message of this kind may have gone out less than a second ago, in another test.)
+  std::this_thread::sleep_for(1100ms);
+  easynav::testing::LogCapture log;
+  auto node = with_timeout(0.05);
+  // Nothing ever proposed, for much longer than the timeout.
+  auto seen = drive(*node, 150, [](std::size_t, crom::Cycle &) {});
+  EXPECT_GT(seen.back().now - seen.front().now, crom::Duration::from_seconds(0.05));
+  for (const auto & cycle : seen) {
+    EXPECT_FALSE(cycle.published.has_value());
+  }
+  // A zero command, and then silence.
+  seen = drive(
+    *node, 150, [&](std::size_t n, crom::Cycle &) {
+      if (n == 1) {propose(VelocitySource::CONTROLLER, command(0.0));}
+    });
+  EXPECT_GT(seen.back().now - seen.front().now, crom::Duration::from_seconds(0.05));
+  std::size_t said = 0;
+  for (const auto & cycle : seen) {
+    if (!cycle.published) {continue;}
+    ++said;
+    EXPECT_EQ(*cycle.published, Twist());
+  }
+  EXPECT_LE(said, 1u) << "the zero, once at most";
+  EXPECT_EQ(log.count({"No velocity command"}), 0u) << "a robot at rest has nothing to expire";
+}
+
+TEST_F(ControllerNodeTest, AfterTheClockJumpsBackTheTimeoutCountsFromTheJump)
+{
+  const crom::Duration timeout = crom::Duration::from_seconds(0.3);
+  auto node = with_timeout(0.3);
+  // The controller commands for 10 cycles; 100 ms later the time starts again (a simulator
+  // that restarts, a recording played from its start).
+  std::optional<crom::Time> last_command;
+  bool restarted = false;
+  const auto seen = drive(
+    *node, 600, [&](std::size_t n, crom::Cycle & cycle) {
+      if (n <= 10) {
+        propose(VelocitySource::CONTROLLER, command(0.5));
+        last_command = cycle.now();
+      } else if (!restarted && cycle.now() - *last_command >= crom::Duration::from_seconds(0.1)) {
+        crom::clock::restart();
+        restarted = true;
+      }
+    });
+  const auto jumps = resets(seen);
+  ASSERT_EQ(jumps.size(), 1u);
+  const std::size_t jump = jumps.front();
+  ASSERT_TRUE(seen[9].published.has_value());
+  EXPECT_NEAR(seen[9].published->linear.x, 0.5, 1e-9);
+
+  const auto stop = stopped(seen, 10);
+  ASSERT_TRUE(stop.has_value()) << "held for ever after the jump";
+  // Not stopped by the jump itself...
+  ASSERT_GT(*stop, jump);
+  for (std::size_t i = 10; i < *stop; ++i) {
+    EXPECT_FALSE(seen[i].published.has_value()) << "cycle " << i << ": it went on at its command";
+  }
+  // ...but cmd_timeout after it: not earlier (by the time of before), and not later.
+  EXPECT_GT(seen[*stop].now - seen[jump].now, timeout);
+  EXPECT_LE(seen[*stop - 1].now - seen[jump].now, timeout);
+  EXPECT_EQ(stopped(seen, *stop + 1), std::nullopt) << "said once";
+}
+
+TEST_F(ControllerNodeTest, RepeatedJumpsBackStillTimeOut)
+{
+  const crom::Duration timeout = crom::Duration::from_seconds(0.3);
+  auto node = with_timeout(0.3);
+  // Three times the time starts again, 100 ms after the command and after each other.
+  std::optional<crom::Time> since;
+  int restarts = 0;
+  const auto seen = drive(
+    *node, 900, [&](std::size_t n, crom::Cycle & cycle) {
+      if (n <= 10) {
+        propose(VelocitySource::CONTROLLER, command(0.5));
+        since = cycle.now();
+      } else if (restarts < 3 && cycle.now() - *since >= crom::Duration::from_seconds(0.1)) {
+        crom::clock::restart();
+        ++restarts;
+        since = cycle.now();
+      }
+    });
+  const auto jumps = resets(seen);
+  ASSERT_EQ(jumps.size(), 3u);
+  const std::size_t last = jumps.back();
+
+  const auto stop = stopped(seen, 10);
+  ASSERT_TRUE(stop.has_value()) << "held for ever after the jumps";
+  ASSERT_GT(*stop, last) << "each jump starts the count again";
+  for (std::size_t i = 10; i < *stop; ++i) {
+    EXPECT_FALSE(seen[i].published.has_value()) << "cycle " << i << ": it went on at its command";
+  }
+  EXPECT_GT(seen[*stop].now - seen[last].now, timeout);
+  EXPECT_LE(seen[*stop - 1].now - seen[last].now, timeout);
+}
+
+TEST_F(ControllerNodeTest, ACommandAfterTheJumpRestartsTheTimeout)
+{
+  const crom::Duration timeout = crom::Duration::from_seconds(0.3);
+  auto node = with_timeout(0.3);
+  // A new command comes in the cycle that finds the time started again.
+  std::optional<crom::Time> last_command;
+  bool restarted = false;
+  const auto seen = drive(
+    *node, 600, [&](std::size_t n, crom::Cycle & cycle) {
+      if (n <= 10) {
+        propose(VelocitySource::CONTROLLER, command(0.5));
+        last_command = cycle.now();
+      } else if (cycle.time_reset()) {
+        propose(VelocitySource::CONTROLLER, command(0.3));
+      } else if (!restarted && cycle.now() - *last_command >= crom::Duration::from_seconds(0.1)) {
+        crom::clock::restart();
+        restarted = true;
+      }
+    });
+  const auto jumps = resets(seen);
+  ASSERT_EQ(jumps.size(), 1u);
+  const std::size_t jump = jumps.front();
+
+  const auto stop = stopped(seen, 10);
+  ASSERT_TRUE(stop.has_value());
+  ASSERT_GT(*stop, jump + 1);
+  // It is followed: the last thing the robot was sent before the stop is that command.
+  std::optional<Twist> followed;
+  for (std::size_t i = jump; i < *stop; ++i) {
+    if (seen[i].published) {followed = seen[i].published;}
+  }
+  ASSERT_TRUE(followed.has_value());
+  EXPECT_NEAR(followed->linear.x, 0.3, 1e-9);
+  // And it expires cmd_timeout after it.
+  EXPECT_GT(seen[*stop].now - seen[jump].now, timeout);
+  EXPECT_LE(seen[*stop - 1].now - seen[jump].now, timeout);
 }
