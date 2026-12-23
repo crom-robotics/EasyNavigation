@@ -22,7 +22,6 @@
 
 #include "gtest/gtest.h"
 
-#include "crom/easynav_interfaces/msg/navigation_state.hpp"
 #include "crom/std_msgs/msg/string.hpp"
 
 #include "crom/geometry_msgs/msg/pose_stamped.hpp"
@@ -35,14 +34,16 @@
 #include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
-#include "easynav_core/VelocityCommand.hpp"
 #include "easynav_recovery/DummyRecoveryManager.hpp"
 #include "easynav_system/SystemNode.hpp"
+
+#include "SystemHarness.hpp"
 
 using easynav::SystemNode;
 using easynav::testing::Parameters;
 using State = crom::State;
 using namespace std::chrono_literals;
+namespace st = easynav_system_tests;
 
 class SystemNodeTest : public ::testing::Test
 {
@@ -94,60 +95,12 @@ TEST_F(SystemNodeTest, ItIsSevenComponentsWithOneLifeCycle)
   EXPECT_EQ(system.planner_node().state(), crom::State::Unconfigured);
 }
 
-TEST_F(SystemNodeTest, TheViewsForPeopleGoAtTheirRateOrNotAtAll)
-{
-  // None: one stage less, and nobody writes a view.
-  auto without = arguments();
-  without.insert(without.end(), {"-p", "system_node:stringview_freq:=0.0"});
-  {
-    SystemNode system(without);
-    crom::Component outside("outside", "/", Parameters().arguments());
-    auto view = outside.connect_in<crom::std_msgs::msg::String>("/navigation_state/stringview");
-    const auto result = system.run(10);
-    ASSERT_TRUE(result.ok) << result.reason;
-    // Localizer, maps, the watch of the goals, planner and recovery.
-    EXPECT_EQ(result.slow.stages.size(), 5u);
-    EXPECT_EQ(view.get(), nullptr);
-  }
-  // By default: the state of the navigation, as text, for whoever reads it (and looks at it
-  // while EasyNav runs, as the TUI does).
-  {
-    SystemNode system(arguments());
-    crom::Component outside("outside", "/", Parameters().arguments());
-    auto view = outside.connect_in<crom::std_msgs::msg::String>("/navigation_state/stringview");
-    std::atomic<bool> running{true};
-    std::string seen;
-    std::thread reader([&] {
-        while (running) {
-          if (const auto * text = view.get()) {
-            seen = text->data;
-          }
-          std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-      });
-    const auto result = system.run(50);
-    running = false;
-    reader.join();
-    ASSERT_TRUE(result.ok) << result.reason;
-    EXPECT_NE(seen.find("State IDLE"), std::string::npos) << seen;
-  }
-  // Faster than its loop, or a rate that is none: refused before anything runs.
-  for (const std::string rate : {"500.0", "-1.0"}) {
-    auto wrong = arguments();
-    wrong.insert(wrong.end(), {"-p", "system_node:stringview_freq:=" + rate});
-    SystemNode system(wrong);
-    easynav::testing::LogCapture log;
-    const auto result = system.run(5);
-    EXPECT_FALSE(result.ok) << rate;
-    EXPECT_EQ(log.count({"stringview_freq"}, "ERROR"), 1u) << rate;
-  }
-}
-
 TEST_F(SystemNodeTest, LaunchedInANamespaceAllOfItGoesThere)
 {
   // As a launch file with a namespace does: every component, and every topic it uses.
   auto in_robot1 = arguments();
-  in_robot1.insert(in_robot1.end(), {"-r", "__ns:=/robot1"});
+  in_robot1.insert(
+    in_robot1.end(), {"-p", "system_node:nav_state_freq:=100.0", "-r", "__ns:=/robot1"});
   SystemNode system(in_robot1);
   for (crom::Component * node : std::initializer_list<crom::Component *>{&system,
       &system.controller_node(), &system.localizer_node(), &system.maps_manager_node(),
@@ -155,15 +108,25 @@ TEST_F(SystemNodeTest, LaunchedInANamespaceAllOfItGoesThere)
   {
     EXPECT_EQ(node->node_namespace(), "/robot1") << node->name();
   }
+  // The navigation state as text, at the rate of the slow loop: told in a short run.
   crom::Component outside("outside", "/", Parameters().arguments());
-  auto mine =
-    outside.connect_in<crom::easynav_interfaces::msg::NavigationState>("/robot1/navigation_state");
-  auto root =
-    outside.connect_in<crom::easynav_interfaces::msg::NavigationState>("/navigation_state");
-  const auto result = system.run(5);
+  auto mine = outside.connect_in<crom::std_msgs::msg::String>("/robot1/easynav_navstate");
+  auto root = outside.connect_in<crom::std_msgs::msg::String>("/easynav_navstate");
+  std::atomic<bool> done {false};
+  std::atomic<int> in_mine {0}, in_root {0};
+  std::thread reader([&] {
+      while (!done) {
+        in_mine += mine.updated() && mine.get() != nullptr ? 1 : 0;
+        in_root += root.get() != nullptr ? 1 : 0;
+        std::this_thread::sleep_for(2ms);
+      }
+    });
+  const auto result = system.run(30);
+  done = true;
+  reader.join();
   ASSERT_TRUE(result.ok) << result.reason;
-  EXPECT_NE(mine.get(), nullptr) << "its state, in its namespace";
-  EXPECT_EQ(root.get(), nullptr) << "nothing in the root namespace";
+  EXPECT_GT(in_mine.load(), 3) << "its state, in its namespace";
+  EXPECT_EQ(in_root.load(), 0) << "nothing in the root namespace";
 }
 
 TEST_F(SystemNodeTest, EveryNodeIsTakenThroughEachTransitionAndBack)
@@ -306,6 +269,8 @@ TEST_F(SystemNodeTest, ItRunsItsThreeLoopsWithEveryStageAtItsRate)
     with_rates.push_back(override);
   }
   SystemNode system(with_rates);
+  auto seen = system.nav_state().view("test");
+  easynav::testing::LogCapture log;
   // 100 cycles of the loop that is not real-time: one second.
   const auto result = system.run(100);
   EXPECT_TRUE(result.ok) << result.reason;
@@ -321,9 +286,9 @@ TEST_F(SystemNodeTest, ItRunsItsThreeLoopsWithEveryStageAtItsRate)
   EXPECT_NEAR(static_cast<double>(nort[1].steps), 100.0, 2.0);
   EXPECT_NEAR(static_cast<double>(nort[2].steps), 100.0, 2.0);
 
-  // The slow loop ran next to it for the same second: localizer, maps, planner, recovery,
-  // and the text of each topic for people (views, 5 Hz by default).
-  // (and the one that tells the planner the goals changed, in every cycle of the loop)
+  // The slow loop ran next to it for the same second: localizer, maps, the watch of the
+  // goals (in every cycle of the loop), planner, recovery, and the navigation state as text
+  // (5 Hz by default).
   ASSERT_EQ(result.slow.stages.size(), 6u);
   const auto & slow = result.slow.stages;
   const double slow_seconds = static_cast<double>(result.slow.whole.steps) / 100.0;
@@ -344,11 +309,12 @@ TEST_F(SystemNodeTest, ItRunsItsThreeLoopsWithEveryStageAtItsRate)
   EXPECT_LT(rt[0].steps, 140u);
   const double seconds = static_cast<double>(rt[0].steps) / 100.0;
   EXPECT_NEAR(static_cast<double>(rt[1].steps), 50.0 * seconds, 5.0);
-  // The dummy localizer gives no pose: the controller never computes (its freshness
-  // contract), and every one of its cycles is held. It runs behind the localizer, whose
-  // cycles make it run besides its 25 Hz.
-  EXPECT_EQ(rt[2].steps, 0u);
-  EXPECT_NEAR(static_cast<double>(rt[2].held), 50.0 * seconds, 5.0);
+  // The controller runs behind the localizer, whose cycles make it run besides its 25 Hz.
+  // The dummy localizer gives no pose: its node never computes, and says so once.
+  EXPECT_NEAR(static_cast<double>(rt[2].steps), 50.0 * seconds, 6.0);
+  EXPECT_EQ(rt[2].held, 0u) << "it is the node that decides, looking at the navigation state";
+  EXPECT_EQ(log.count({"The controller does not compute: it has no robot pose"}), 1u);
+  EXPECT_FALSE(st::look(seen).has("cmd_vel.proposal.controller")) << "nothing was proposed";
   // The recovery system and the command, in every cycle of the loop: nothing to configure.
   EXPECT_NEAR(static_cast<double>(rt[3].steps), static_cast<double>(rt[0].steps), 2.0);
   EXPECT_NEAR(static_cast<double>(rt[4].steps), static_cast<double>(rt[0].steps), 2.0);
@@ -406,10 +372,9 @@ static std::pair<std::uint64_t, std::uint64_t> triggered_steps(
   done = true;
   laser.join();
   EXPECT_TRUE(result.ok) << result.reason;
-  // sensors, localizer, controller, recovery, command. The controller has no pose to work
-  // with (the dummy localizer gives none): its cycles are held, and counted as such.
+  // sensors, localizer, controller, recovery, command.
   EXPECT_EQ(result.rt.stages.size(), 5u);
-  return {result.rt.stages[1].steps, result.rt.stages[2].steps + result.rt.stages[2].held};
+  return {result.rt.stages[1].steps, result.rt.stages[2].steps};
 }
 
 TEST_F(SystemNodeTest, TheLocalizerAndTheControllerRunAtOnceWhenASensorHasNewData)
@@ -453,7 +418,7 @@ TEST_F(SystemNodeTest, ThePlannerPlansAtOnceWhenTheGoalsChange)
       const auto result = system.run(100);
       client.join();
       EXPECT_TRUE(result.ok) << result.reason;
-      // Localizer, maps, the watch of the goals, planner, recovery, views.
+      // Localizer, maps, the watch of the goals, planner, recovery, the state as text.
       EXPECT_EQ(result.slow.stages.size(), 6u);
       return result.slow.stages[3].steps;
     };
@@ -508,38 +473,46 @@ TEST_F(SystemNodeTest, ALimitBelowItsRateOrAboveItsLoopIsToldAndNothingRuns)
 
 TEST_F(SystemNodeTest, TheControllerComputesOnlyWhileTheRobotPoseIsRecent)
 {
-  auto with_contract = arguments();
-  for (const std::string override : {"controller_node:dummy.rt_freq:=100.0",
-      "controller_node:pose_max_age:=0.1"})
-  {
-    with_contract.push_back("-p");
-    with_contract.push_back(override);
-  }
-  SystemNode system(with_contract);
-  crom::Component localizer("localizer", "/", Parameters().arguments());
-  auto pose = localizer.connect_out<crom::nav_msgs::msg::Odometry>("/odometry/filtered");
+  // The localizer of the tests leaves the pose the test gives, with the stamp it gave it.
+  SystemNode system(
+    st::arguments(
+      {"controller_node:dummy.rt_freq:=100.0", "controller_node:pose_max_age:=0.1",
+        "localizer_node:dummy.restamp:=false"}, st::Plugins::TEST));
+  auto mine = system.nav_state().view("test");
+  crom::Component clock("clock", "/", Parameters().arguments());
+  // From the start a pose of long ago: nothing to compute with.
+  mine.set("test.robot_pose", st::robot_at(1.0));
+  easynav::testing::LogCapture log;
   std::thread giving([&] {
       // A pose every few milliseconds for 400 ms once EasyNav works, and then none.
       const auto deadline = std::chrono::steady_clock::now() + 10s;
       while (system.state() != State::Active && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(1ms);
       }
+      std::this_thread::sleep_for(100ms);
       const auto until = std::chrono::steady_clock::now() + 400ms;
       while (std::chrono::steady_clock::now() < until) {
-        crom::nav_msgs::msg::Odometry odom;
-        odom.header.stamp = easynav::to_stamp(localizer.now());
-        pose.set(odom);
+        auto pose = st::robot_at(1.0);
+        pose.header.stamp = easynav::to_stamp(clock.now());
+        mine.set("test.robot_pose", pose);
         std::this_thread::sleep_for(2ms);
       }
     });
   const auto result = system.run(100);
   giving.join();
   ASSERT_TRUE(result.ok) << result.reason;
-  const auto & controller = result.rt.stages.at(2);
-  // About 40 cycles with a pose, and the rest held: loose, the loops are not real-time here.
-  EXPECT_GE(controller.steps, 15u);
-  EXPECT_LE(controller.steps, 70u);
-  EXPECT_GE(controller.held, 15u);
+  // About 40 cycles with a recent pose: loose, the loops are not real-time here.
+  auto seen = system.nav_state().view("reader");
+  const int computed = st::value_of<int>(seen, "test.controller.updates");
+  EXPECT_GE(computed, 15);
+  EXPECT_LE(computed, 70);
+  EXPECT_GT(result.rt.stages.at(2).steps, static_cast<std::uint64_t>(computed) + 15u)
+    << "its stage ran all along";
+  // Told when it stops computing and when it computes again, each once.
+  EXPECT_EQ(log.count({"The controller does not compute: its robot pose is too old"}), 2u);
+  EXPECT_EQ(log.count({"The controller computes again"}, "INFO"), 1u);
+  EXPECT_DOUBLE_EQ(
+    seen.get<crom::nav_msgs::msg::Odometry>("robot_pose").pose.pose.position.x, 1.0);
 }
 
 TEST_F(SystemNodeTest, IfItCannotBeConfiguredItEndsAndSaysSo)
@@ -585,24 +558,21 @@ TEST_F(SystemNodeTest, AShutdownRequestedByTheRecoverySystemEndsItWithItsReason)
 TEST_F(SystemNodeTest, WhenItEndsTheRobotIsLeftStopped)
 {
   // A robot that reaches any speed at once and brakes at one metre per second squared.
-  auto with_limits = arguments(
-    dummies().set("robot_limits.max_linear_vel", 1.0).set("robot_limits.max_linear_acc", 1000.0)
-    .set("robot_limits.max_linear_decel", 1.0));
-  SystemNode system(with_limits);
+  // Its controller keeps commanding half a metre per second.
+  SystemNode system(
+    st::arguments(
+      {"controller_node:robot_limits.max_linear_vel:=1.0",
+        "controller_node:robot_limits.max_linear_acc:=1000.0",
+        "controller_node:robot_limits.max_linear_decel:=1.0", "controller_node:dummy.linear:=0.5"},
+      st::Plugins::TEST));
   crom::Component robot("robot", "/", Parameters().arguments());
   auto cmd_vel = robot.connect_in<crom::geometry_msgs::msg::Twist>("cmd_vel");
-  auto takeover = robot.connect_out<crom::geometry_msgs::msg::TwistStamped>(
-    easynav::kTakeoverVelocityTopic);
   std::atomic<double> top {0.0};
   std::thread driver([&] {
-      // Something keeps commanding the robot, as a recovery behaviour would.
       const auto deadline = std::chrono::steady_clock::now() + 10s;
       while (system.state() != State::Finalized &&
       std::chrono::steady_clock::now() < deadline)
       {
-        crom::geometry_msgs::msg::TwistStamped cmd;
-        cmd.twist.linear.x = 0.5;
-        takeover.set(cmd);
         if (const auto * twist = cmd_vel.get()) {
           top = std::max(top.load(), twist->linear.x);
         }
@@ -615,6 +585,12 @@ TEST_F(SystemNodeTest, WhenItEndsTheRobotIsLeftStopped)
   EXPECT_NEAR(top.load(), 0.5, 1e-9) << "it was moving";
   ASSERT_NE(cmd_vel.get(), nullptr);
   EXPECT_EQ(*cmd_vel.get(), crom::geometry_msgs::msg::Twist()) << "and the last word is a stop";
+  // The same in the navigation state: the command there is the stop.
+  auto seen = system.nav_state().view("test");
+  ASSERT_TRUE(seen.has("cmd_vel"));
+  EXPECT_EQ(
+    seen.get<crom::geometry_msgs::msg::TwistStamped>("cmd_vel").twist,
+    crom::geometry_msgs::msg::Twist());
 }
 
 TEST_F(SystemNodeTest, TheRecoverySystemWorksInBothLoopsAndAsksThingsOfTheSystem)
@@ -641,18 +617,15 @@ TEST_F(SystemNodeTest, AnAbortAskedFromAnotherLoopEndsTheMissionInTheGoalsLoop)
   SystemNode system(arguments());
   crom::Component outside("outside", "/", Parameters().arguments());
   auto goal = outside.connect_out<crom::geometry_msgs::msg::PoseStamped>("/goal_pose");
-  auto state =
-    outside.connect_in<crom::easynav_interfaces::msg::NavigationState>("/navigation_state");
-  using Nav = crom::easynav_interfaces::msg::NavigationState;
-  const auto wait_for = [&](std::uint8_t wanted) {
-      const auto deadline = std::chrono::steady_clock::now() + 10s;
-      while (std::chrono::steady_clock::now() < deadline) {
-        if (const auto * now = state.get(); now && now->state == wanted) {
-          return true;
-        }
-        std::this_thread::sleep_for(5ms);
-      }
-      return false;
+  // The mission, as every node reads it in the navigation state.
+  auto seen = system.nav_state().view("test");
+  using Nav = easynav::GoalManager::State;
+  const auto wait_for = [&](Nav wanted) {
+      return st::until(
+        [&] {
+          return st::look(seen).has("navigation_state") &&
+                 seen.get<Nav>("navigation_state") == wanted;
+        });
     };
   easynav::testing::LogCapture log;
   std::atomic<bool> done{false};

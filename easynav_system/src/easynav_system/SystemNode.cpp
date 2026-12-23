@@ -21,7 +21,6 @@
 #include <utility>
 #include <vector>
 
-#include "crom/geometry_msgs/msg/twist_stamped.hpp"
 #include "crom/nav_msgs/msg/goals.hpp"
 
 #include "easynav_common/Cycles.hpp"
@@ -33,8 +32,6 @@
 
 namespace easynav
 {
-
-using namespace std::chrono_literals;
 
 SystemNode::SystemNode(const NodeArguments & arguments)
 : crom::Component(make_component("system_node", arguments))
@@ -779,6 +776,8 @@ SystemNode::apply_reconfigure(ReconfigureRequest request)
       original_parameters_.emplace(value.node + "/" + value.setting.name(), value);
     }
   }
+  // No loop runs now: the view of the goals stage is free, and what it says is this node's.
+  nav_state_.begin().set(kReconfiguredKey, get_reconfigured_parameters());
   return true;
 }
 

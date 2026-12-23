@@ -27,7 +27,6 @@
 #include <string>
 #include <vector>
 
-
 #include "easynav_common/NodeNavState.hpp"
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_controller/ControllerNode.hpp"
@@ -39,7 +38,6 @@
 #include "easynav_recovery/RecoveryManagerNode.hpp"
 #include "easynav_sensors/SensorsNode.hpp"
 #include "easynav_system/GoalManager.hpp"
-#include "crom/nav_msgs/msg/goals.hpp"
 #include "crom/std_msgs/msg/string.hpp"
 
 namespace easynav
@@ -121,6 +119,10 @@ public:
   /// its value, as its printer shows it. What the TUI and `ros2 easynav nav_state` read.
   static constexpr char kNavStateTopic[] = "easynav_navstate";
 
+  /// @brief The key of the navigation state (a list of texts) that says the parameters
+  /// changed by a reconfiguration and not restored yet, each as "<node>/<parameter>".
+  static constexpr char kReconfiguredKey[] = "reconfigured_parameters";
+
   /// @brief How a run of EasyNav ended.
   struct Result
   {
@@ -130,7 +132,8 @@ public:
     std::string reason;
     /// What each loop did: the sequence as a whole and each of its stages, in order. The
     /// real-time one; the fast one (supervision, sensors, goals); the slow one (localizer,
-    /// maps, planner, recovery, views), so that heavy work never delays the fast one.
+    /// maps, the watch of the goals, planner, recovery, the navigation state as text), so
+    /// that heavy work never delays the fast one.
     crom::SequenceReport rt;
     crom::SequenceReport nort;
     crom::SequenceReport slow;
@@ -145,7 +148,7 @@ public:
   SystemNode & operator=(const SystemNode &) = delete;
 
   /**
-   * @brief Runs EasyNav: configures it, activates it and runs its two loops until it is
+   * @brief Runs EasyNav: configures it, activates it and runs its three loops until it is
    * told to stop (SIGINT, SIGTERM, a shutdown of its life cycle, a request of the recovery
    * system), and then leaves the robot stopped.
    * @param max_cycles For tests: ends after this many cycles of the loop that is not
@@ -159,7 +162,6 @@ public:
    * @return Whether it accepts the transition.
    */
   bool on_transition(crom::Transition transition);
-
 
   /// @brief Whether a shutdown was requested (see request_shutdown()).
   [[nodiscard]] bool is_shutdown_requested() const {return shutdown_requested_;}
@@ -185,7 +187,8 @@ public:
   /// @brief Asks for the parameters changed to be restored (SystemActions).
   bool request_restore_parameters(const std::string & reason) override;
 
-  /// @brief The parameters changed and not restored yet (SystemActions).
+  /// @brief The parameters changed and not restored yet (SystemActions). Also in the
+  /// navigation state, once a reconfiguration was applied: kReconfiguredKey.
   [[nodiscard]] std::vector<std::string> get_reconfigured_parameters() const override;
 
   /// @brief Whether a reconfiguration was asked for and not applied yet.

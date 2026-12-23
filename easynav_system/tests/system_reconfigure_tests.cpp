@@ -23,8 +23,9 @@
 
 #include "gtest/gtest.h"
 
-#include "crom/easynav_interfaces/msg/navigation_state.hpp"
 #include "crom/geometry_msgs/msg/pose_stamped.hpp"
+#include "crom/nav_msgs/msg/goals.hpp"
+#include "crom/nav_msgs/msg/path.hpp"
 
 #include "easynav_common/RobotGeometry.hpp"
 #include "easynav_common/TFInfo.hpp"
@@ -33,11 +34,14 @@
 #include "easynav_recovery/DummyRecoveryManager.hpp"
 #include "easynav_system/SystemNode.hpp"
 
+#include "SystemHarness.hpp"
+
 using easynav::ParameterChange;
 using easynav::SystemNode;
 using easynav::testing::Parameters;
 using State = crom::State;
 using namespace std::chrono_literals;
+namespace st = easynav_system_tests;
 
 namespace
 {
@@ -96,6 +100,13 @@ protected:
     return system.controller_node().get_robot_limits().max_linear_vel;
   }
 
+  // The parameters changed and not restored, as the navigation state says them.
+  static std::vector<std::string> told_changed(SystemNode & system)
+  {
+    auto seen = system.nav_state().view("test");
+    return st::value_of<std::vector<std::string>>(seen, SystemNode::kReconfiguredKey);
+  }
+
   easynav::testing::Domain domain_;
 };
 
@@ -112,6 +123,8 @@ TEST_F(SystemReconfigureTest, NothingIsChangedUnlessARecoverySystemAsks)
   EXPECT_TRUE(system.get_reconfigured_parameters().empty());
   EXPECT_FALSE(system.is_reconfigure_pending());
   EXPECT_EQ(log.count({"Reconfiguring EasyNav"}, "WARN"), 0u);
+  auto seen = system.nav_state().view("test");
+  EXPECT_FALSE(seen.has(SystemNode::kReconfiguredKey)) << "nothing to say until one is applied";
 }
 
 TEST_F(SystemReconfigureTest, AParameterAskedForIsSetAndEasyNavRunsOnWithIt)
@@ -122,6 +135,7 @@ TEST_F(SystemReconfigureTest, AParameterAskedForIsSetAndEasyNavRunsOnWithIt)
   EXPECT_TRUE(result.ok) << result.reason;
   EXPECT_DOUBLE_EQ(speed_of(system), 0.1) << "the controller was configured again with it";
   EXPECT_EQ(system.get_reconfigured_parameters(), std::vector<std::string>{kSpeedKey});
+  EXPECT_EQ(told_changed(system), std::vector<std::string>{kSpeedKey}) << "in the NavState too";
   EXPECT_EQ(
     log.count({"Reconfiguring EasyNav: the dummy recovery manager was told to"}, "WARN"), 1u)
     << "once: the new recovery manager sees it is already changed";
@@ -146,6 +160,7 @@ TEST_F(SystemReconfigureTest, WhatWasChangedIsRestoredWhenAsked)
   // Changed, restored, and then changed again by the third recovery manager, and so on:
   // whatever the last one was, the two are consistent.
   const auto changed = system.get_reconfigured_parameters();
+  EXPECT_EQ(told_changed(system), changed);
   if (changed.empty()) {
     EXPECT_DOUBLE_EQ(speed_of(system), 1.0) << "restored: the value it had before";
   } else {
@@ -192,16 +207,16 @@ TEST_F(SystemReconfigureTest, ParametersOfSeveralNodesAreChangedTogether)
   ASSERT_TRUE(
     system.request_reconfigure(
       {{"controller_node", {kSpeed, 0.3}}, {"controller_node", {"cmd_timeout", 2.0}},
-        {"system_node", {"stringview_freq", 0.0}}}, "several"));
+        {"system_node", {"nav_state_freq", 0.0}}}, "several"));
   const auto result = system.run(20);
   EXPECT_TRUE(result.ok) << result.reason;
   EXPECT_DOUBLE_EQ(speed_of(system), 0.3);
   EXPECT_DOUBLE_EQ(system.controller_node().param("cmd_timeout", 0.5).get(), 2.0);
-  EXPECT_DOUBLE_EQ(system.param("stringview_freq", 5.0).get(), 0.0);
-  EXPECT_EQ(
-    system.get_reconfigured_parameters(),
-    (std::vector<std::string>{"controller_node/cmd_timeout", kSpeedKey,
-      "system_node/stringview_freq"}));
+  EXPECT_DOUBLE_EQ(system.param("nav_state_freq", 5.0).get(), 0.0);
+  const std::vector<std::string> all {"controller_node/cmd_timeout", kSpeedKey,
+    "system_node/nav_state_freq"};
+  EXPECT_EQ(system.get_reconfigured_parameters(), all);
+  EXPECT_EQ(told_changed(system), all);
 }
 
 TEST_F(SystemReconfigureTest, ARequestForANodeThatIsNotOfEasyNavChangesNothing)
@@ -218,6 +233,7 @@ TEST_F(SystemReconfigureTest, ARequestForANodeThatIsNotOfEasyNavChangesNothing)
   EXPECT_EQ(result.nort.whole.steps, 20u) << "EasyNav was never taken down";
   EXPECT_DOUBLE_EQ(speed_of(system), 1.0) << "all or nothing";
   EXPECT_TRUE(system.get_reconfigured_parameters().empty());
+  EXPECT_TRUE(told_changed(system).empty());
   EXPECT_EQ(
     log.count({"Reconfiguration rejected (a typo)", "no node [no_such_node]"}, "ERROR"), 1u);
   EXPECT_EQ(log.count({"Reconfiguring EasyNav"}, "WARN"), 0u);
@@ -237,6 +253,7 @@ TEST_F(SystemReconfigureTest, AValueOfAnotherTypeIsRefusedAndThePreviousOnesStay
   EXPECT_DOUBLE_EQ(system.controller_node().param("cmd_timeout", 0.5).get(), 0.5)
     << "the one that could be set is put back";
   EXPECT_TRUE(system.get_reconfigured_parameters().empty());
+  EXPECT_TRUE(told_changed(system).empty());
   EXPECT_EQ(log.count({"Unable to set [controller_node/robot_limits.max_linear_vel]"}, "ERROR"),
     1u);
   EXPECT_EQ(log.count({"Reconfiguration failed, restoring the previous values"}, "ERROR"), 1u);
@@ -278,9 +295,9 @@ TEST_F(SystemReconfigureTest, TheRatesOfTheStagesAreThoseOfTheNewConfiguration)
   const auto result = system.run(100);
   EXPECT_TRUE(result.ok) << result.reason;
   EXPECT_DOUBLE_EQ(system.planner_node().get_frequency(), 100.0);
-  // At the rate of its loop the planner listens to nothing: no stage watches the goals.
-  ASSERT_EQ(result.slow.stages.size(), 5u);
-  EXPECT_GT(result.slow.stages[2].steps, 40u) << "at 10 Hz it would be about ten";
+  // Localizer, maps, the watch of the goals, planner, recovery, the state as text.
+  ASSERT_EQ(result.slow.stages.size(), 6u);
+  EXPECT_GT(result.slow.stages[3].steps, 40u) << "at 10 Hz it would be about ten";
 }
 
 TEST_F(SystemReconfigureTest, RestoringWithNothingChangedDoesNothing)
@@ -328,27 +345,17 @@ TEST_F(SystemReconfigureTest, TheMissionGoesOnAcrossAReconfiguration)
   SystemNode system(args);
   crom::Component outside("outside", "/", Parameters().arguments());
   auto goal = outside.connect_out<crom::geometry_msgs::msg::PoseStamped>("/goal_pose");
-  auto state =
-    outside.connect_in<crom::easynav_interfaces::msg::NavigationState>("/navigation_state");
-  using Nav = crom::easynav_interfaces::msg::NavigationState;
+  auto seen = system.nav_state().view("test");
+  using Nav = easynav::GoalManager::State;
   bool was_active = false;
   std::thread client([&] {
       const auto deadline = std::chrono::steady_clock::now() + 10s;
       while (system.state() != State::Active && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(2ms);
       }
-      crom::geometry_msgs::msg::PoseStamped pose;
-      pose.header.frame_id = "map";
-      pose.pose.position.x = 5.0;
-      pose.pose.orientation.w = 1.0;
-      goal.set(pose);
-      while (std::chrono::steady_clock::now() < deadline) {
-        if (const auto * now = state.get(); now && now->state == Nav::ACTIVE) {
-          was_active = true;
-          break;
-        }
-        std::this_thread::sleep_for(2ms);
-      }
+      goal.set(st::goal_at(5.0));
+      was_active = st::until(
+        [&] {return st::value_of<Nav>(seen, "navigation_state", Nav::IDLE) == Nav::ACTIVE;});
     });
   easynav::testing::LogCapture log;
   const auto result = system.run(150);
@@ -357,8 +364,12 @@ TEST_F(SystemReconfigureTest, TheMissionGoesOnAcrossAReconfiguration)
   ASSERT_TRUE(was_active) << "the goal started a mission before the reconfiguration";
   EXPECT_EQ(log.count({"Reconfiguring EasyNav"}, "WARN"), 1u);
   EXPECT_DOUBLE_EQ(speed_of(system), 0.1);
-  ASSERT_NE(state.get(), nullptr);
-  EXPECT_EQ(state.get()->state, Nav::ACTIVE) << "the mission was not lost";
+  // The mission was not lost: it is in the navigation state, which outlived it all.
+  EXPECT_EQ(st::value_of<Nav>(seen, "navigation_state", Nav::IDLE), Nav::ACTIVE);
+  const auto & goals = seen.get<crom::nav_msgs::msg::Goals>("goals");
+  ASSERT_EQ(goals.goals.size(), 1u);
+  EXPECT_DOUBLE_EQ(goals.goals[0].pose.position.x, 5.0);
+  EXPECT_FALSE(seen.get<bool>("navigation_paused"));
 }
 
 TEST_F(SystemReconfigureTest, TheWholeLifeCycleIsWalkedFromOutsideWhileTheLoopsRun)
@@ -413,4 +424,121 @@ TEST_F(SystemReconfigureTest, TheWholeLifeCycleIsWalkedFromOutsideWhileTheLoopsR
   running.join();
   EXPECT_TRUE(result.ok) << result.reason;
   EXPECT_GT(result.rt.whole.steps, 0u);
+}
+
+// With the plugins of the tests: the recovery manager asks what the test tells it to in the
+// navigation state, and the controller says there the limits it was configured with.
+class SystemReconfigureSequenceTest : public st::SystemTest
+{
+protected:
+  SystemReconfigureSequenceTest()
+  : system_(st::arguments(
+        {"controller_node:robot_limits.max_linear_vel:=1.0",
+          "recovery_node:recovery_manager.freq:=100.0"}, st::Plugins::TEST)),
+    mine_(system_.nav_state().view("test")), seen_(system_.nav_state().view("reader"))
+  {
+  }
+
+  // The top speed the controller plugin now working was configured with.
+  double speed() {return st::value_of<double>(seen_, "test.controller.max_linear_vel", -1.0);}
+
+  bool wait_for_speed(double wanted) {return st::until([&] {return speed() == wanted;});}
+
+  std::vector<std::string> changed()
+  {
+    return st::value_of<std::vector<std::string>>(seen_, SystemNode::kReconfiguredKey);
+  }
+
+  SystemNode system_;
+  easynav::NavState mine_;
+  easynav::NavState seen_;
+};
+
+TEST_F(SystemReconfigureSequenceTest, RestoreBringsBackTheOriginalValues)
+{
+  st::Running run(system_);
+  ASSERT_TRUE(wait_for_speed(1.0));
+  EXPECT_TRUE(changed().empty());
+
+  mine_.set("test.speed", 0.2);
+  ASSERT_TRUE(wait_for_speed(0.2));
+  EXPECT_EQ(changed(), std::vector<std::string>{kSpeedKey});
+  mine_.set("test.speed", 0.1);
+  ASSERT_TRUE(wait_for_speed(0.1));
+  EXPECT_EQ(changed(), std::vector<std::string>{kSpeedKey}) << "the same parameter, once";
+
+  mine_.set("test.restore", 1);
+  ASSERT_TRUE(wait_for_speed(1.0)) << "the value before the first change";
+  EXPECT_TRUE(st::until([&] {return changed().empty();}));
+
+  // Nothing to restore: EasyNav is not taken down again.
+  ASSERT_TRUE(st::until([&] {return st::value_of<int>(seen_, "test.recovery.instance") == 4;}));
+  const int instance = 4;
+  mine_.set("test.restore", 2);
+  ASSERT_TRUE(st::until([&] {
+      return st::value_of<int>(seen_, "test.recovery.restore_asked") == 2;
+    }));
+  const int updates = st::value_of<int>(seen_, "test.recovery.updates");
+  ASSERT_TRUE(
+    st::until([&] {return st::value_of<int>(seen_, "test.recovery.updates") > updates + 20;}));
+  EXPECT_EQ(st::value_of<int>(seen_, "test.recovery.instance"), instance);
+  EXPECT_DOUBLE_EQ(speed(), 1.0);
+
+  const auto result = run.end();
+  EXPECT_TRUE(result.ok) << result.reason;
+  EXPECT_FALSE(system_.is_shutdown_requested());
+}
+
+TEST_F(SystemReconfigureSequenceTest, TheRecoverySystemIsReloaded)
+{
+  st::Running run(system_);
+  ASSERT_TRUE(wait_for_speed(1.0));
+  ASSERT_TRUE(st::until([&] {return st::value_of<int>(seen_, "test.recovery.instance") == 1;}));
+  for (int change = 1; change <= 3; ++change) {
+    mine_.set("test.speed", 1.0 - 0.1 * change);
+    ASSERT_TRUE(wait_for_speed(1.0 - 0.1 * change)) << change;
+    // Another recovery manager, and another plugin of every kind: their counts start again.
+    ASSERT_TRUE(
+      st::until([&] {return st::value_of<int>(seen_, "test.recovery.instance") == change + 1;}))
+      << change;
+  }
+  const auto result = run.end();
+  EXPECT_TRUE(result.ok) << result.reason;
+}
+
+TEST_F(SystemReconfigureSequenceTest, WhatTheNodesLeftIsStillThereForTheNewPlugins)
+{
+  st::Running run(system_);
+  ASSERT_TRUE(wait_for_speed(1.0));
+  st::Navigator navigator;
+  mine_.set("test.robot_pose", st::robot_at(2.0, 1.0));
+  ASSERT_TRUE(navigator.navigate_to(5.0));
+  ASSERT_TRUE(
+    st::until([&] {return st::value_of<int>(seen_, "test.recovery.path_poses") == 2;}));
+  ASSERT_TRUE(
+    st::until(
+      [&] {return st::value_of<st::Odometry>(seen_, "robot_pose").pose.pose.position.x == 2.0;}));
+
+  // The localizer made for the new configuration leaves nothing: what it finds is the pose
+  // the one before left, and so do the planner and the controller.
+  ASSERT_TRUE(run.ask(crom::Transition::Deactivate)) << run.why();
+  ASSERT_TRUE(run.ask(crom::Transition::Cleanup)) << run.why();
+  const std::uint64_t poses = seen_.changes("robot_pose");
+  ASSERT_TRUE(run.set_parameter("/localizer_node", {"dummy.write", false})) << run.why();
+  ASSERT_TRUE(run.ask(crom::Transition::Configure)) << run.why();
+  ASSERT_TRUE(run.ask(crom::Transition::Activate)) << run.why();
+  ASSERT_TRUE(
+    st::until([&] {return st::value_of<int>(seen_, "test.recovery.instance") == 2;}));
+  ASSERT_TRUE(st::until([&] {return st::value_of<int>(seen_, "test.planner.updates") >= 3;}));
+  const auto pose = st::value_of<st::Odometry>(seen_, "robot_pose");
+  EXPECT_DOUBLE_EQ(pose.pose.pose.position.x, 2.0);
+  EXPECT_DOUBLE_EQ(pose.pose.pose.position.y, 1.0);
+  EXPECT_EQ(seen_.changes("robot_pose"), poses) << "nobody writes it now";
+  const auto path = st::value_of<crom::nav_msgs::msg::Path>(seen_, "path");
+  ASSERT_EQ(path.poses.size(), 2u) << "planned by the new planner, from the pose that was left";
+  EXPECT_DOUBLE_EQ(path.poses[0].pose.position.x, 2.0);
+  EXPECT_DOUBLE_EQ(path.poses[1].pose.position.x, 5.0);
+  EXPECT_EQ(navigator.state(), st::Client::State::ACCEPTED_AND_NAVIGATING);
+  const auto result = run.end();
+  EXPECT_TRUE(result.ok) << result.reason;
 }
