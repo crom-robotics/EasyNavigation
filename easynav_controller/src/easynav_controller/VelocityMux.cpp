@@ -27,6 +27,7 @@ namespace
 // Built once: select() runs every RT cycle, where no memory may be allocated.
 const std::string kNavigationPaused {"navigation_paused"};  // NOLINT(runtime/string)
 const std::string kInhibitMotion {kInhibitMotionKey};  // NOLINT(runtime/string)
+const std::string kSafetyStatus {kSafetyStatusKey};  // NOLINT(runtime/string)
 }  // namespace
 
 VelocityMux::Selection
@@ -36,12 +37,20 @@ VelocityMux::select(NavState & nav_state)
   const auto override_cmd = velocity_command::take(nav_state, VelocitySource::OVERRIDE);
   const auto takeover = velocity_command::take(nav_state, VelocitySource::TAKEOVER);
   const auto controller = velocity_command::take(nav_state, VelocitySource::CONTROLLER);
-  // Written by the goal manager and by the system: absent, neither paused nor inhibited.
+  // Written by the goal manager and by the system: absent, nothing is asked.
   const bool paused = nav_state.has(kNavigationPaused) && nav_state.get<bool>(kNavigationPaused);
   const bool inhibited = nav_state.has(kInhibitMotion) && nav_state.get<bool>(kInhibitMotion);
+  const bool protective_stop = nav_state.has(kSafetyStatus) &&
+    nav_state.get<SafetyChannelState>(kSafetyStatus).protective_stop;
 
   Selection selection;
-  if (inhibited) {
+  if (protective_stop) {
+    // The safety channel is stopping the robot: nobody may command it, recoveries included.
+    crom::geometry_msgs::msg::TwistStamped stop;
+    stop.header = controller ? controller->header : last_target_.header;
+    const bool fresh = controller.has_value() || last_choice_ != Choice::SAFETY_STOP;
+    selection = {stop, Choice::SAFETY_STOP, fresh, true};
+  } else if (inhibited) {
     // Nobody may command the robot: it brakes within the limits.
     crom::geometry_msgs::msg::TwistStamped stop;
     stop.header = controller ? controller->header : last_target_.header;

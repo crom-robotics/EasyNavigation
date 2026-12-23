@@ -18,6 +18,7 @@
 #ifndef EASYNAV_CONTROLLER__CONTROLLERNODE_HPP_
 #define EASYNAV_CONTROLLER__CONTROLLERNODE_HPP_
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -38,6 +39,7 @@
 #include "easynav_core/Transitions.hpp"
 #include "easynav_core/PluginSwitcher.hpp"
 #include "easynav_core/RobotLimits.hpp"
+#include "easynav_core/SafetyChannel.hpp"
 
 namespace easynav
 {
@@ -52,8 +54,8 @@ namespace easynav
  *   rate ("<name>.rt_freq"), and leaves it in the navigation state as "cmd_vel". A new one
  *   is proposed as the command of the controller (velocity_command::propose).
  * - "cmd_vel": in every real-time cycle, after the recovery system had its say, the command
- *   is selected among the proposals in the navigation state (VelocityMux: motion inhibited >
- *   override > takeover > "navigation_paused" > controller), smoothed within the robot
+ *   is selected among the proposals in the navigation state (VelocityMux: protective stop >
+ *   motion inhibited > override > takeover > "navigation_paused" > controller), smoothed within the robot
  *   limits (except an override) and published on "cmd_vel" (or "cmd_vel_stamped", see
  *   "use_cmd_vel_stamped"). This is the only place where a velocity command leaves EasyNav.
  *
@@ -68,6 +70,10 @@ namespace easynav
  * given, with perceptions that recent, and the robot is braked meanwhile; and when EasyNav is
  * deactivated or shut down it is braked within its deceleration limits, and the last command
  * published is an exact zero.
+ *
+ * What the safety channel imposes ("safety_status", see SafetyChannelState) is applied in
+ * every real-time cycle: zero at once during a protective stop, and the robot limits cut down
+ * to its safely limited speed.
  *
  * How old the robot pose may be is not its business: the system says it ("safety.max_pose_age",
  * safety::SafetySupervisor), and in safety mode inhibits motion ("inhibit_motion") meanwhile.
@@ -134,7 +140,8 @@ public:
    */
   void publish_cmd_vel_rt(crom::Cycle & cycle);
 
-  /// @brief Current robot limits (thread-safe: read from both loops).
+  /// @brief The robot limits being enforced (thread-safe: read from both loops): the
+  /// configured ones, cut down to the safely limited speed of the safety channel, if any.
   RobotLimits get_robot_limits() const override;
 
   /// @brief Whether a limit was given in the parameters ("robot_limits.<field>").
@@ -159,12 +166,19 @@ private:
   // Brakes the robot within its deceleration limits and ends with an exact zero.
   void stop_robot();
 
+  // Applies what the safety channel imposes to the limits enforced.
+  void apply_safety_channel(const SafetyChannelState & state);
+
   // Which input of the controller is missing or too old at \p now, if any: why, or null.
   const char * stale_input(const NavState & nav_state, crom::Time now) const;
 
   NodeNavState nav_state_ {"controller_node"};
 
-  RobotLimits robot_limits_;
+  RobotLimits robot_limits_;  // As configured.
+  // The safely limited speed in force: written by the real-time loop, read by any. Each one
+  // is a limit of its own.
+  std::atomic<double> safe_linear_vel_ {SafetyChannelState().max_linear_vel};
+  std::atomic<double> safe_angular_vel_ {SafetyChannelState().max_angular_vel};
   // Set only in transitions, when no step of any loop runs (CROM D-87): no lock.
   std::set<std::string> configured_limits_;
 

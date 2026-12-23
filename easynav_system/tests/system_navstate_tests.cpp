@@ -503,16 +503,19 @@ TEST_F(SystemNavStateTest, TheLocalizerAndAnOdometrySensorMayBothLeaveTheRobotPo
       EXPECT_DOUBLE_EQ(seen.get<Odometry>("robot_pose").pose.pose.position.x, 1.0);
       robot.odometry = true;
     }
-    // Both write it from now on: the pose is the one of whoever wrote last.
-    bool from_localizer = false, from_sensor = false;
-    EXPECT_TRUE(
-      until(
-        [&] {
-          const double x = look(seen).get<Odometry>("robot_pose").pose.pose.position.x;
-          from_localizer = from_localizer || x == 1.0;
-          from_sensor = from_sensor || x == 7.0;
-          return from_localizer && from_sensor;
-        })) << sensor_first;
+    // Both write it from now on: the pose is the one of whoever wrote last. The localizer
+    // writes right after the sensor, in the same cycle: it is silent for a while, so that
+    // seeing the one of the sensor is not a matter of luck.
+    const auto pose_is = [&](double x) {
+        return until(
+          [&] {return look(seen).get<Odometry>("robot_pose").pose.pose.position.x == x;});
+      };
+    auto asks = system.nav_state().view("test");
+    EXPECT_TRUE(pose_is(1.0)) << sensor_first;
+    asks.set("test.localizer.silent", true);
+    EXPECT_TRUE(pose_is(7.0)) << sensor_first;
+    asks.set("test.localizer.silent", false);
+    EXPECT_TRUE(pose_is(1.0)) << sensor_first;
     const auto result = run.end();
     EXPECT_TRUE(result.ok) << result.reason;
     EXPECT_EQ(log.count({"Another writer"}, ""), 0u) << sensor_first;

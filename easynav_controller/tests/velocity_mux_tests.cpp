@@ -22,6 +22,7 @@
 
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_controller/VelocityMux.hpp"
+#include "easynav_core/SafetyChannel.hpp"
 #include "easynav_core/VelocityCommand.hpp"
 
 using easynav::VelocityMux;
@@ -73,6 +74,14 @@ protected:
 
   void pause(bool paused) {goals_.set("navigation_paused", paused);}
   void inhibit(bool inhibited) {system_.set(easynav::kInhibitMotionKey, inhibited);}
+
+  void set_protective_stop(bool stop, bool lost = false)
+  {
+    easynav::SafetyChannelState state;
+    state.protective_stop = stop;
+    state.status_lost = lost;
+    system_.set(easynav::kSafetyStatusKey, state);
+  }
 
   easynav::NavState state_;
   easynav::NavState node_ {state_.view("controller_node")};
@@ -320,6 +329,109 @@ TEST_F(VelocityMuxTest, InhibitedMotionWinsOverPause)
   inhibit(false);
   propose(VelocitySource::CONTROLLER, cmd(0.5));
   EXPECT_EQ(select().choice, VelocityMux::Choice::PAUSED);
+}
+
+TEST_F(VelocityMuxTest, AProtectiveStopWinsOverEverySourceAndConsumesThem)
+{
+  pause(true);
+  set_protective_stop(true);
+  propose_all();
+
+  const auto sel = select();
+  EXPECT_EQ(sel.choice, VelocityMux::Choice::SAFETY_STOP);
+  EXPECT_EQ(sel.cmd.twist, Twist());
+  EXPECT_TRUE(sel.fresh);
+  for (const auto source :
+    {VelocitySource::CONTROLLER, VelocitySource::TAKEOVER, VelocitySource::OVERRIDE})
+  {
+    EXPECT_FALSE(pending(source)) << "no proposal may linger until the stop is released";
+  }
+}
+
+TEST_F(VelocityMuxTest, AProtectiveStopIsFreshOnEntryAndWhileTheControllerProposes)
+{
+  set_protective_stop(true);
+  EXPECT_TRUE(select().fresh) << "entering the stop is a new (zero) target";
+  EXPECT_FALSE(select().fresh) << "nothing new";
+
+  auto proposed = cmd(0.5);
+  proposed.header.frame_id = "base";
+  propose(VelocitySource::CONTROLLER, proposed);
+  const auto sel = select();
+  EXPECT_TRUE(sel.fresh) << "the controller is alive: no command timeout";
+  EXPECT_EQ(sel.cmd.header.frame_id, "base") << "the stop keeps the controller's header";
+  // A recovery alone renews nothing: it may not move the robot.
+  propose(VelocitySource::TAKEOVER, cmd(0.3));
+  propose(VelocitySource::OVERRIDE, cmd(0.3));
+  EXPECT_FALSE(select().fresh);
+}
+
+TEST_F(VelocityMuxTest, NoRestrictionWithoutStopOrWithoutStatus)
+{
+  propose(VelocitySource::CONTROLLER, cmd(0.5));
+  EXPECT_EQ(select().choice, VelocityMux::Choice::CONTROLLER);
+
+  set_protective_stop(false);
+  propose(VelocitySource::CONTROLLER, cmd(0.5));
+  EXPECT_EQ(select().choice, VelocityMux::Choice::CONTROLLER);
+
+  easynav::SafetyChannelState limited;
+  limited.max_linear_vel = 0.1;  // A speed limit is the smoother's business, not the mux's.
+  system_.set(easynav::kSafetyStatusKey, limited);
+  propose(VelocitySource::CONTROLLER, cmd(0.5));
+  const auto sel = select();
+  EXPECT_EQ(sel.choice, VelocityMux::Choice::CONTROLLER);
+  EXPECT_DOUBLE_EQ(sel.cmd.twist.linear.x, 0.5);
+}
+
+TEST_F(VelocityMuxTest, AfterAProtectiveStopNothingOldIsResumed)
+{
+  // controller -> stop -> released with no new proposal -> controller
+  propose(VelocitySource::CONTROLLER, cmd(0.5));
+  ASSERT_EQ(select().choice, VelocityMux::Choice::CONTROLLER);
+
+  set_protective_stop(true);
+  propose_all();
+  ASSERT_EQ(select().choice, VelocityMux::Choice::SAFETY_STOP);
+
+  set_protective_stop(false);
+  const auto released = select();
+  EXPECT_EQ(released.choice, VelocityMux::Choice::NONE);
+  EXPECT_EQ(released.cmd.twist, Twist()) << "the last target is the stop";
+
+  propose(VelocitySource::CONTROLLER, cmd(0.4));
+  const auto back = select();
+  EXPECT_EQ(back.choice, VelocityMux::Choice::CONTROLLER);
+  EXPECT_DOUBLE_EQ(back.cmd.twist.linear.x, 0.4);
+}
+
+TEST_F(VelocityMuxTest, ResetForgetsTheStop)
+{
+  set_protective_stop(true);
+  ASSERT_TRUE(select().fresh);
+  ASSERT_FALSE(select().fresh);
+
+  mux_.reset();
+  EXPECT_TRUE(select().fresh) << "after a reset, the stop is entered again";
+}
+
+TEST_F(VelocityMuxTest, AProtectiveStopWinsOverInhibitedMotion)
+{
+  inhibit(true);
+  set_protective_stop(true);
+  EXPECT_EQ(select().choice, VelocityMux::Choice::SAFETY_STOP);
+  // Released, still inhibited: entering it is news too.
+  set_protective_stop(false);
+  const auto sel = select();
+  EXPECT_EQ(sel.choice, VelocityMux::Choice::INHIBITED);
+  EXPECT_TRUE(sel.fresh);
+}
+
+TEST_F(VelocityMuxTest, ALostStatusStopsAsAnyProtectiveStop)
+{
+  set_protective_stop(true, true);
+  propose_all();
+  EXPECT_EQ(select().choice, VelocityMux::Choice::SAFETY_STOP);
 }
 
 TEST_F(VelocityMuxTest, NotInhibitedNothingChanges)

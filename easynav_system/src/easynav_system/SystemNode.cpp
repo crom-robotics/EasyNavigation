@@ -28,6 +28,7 @@
 #include "easynav_common/RobotGeometry.hpp"
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
+#include "easynav_core/SafetyChannel.hpp"
 #include "easynav_sensors/types/PointPerception.hpp"
 #include "easynav_system/RealTime.hpp"
 #include "easynav_system/SystemNode.hpp"
@@ -74,6 +75,18 @@ SystemNode::SystemNode(const NodeArguments & arguments)
         goals.goals.size() << " with :\n";
       for (const auto & goal : goals.goals) {
         text << "\t--> (" << goal.pose.position.x << ", " << goal.pose.position.y << ")\n";
+      }
+      return text.str();
+    });
+
+  NavState::register_printer<SafetyChannelState>(
+    [](const SafetyChannelState & state) {
+      std::ostringstream text;
+      const char * const lost = state.status_lost ? " (status lost)" : "";
+      text << (state.protective_stop ? "protective stop" : "no stop") << lost;
+      if (std::isfinite(state.max_linear_vel) || std::isfinite(state.max_angular_vel)) {
+        text << ", speed limited to " << state.max_linear_vel << " m/s, " <<
+          state.max_angular_vel << " rad/s";
       }
       return text.str();
     });
@@ -395,7 +408,8 @@ SystemNode::add_rt_stages(crom::Loop & rt)
   // activated. A plugin that gives no limit runs for new data as often as the loop.
   const auto most = [this](double rate) {return rate > 0.0 ? rate : rt_freq_;};
 
-  // Safety first: what it finds (a robot pose too old to move with) holds for the cycle.
+  // Safety first: what it finds (a protective stop of the safety channel, a robot pose too
+  // old to move with) holds for the whole cycle. Nothing it waits for ever holds this stage.
   rt.add(*this, [this](crom::Cycle & cycle) {check_safety_rt(cycle);})
   .cycle(kSafetyCycle);
 
@@ -507,18 +521,16 @@ void
 SystemNode::check_safety_rt(crom::Cycle & cycle)
 {
   auto & nav_state = nav_state_.begin_rt();
-  const bool pose_changed = safety_.cycle_rt(nav_state, cycle.now());
-  const bool rt_changed = safety_.watch_rt_loop(
-    nav_state, cycle.deadline_misses(), cycle.skipped());
+  const bool found = safety_.cycle_rt(nav_state, cycle.now());
+  const bool late = safety_.watch_rt_loop(nav_state, cycle.deadline_misses(), cycle.skipped());
   // What it says when something changes goes on "diagnostics" too.
-  if (!diagnostics_ || !(pose_changed || rt_changed)) {
+  if (!diagnostics_ || !(found || late)) {
     return;
   }
-  if (pose_changed) {
-    diagnostics_->report(*safety_.pose_status());
-  }
-  if (rt_changed) {
-    diagnostics_->report(*safety_.rt_status());
+  for (const auto * status : safety_.statuses()) {
+    if (status != nullptr) {
+      diagnostics_->report(*status);
+    }
   }
   diagnostics_->publish(cycle.now());
 }

@@ -21,6 +21,7 @@
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
 
 #include "easynav_common/types/NavState.hpp"
+#include "easynav_core/SafetyChannel.hpp"
 #include "easynav_core/VelocityCommand.hpp"
 
 namespace easynav
@@ -32,7 +33,8 @@ namespace easynav
  *
  * Takes the commands proposed in the navigation state since the last selection (see
  * velocity_command), each once, and picks, by priority:
- * 0. zero, braking within the limits, while motion is inhibited ("inhibit_motion");
+ * 0. zero, during a protective stop of the safety channel ("safety_status"), or braking
+ *    within the limits while motion is inhibited ("inhibit_motion");
  * 1. an emergency override (VelocitySource::OVERRIDE, published as is, not smoothed);
  * 2. a command that takes over the robot's motion (VelocitySource::TAKEOVER);
  * 3. zero, while navigation is paused ("navigation_paused");
@@ -43,7 +45,7 @@ class VelocityMux
 {
 public:
   /// @brief Who the selected command comes from.
-  enum class Choice {NONE, CONTROLLER, PAUSED, TAKEOVER, OVERRIDE, INHIBITED};
+  enum class Choice {NONE, CONTROLLER, PAUSED, TAKEOVER, OVERRIDE, INHIBITED, SAFETY_STOP};
 
   /// @brief This cycle's selection.
   struct Selection

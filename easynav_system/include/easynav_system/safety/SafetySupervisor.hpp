@@ -18,6 +18,7 @@
 #ifndef EASYNAV_SYSTEM__SAFETY__SAFETYSUPERVISOR_HPP_
 #define EASYNAV_SYSTEM__SAFETY__SAFETYSUPERVISOR_HPP_
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -28,11 +29,13 @@
 #include "crom/crom.hpp"
 #include "crom/diagnostic_msgs/msg/diagnostic_status.hpp"
 #include "crom/easynav_interfaces/msg/heartbeat.hpp"
+#include "crom/easynav_interfaces/msg/safety_status.hpp"
 #include "crom/std_msgs/msg/string.hpp"
 
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_controller/ControllerNode.hpp"
 #include "easynav_system/safety/ConfigurationFingerprint.hpp"
+#include "easynav_system/safety/SafetyChannelMonitor.hpp"
 
 namespace easynav::safety
 {
@@ -40,6 +43,10 @@ namespace easynav::safety
 /// @brief Where the heartbeat is published (easynav_interfaces/Heartbeat), every
 /// "safety.heartbeat.period" seconds while EasyNav is active.
 inline constexpr char kHeartbeatTopic[] = "easynav_heartbeat";
+
+/// @brief Where the safety channel says its state (easynav_interfaces/SafetyStatus), if
+/// "safety.status.timeout" is given.
+inline constexpr char kSafetyStatusTopic[] = "easynav_safety_status";
 
 /**
  * @class SafetySupervisor
@@ -70,8 +77,12 @@ inline constexpr char kHeartbeatTopic[] = "easynav_heartbeat";
  * - "safety.max_pose_age" (s, default 1.0; 0: off): a "robot_pose" older than this (its stamp,
  *   time of the domain), or not finite, is an ERROR ("diagnostics.robot_pose"); in safety mode,
  *   motion is also inhibited ("inhibit_motion": the robot brakes to zero) until it is usable.
- * - "safety.status.timeout" (s, default 0: off; required in safety mode) is checked here; the
- *   safety channel it turns on is not in the supervisor yet.
+ * - "safety.status.timeout" (s, default 0: off; required in safety mode): the safety channel's
+ *   state (SafetyStatus) is received on "easynav_safety_status" and applied in every real-time
+ *   cycle through NavState ("safety_status"): during a protective stop EasyNav commands zero
+ *   and keeps the mission; a safely limited speed cuts the robot limits down. With no valid
+ *   status within the timeout, it is a protective stop. Changes are told in
+ *   "diagnostics.safety_status": a WARN in a protective stop, an ERROR if the status is lost.
  *
  * In safety mode the configuration is frozen from the first configure on: no parameter of any
  * node changes, whoever asks.
@@ -99,10 +110,20 @@ public:
   /// @brief On activation: what was reported starts over.
   void on_activate();
 
-  /// @brief First in every real-time cycle, at \p now: checks the age of the robot pose.
-  /// (The safety channel, step 5, comes here too.)
-  /// @return Whether what it says of the robot pose changed (see pose_status()).
+  /// @brief First in every real-time cycle, at \p now: writes what the safety channel imposes,
+  /// and checks the age of the robot pose.
+  /// @return Whether what it says of any of them changed (see statuses()).
   bool cycle_rt(NavState & nav_state, crom::Time now);
+
+  /// @brief Whether the safety channel is listened to ("safety.status.timeout" > 0).
+  [[nodiscard]] bool is_safety_status_enabled() const {return safety_status_in_.has_value();}
+
+  /// @brief What it last said of the safety channel ("diagnostics.safety_status"); null:
+  /// nothing yet.
+  [[nodiscard]] const crom::diagnostic_msgs::msg::DiagnosticStatus * channel_status() const
+  {
+    return channel_status_.message.empty() ? nullptr : &channel_status_;
+  }
 
   /// @brief What it last said of the robot pose ("diagnostics.robot_pose"); null: nothing yet.
   [[nodiscard]] const crom::diagnostic_msgs::msg::DiagnosticStatus * pose_status() const
@@ -144,6 +165,10 @@ public:
     return rt_reported_ ? &rt_status_ : nullptr;
   }
 
+  /// @brief Everything it says in "diagnostics", as of now; null: nothing yet.
+  [[nodiscard]] std::array<const crom::diagnostic_msgs::msg::DiagnosticStatus *, 3>
+  statuses() const {return {channel_status(), pose_status(), rt_status()};}
+
   /// @brief "safety.mode", as of the last configure.
   [[nodiscard]] bool is_safety_mode() const {return safety_mode_;}
 
@@ -158,14 +183,33 @@ private:
   std::atomic<bool> lock_memory_ {false};
   double max_linear_vel_ {0.0};
   double max_angular_vel_ {0.0};
-  // Checked only, until its step (5): the safety channel.
-  double safety_status_timeout_ {0.0};
 
   using Status = crom::diagnostic_msgs::msg::DiagnosticStatus;
+
+  /// @brief Writes what the safety channel imposes at \p now; reports its changes.
+  /// @return Whether what it reports changed.
+  bool check_channel(NavState & nav_state, crom::Time now);
+
+  /// @brief Takes what the safety channel said last, if it is new.
+  void listen_to_channel(crom::Time now);
+
+  /// @brief Reports \p message about the safety channel.
+  void report_channel(NavState & nav_state, std::uint8_t level, const char * message);
 
   /// @brief Checks the age of "robot_pose" at \p now; reports and, in safety mode, inhibits.
   /// @return Whether what it reports changed.
   bool check_pose_age(NavState & nav_state, crom::Time now);
+
+  // Safety channel: received and applied in the real-time loop. Not a declared input of its
+  // stage: CROM holds a stage whose input expired, and this one has to run to stop the robot.
+  double safety_status_timeout_ {0.0};
+  std::optional<crom::In<crom::easynav_interfaces::msg::SafetyStatus>> safety_status_in_;
+  std::optional<crom::SampleInfo> last_sample_;
+  SafetyChannelMonitor channel_;
+  // What was last told of it, and whether it is to be told again (EasyNav was activated).
+  std::optional<SafetyChannelMonitor::Evaluation> last_channel_;
+  bool tell_channel_again_ {false};
+  Status channel_status_;
 
   // Heartbeat: published from the real-time loop only, once active.
   double heartbeat_period_ {0.0};

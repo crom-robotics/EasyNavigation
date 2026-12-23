@@ -656,13 +656,3 @@ TEST_F(SystemSafetyModeTest, TheConfigurationIsPublishedForWhoeverComesLater)
   EXPECT_FALSE(make_transition(system, Transition::Configure));
   EXPECT_FALSE(in.updated());
 }
-
-// (Official: SystemSafetyChannelTest. The parameter is checked here; the channel it turns on
-// comes with the safety channel.)
-TEST_F(SystemSafetyModeTest, InvalidSafetyStatusTimeoutsFailToConfigure)
-{
-  for (const std::string timeout : {"-0.1", ".nan", ".inf"}) {
-    EXPECT_FALSE(configures({"system_node:safety.status.timeout:=" + timeout})) << timeout;
-  }
-  EXPECT_TRUE(configures({"system_node:safety.status.timeout:=0.5"}));
-}

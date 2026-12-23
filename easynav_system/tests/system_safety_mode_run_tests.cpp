@@ -376,6 +376,7 @@ TEST_F(SystemSafetyModeRunTest, LateRtCyclesStopEasyNavInSafetyMode)
   auto seen = system.nav_state().view("reader");
   auto asks = system.nav_state().view("test");
   Robot robot;
+  SafetyChannel channel(channel_status(false));
   Plc plc;
   easynav::testing::LogCapture log;
   Running run(system);
@@ -452,6 +453,7 @@ TEST_F(SystemSafetyModeRunTest, AControllerOverrunningTheRtCycleStopsEasyNavInSa
       Plugins::TEST));
   auto seen = system.nav_state().view("reader");
   Robot robot;
+  SafetyChannel channel(channel_status(false));
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));
   // About 16 cycles on time: it moves.
@@ -601,6 +603,7 @@ TEST_F(SystemSafetyModeRunTest, AnOldRobotPoseBrakesTheRobotInSafetyMode)
   auto seen = system.nav_state().view("reader");
   auto asks = system.nav_state().view("test");
   Robot robot;
+  SafetyChannel channel(channel_status(false));
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));
   ASSERT_TRUE(robot.is_sent(0.3)) << "localized: moving";

@@ -72,7 +72,7 @@ namespace easynav
  * schedule EasyNav really keeps.
  *
  *     rt, in real time ("use_real_time"), "rt_freq" times per second:
- *       /system_node:safety      every cycle     is the robot pose usable?
+ *       /system_node:safety      every cycle     may the robot move? (safety channel, robot pose)
  *       /system_node:heartbeat   its period      "easynav_heartbeat", if it has a period
  *       /sensors_node:rt         every cycle     the sensors are read     raises "perceptions"
  *       /localizer_node:rt       <loc>.rt_freq   where the robot is       on it; raises "pose"
@@ -105,8 +105,8 @@ namespace easynav
  *
  * It is also what the recovery system asks things of (SystemActions).
  *
- * Safety ("safety.*" parameters, configuration hash, heartbeat, age of the robot pose, late
- * real-time cycles): safety::SafetySupervisor.
+ * Safety ("safety.*" parameters, configuration hash, heartbeat, safety channel, age of
+ * the robot pose, late real-time cycles): safety::SafetySupervisor.
  */
 class SystemNode : public crom::Component, public SystemActions
 {

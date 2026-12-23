@@ -21,12 +21,14 @@
 
 #include <sys/resource.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -36,6 +38,7 @@
 #include "gtest/gtest.h"
 
 #include "crom/diagnostic_msgs/msg/diagnostic_status.hpp"
+#include "crom/easynav_interfaces/msg/safety_status.hpp"
 #include "crom/geometry_msgs/msg/pose_stamped.hpp"
 #include "crom/geometry_msgs/msg/twist.hpp"
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
@@ -43,6 +46,7 @@
 
 #include "easynav_common/RobotGeometry.hpp"
 #include "easynav_common/TFInfo.hpp"
+#include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
 #include "easynav_common/types/NavState.hpp"
@@ -63,6 +67,7 @@ using Odometry = crom::nav_msgs::msg::Odometry;
 using PoseStamped = crom::geometry_msgs::msg::PoseStamped;
 using Twist = crom::geometry_msgs::msg::Twist;
 using TwistStamped = crom::geometry_msgs::msg::TwistStamped;
+using SafetyStatus = crom::easynav_interfaces::msg::SafetyStatus;
 
 /// Which plugins EasyNav is made with.
 enum class Plugins
@@ -117,7 +122,8 @@ inline std::vector<std::string> no_ramps(std::vector<std::string> of_nodes = {})
   return of_nodes;
 }
 
-/// A valid safety mode configuration of EasyNav, plus `extra` (which wins).
+/// A valid safety mode configuration of EasyNav, plus `extra` (which wins). The robot only
+/// moves with a SafetyChannel that lets it.
 inline std::vector<std::string> safe(std::vector<std::string> extra = {})
 {
   std::vector<std::string> args {
@@ -331,6 +337,83 @@ private:
   crom::In<TwistStamped> cmd_vel_;
   crom::In<TwistStamped> in_force_;
   std::vector<TwistStamped> sent_;
+};
+
+/// The state of a safety channel in the field "warehouse": a protective stop or not, and a
+/// safely limited speed if there is one (linear and angular).
+inline SafetyStatus channel_status(
+  bool protective_stop, std::optional<double> speed_limit = std::nullopt)
+{
+  SafetyStatus status;
+  status.protective_stop = protective_stop;
+  status.speed_limited = speed_limit.has_value();
+  status.max_linear_vel = speed_limit.value_or(0.0);
+  status.max_angular_vel = speed_limit.value_or(0.0);
+  status.active_field = "warehouse";
+  return status;
+}
+
+/// The safety channel (a safety PLC, a scanner...) of a robot: it says its state every 10 ms,
+/// from a thread of its own, as a device does; none at first, unless one is given.
+class SafetyChannel
+{
+public:
+  explicit SafetyChannel(
+    std::optional<SafetyStatus> status = std::nullopt, const crom::Options & options = {})
+  : node_("safety_channel", "/", Parameters().arguments()),
+    out_(node_.connect_out<SafetyStatus>("/easynav_safety_status", options)),
+    status_(std::move(status)), thread_([this] {publish();})
+  {
+  }
+
+  ~SafetyChannel()
+  {
+    ended_ = true;
+    thread_.join();
+  }
+
+  SafetyChannel(const SafetyChannel &) = delete;
+  SafetyChannel & operator=(const SafetyChannel &) = delete;
+
+  /// From now on this is its state: said at once.
+  void say(const SafetyStatus & status)
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    status_ = status;
+    send();
+  }
+
+  /// It says nothing more.
+  void silence()
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    status_.reset();
+  }
+
+private:
+  void send()
+  {
+    status_->header.stamp = easynav::to_stamp(crom::now());
+    out_.set(*status_);
+  }
+
+  void publish()
+  {
+    while (!ended_) {
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (status_) {send();}
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+
+  crom::Component node_;
+  crom::Out<SafetyStatus> out_;
+  std::mutex mutex_;
+  std::optional<SafetyStatus> status_;
+  std::atomic<bool> ended_ {false};
+  std::thread thread_;
 };
 
 /// EasyNav running in a thread of its own, as system_main runs it, and an operator that

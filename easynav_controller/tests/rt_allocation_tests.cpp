@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <new>
 #include <string>
 
@@ -31,6 +32,7 @@
 #include "easynav_controller/VelocitySmoother.hpp"
 #include "easynav_controller/safety/CommandGuard.hpp"
 #include "easynav_core/RobotLimits.hpp"
+#include "easynav_core/SafetyChannel.hpp"
 #include "easynav_core/VelocityCommand.hpp"
 
 namespace
@@ -142,6 +144,37 @@ TEST(RtAllocationTest, PausedAndInhibitedPathDoesNotAllocateOnceWarm)
   counting = false;
 
   EXPECT_EQ(allocations.load(), 0u) << "allocations in 1000 RT cycles paused and inhibited";
+}
+
+TEST(RtAllocationTest, SafetyChannelPathDoesNotAllocateOnceWarm)
+{
+  VelocityPath path;
+  const easynav::RobotLimits configured;
+  const std::string key {easynav::kSafetyStatusKey};
+  // What the system writes and the controller node applies, every RT cycle: stops and speed
+  // limits.
+  auto cycle = [&](int i) {
+      easynav::SafetyChannelState state;
+      state.protective_stop = i % 3 == 0;
+      state.max_linear_vel = (i % 2 == 0) ? 0.2 : std::numeric_limits<double>::infinity();
+      path.others.set(key, state);
+      path.node.begin_cycle();
+      const auto & applied = path.node.get<easynav::SafetyChannelState>(key);
+      path.smoother.set_limits(easynav::limited_by(configured, applied));
+      path.cycle(i % 2 == 0);
+    };
+  for (int i = 0; i < 20; ++i) {
+    cycle(i);
+  }
+
+  allocations = 0;
+  counting = true;
+  for (int i = 0; i < 1000; ++i) {
+    cycle(i);
+  }
+  counting = false;
+
+  EXPECT_EQ(allocations.load(), 0u) << "allocations in 1000 RT cycles with the safety channel";
 }
 
 TEST(RtAllocationTest, GuardedVelocityOutputDoesNotAllocateOnceWarm)

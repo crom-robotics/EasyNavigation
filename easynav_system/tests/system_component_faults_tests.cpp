@@ -277,6 +277,7 @@ TEST_P(LocalizerLosesThePoseTest, TheOldPoseIsAnErrorAndTheRobotGoesOn)
 TEST_P(LocalizerLosesThePoseTest, InSafetyModeTheRobotIsBrakedOnceThePoseIsTooOld)
 {
   if (!real_time()) {GTEST_SKIP() << "needs real-time scheduling, not allowed here";}
+  SafetyChannel channel(channel_status(false));
   start(
     together(
       {safe(), faulty_localizer({"system_node:safety.max_pose_age:=0.2"}),

@@ -47,6 +47,7 @@ constexpr double kStopMargin = 0.2;
 // Built once: read in every RT cycle, where no memory may be allocated.
 const std::string kCmdVel {"cmd_vel"};  // NOLINT(runtime/string)
 const std::string kRobotPose {"robot_pose"};  // NOLINT(runtime/string)
+const std::string kSafetyStatus {kSafetyStatusKey};  // NOLINT(runtime/string)
 
 /// @brief A twist as the dump of the navigation state shows it.
 void print(std::ostream & out, const crom::geometry_msgs::msg::Twist & twist)
@@ -137,7 +138,9 @@ ControllerNode::on_transition(crom::Transition transition)
 bool
 ControllerNode::on_configure()
 {
-  // Limits first: plugins query them while initializing.
+  // Limits first: plugins query them while initializing. The configured ones, until the
+  // real-time cycle applies the safety channel's state.
+  apply_safety_channel(SafetyChannelState());
   read_parameters();
 
   if (!command_guard_.configure(*this)) {
@@ -307,9 +310,14 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
     last_smoother_step_.reset();
   }
 
+  if (nav_state.has(kSafetyStatus)) {
+    apply_safety_channel(nav_state.get<SafetyChannelState>(kSafetyStatus));
+  }
+
   // A proposal that is not finite is as none: the next source, or the last valid target.
   const bool discarded = command_guard_.discard_non_finite(nav_state);
-  // What was proposed since the last cycle, each once; paused or inhibited, a stop.
+  // What was proposed since the last cycle, each once; paused, inhibited or stopped by the
+  // safety channel, a stop.
   auto selection = mux_.select(nav_state);
 
   // Whose command the robot follows: a new proposal says it; with none, the last one's.
@@ -345,6 +353,9 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
   last_smoother_step_ = now;
 
   auto cmd = selection.cmd;
+  if (selection.choice == VelocityMux::Choice::SAFETY_STOP) {
+    smoother_.reset();  // The safety channel stops the robot: no ramp from what it was sent.
+  }
   if (selection.smooth) {
     const bool ramping = !smoother_.reached(selection.cmd.twist);
     // Controllers restamp their stop every cycle: a zero at rest is nothing new either
@@ -365,7 +376,10 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
 RobotLimits
 ControllerNode::get_robot_limits() const
 {
-  return robot_limits_;
+  SafetyChannelState channel;
+  channel.max_linear_vel = safe_linear_vel_;
+  channel.max_angular_vel = safe_angular_vel_;
+  return limited_by(robot_limits_, channel);
 }
 
 bool
@@ -377,8 +391,32 @@ ControllerNode::is_robot_limit_configured(const std::string & field) const
 void
 ControllerNode::set_robot_limits(const RobotLimits & limits)
 {
+  // A plugin gives back what it was told, with its own changes: a limit still as the safety
+  // channel cuts it is not a new one, or it would stay cut once the channel lifts it.
+  const RobotLimits enforced = get_robot_limits();
+  const RobotLimits configured = robot_limits_;
   robot_limits_ = limits;
-  smoother_.set_limits(limits);
+  for (const auto limit : {&RobotLimits::max_linear_vel, &RobotLimits::min_linear_vel,
+      &RobotLimits::max_lateral_vel, &RobotLimits::max_vertical_vel,
+      &RobotLimits::max_angular_vel})
+  {
+    if (limits.*limit == enforced.*limit) {
+      robot_limits_.*limit = configured.*limit;
+    }
+  }
+  smoother_.set_limits(get_robot_limits());
+}
+
+void
+ControllerNode::apply_safety_channel(const SafetyChannelState & state)
+{
+  if (safe_linear_vel_ == state.max_linear_vel && safe_angular_vel_ == state.max_angular_vel) {
+    return;
+  }
+  safe_linear_vel_ = state.max_linear_vel;
+  safe_angular_vel_ = state.max_angular_vel;
+  // A lower limit is reached with the deceleration limits.
+  smoother_.set_limits(get_robot_limits());
 }
 
 void

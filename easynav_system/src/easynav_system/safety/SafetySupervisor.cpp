@@ -19,6 +19,7 @@
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -39,11 +40,14 @@ namespace
 {
 
 using crom::easynav_interfaces::msg::Heartbeat;
+using crom::easynav_interfaces::msg::SafetyStatus;
 
 // Built once: used in every real-time cycle.
 const std::string kRobotPose {"robot_pose"};  // NOLINT(runtime/string)
 const std::string kInhibitMotion {kInhibitMotionKey};  // NOLINT(runtime/string)
 const std::string kDiagnosticsGroup {"diagnostics"};  // NOLINT(runtime/string)
+const std::string kSafetyStatus {kSafetyStatusKey};  // NOLINT(runtime/string)
+const std::string kChannelDiagnostic {"diagnostics.safety_status"};  // NOLINT(runtime/string)
 const std::string kPoseDiagnostic {"diagnostics.robot_pose"};  // NOLINT(runtime/string)
 const std::string kRtDiagnostic {"diagnostics.rt_cycle"};  // NOLINT(runtime/string)
 
@@ -56,6 +60,7 @@ constexpr std::uint32_t kHeartbeatsKept = 16;
 // The longest message about the robot pose: reserved once, written in real time.
 constexpr std::size_t kPoseMessageSize = 160;
 constexpr std::size_t kRtMessageSize = 200;
+constexpr std::size_t kChannelMessageSize = 200;
 // The stage of a heartbeat that is off (Hz): slower than any loop.
 constexpr double kIdleRate = 0.001;
 
@@ -191,6 +196,28 @@ SafetySupervisor::check_system(crom::Component & node)
   }
   heartbeat_.safety_mode = safety_mode_;
 
+  // Made again on every configure: what was received before is forgotten.
+  safety_status_in_.reset();
+  last_sample_.reset();
+  if (std::isfinite(safety_status_timeout_) && safety_status_timeout_ > 0.0) {
+    channel_.configure(safety_status_timeout_);
+    crom::Options options;
+    options.depth = 1;
+    options.reliable = true;
+    try {
+      safety_status_in_.emplace(node.connect_in<SafetyStatus>(kSafetyStatusTopic, options));
+    } catch (const crom::Error & e) {
+      errors.push_back(
+        std::string("safety.status.timeout: unable to listen to ") + kSafetyStatusTopic + ": " +
+        e.what());
+    }
+  }
+
+  channel_status_.name = "safety_status";
+  channel_status_.hardware_id = node.name();
+  channel_status_.message.reserve(kChannelMessageSize);
+  channel_status_.values.clear();
+  channel_status_.values.reserve(2);
   pose_status_.name = "robot_pose";
   pose_status_.hardware_id = node.name();
   pose_status_.message.reserve(kPoseMessageSize);
@@ -279,6 +306,10 @@ SafetySupervisor::on_configured(const Nodes & nodes, NavState & nav_state)
     configuration_hash_ = hash;
   }
   nav_state.set("configuration_hash", hash);
+  // Without a safety channel, no restriction; with it, a stop until its first status.
+  nav_state.set(
+    kSafetyStatus,
+    safety_status_in_ ? channel_.evaluate(crom::Time()).state : SafetyChannelState());
   heartbeat_.configuration_hash = hash;
 
   // Saved and published, to see what differs when two fingerprints do.
@@ -327,12 +358,122 @@ void
 SafetySupervisor::on_activate()
 {
   last_pose_stale_.reset();
+  tell_channel_again_ = true;
 }
 
 bool
 SafetySupervisor::cycle_rt(NavState & nav_state, crom::Time now)
 {
-  return check_pose_age(nav_state, now);
+  const bool channel_changed = check_channel(nav_state, now);
+  const bool pose_changed = check_pose_age(nav_state, now);
+  return channel_changed || pose_changed;
+}
+
+void
+SafetySupervisor::listen_to_channel(crom::Time now)
+{
+  try {
+    const SafetyStatus * status = safety_status_in_->get();
+    const auto sample = safety_status_in_->info();
+    if (status == nullptr || !sample) {
+      channel_.expired();  // Its publisher says how long it is good for ("valid_for").
+      return;
+    }
+    const bool is_new = !last_sample_ || last_sample_->seq != sample->seq ||
+      last_sample_->writer != sample->writer || last_sample_->stamp != sample->stamp;
+    if (is_new) {
+      last_sample_ = sample;
+      channel_.received(*status, sample->stamp, now);
+    }
+  } catch (const std::exception & e) {
+    channel_.unreadable(e.what());
+  }
+}
+
+bool
+SafetySupervisor::check_channel(NavState & nav_state, crom::Time now)
+{
+  if (!safety_status_in_) {
+    // Turned off: what was told of it does not hold any more.
+    if (last_channel_) {
+      last_channel_.reset();
+      report_channel(nav_state, Status::OK, "Safety channel: not used");
+      return true;
+    }
+    return false;
+  }
+
+  listen_to_channel(now);
+  const auto evaluation = channel_.evaluate(now);
+  nav_state.set(kSafetyStatus, evaluation.state);
+  if (!tell_channel_again_ && last_channel_ && *last_channel_ == evaluation) {
+    return false;  // Only changes.
+  }
+  tell_channel_again_ = false;
+  last_channel_ = evaluation;
+
+  // Written in a buffer and in memory reserved before: nothing is allocated here.
+  char message[kChannelMessageSize];
+  std::uint8_t level = Status::ERROR;
+  switch (evaluation.condition) {
+    case SafetyChannelMonitor::Condition::NO_STATUS:
+      std::snprintf(
+        message, sizeof(message), "No safety status received on %s: robot stopped",
+        kSafetyStatusTopic);
+      break;
+    case SafetyChannelMonitor::Condition::STALE:
+      std::snprintf(
+        message, sizeof(message), "No safety status for more than %g s: robot stopped",
+        safety_status_timeout_);
+      break;
+    case SafetyChannelMonitor::Condition::INVALID:
+      std::snprintf(
+        message, sizeof(message), "Invalid safety status (%s): robot stopped",
+        channel_.invalid_reason());
+      break;
+    case SafetyChannelMonitor::Condition::VALID:
+      level = evaluation.state.protective_stop ? Status::WARN : Status::OK;
+      const char * const stop = evaluation.state.protective_stop ?
+        "Protective stop by the safety channel" : "Safety channel: no stop";
+      if (std::isfinite(evaluation.state.max_linear_vel)) {
+        std::snprintf(
+          message, sizeof(message), "%s, speed limited to %g m/s, %g rad/s", stop,
+          evaluation.state.max_linear_vel, evaluation.state.max_angular_vel);
+      } else {
+        std::snprintf(message, sizeof(message), "%s", stop);
+      }
+      break;
+  }
+
+  if (const auto & last = channel_.last_status()) {
+    channel_status_.values.resize(2);
+    channel_status_.values[0].key = "active_field";
+    channel_status_.values[0].value = last->active_field;
+    channel_status_.values[1].key = "muting";
+    channel_status_.values[1].value = last->muting ? "true" : "false";
+  } else {
+    channel_status_.values.clear();
+  }
+  report_channel(nav_state, level, message);
+  return true;
+}
+
+void
+SafetySupervisor::report_channel(NavState & nav_state, std::uint8_t level, const char * message)
+{
+  channel_status_.level = level;
+  channel_status_.message.assign(message);
+  if (node_ != nullptr) {
+    if (level == Status::OK) {
+      node_->info(channel_status_.message);
+    } else if (level == Status::WARN) {
+      node_->warn(channel_status_.message);
+    } else {
+      node_->error(channel_status_.message);
+    }
+  }
+  nav_state.set(kChannelDiagnostic, channel_status_);
+  nav_state.add_to_group(kDiagnosticsGroup, kChannelDiagnostic);
 }
 
 std::optional<std::chrono::nanoseconds>

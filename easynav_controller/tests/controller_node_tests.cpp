@@ -42,6 +42,7 @@
 #include "easynav_controller/ControllerNode.hpp"
 #include "easynav_core/ControllerMethodBase.hpp"
 #include "easynav_core/RobotLimits.hpp"
+#include "easynav_core/SafetyChannel.hpp"
 #include "easynav_core/VelocityCommand.hpp"
 
 using easynav::ControllerNode;
@@ -104,6 +105,7 @@ struct Parts
 
   void pause(bool paused) {goals.set("navigation_paused", paused);}
   void inhibit(bool inhibited) {system.set(easynav::kInhibitMotionKey, inhibited);}
+  void safety(const easynav::SafetyChannelState & s) {system.set(easynav::kSafetyStatusKey, s);}
 
   // Whether a proposal of `source` is still to be taken.
   bool pending(VelocitySource source)
@@ -2553,4 +2555,309 @@ TEST_F(ControllerNodeTest, lifecycle_shutdown_from_inactive)
     EXPECT_EQ(node.state(), State::Finalized);
     EXPECT_EQ(node.get_loaded_controller(), "");
   }
+}
+
+// ─── The safety channel ──────────────────────────────────────────────────────────────────────
+
+TEST_F(ControllerNodeTest, SafelyLimitedSpeedLimitsTheLateralVelocityToo)
+{
+  RobotLimits limits;
+  limits.max_lateral_vel = 0.8;
+  easynav::SafetyChannelState state;
+  state.max_linear_vel = 0.25;
+  EXPECT_DOUBLE_EQ(easynav::limited_by(limits, state).max_lateral_vel, 0.25);
+  state.max_linear_vel = 2.0;
+  EXPECT_DOUBLE_EQ(easynav::limited_by(limits, state).max_lateral_vel, 0.8);
+}
+
+TEST_F(ControllerNodeTest, SafelyLimitedSpeedLimitsTheVerticalVelocityToo)
+{
+  RobotLimits limits;
+  limits.max_vertical_vel = 1.5;
+  easynav::SafetyChannelState state;
+  state.max_linear_vel = 0.25;
+  EXPECT_DOUBLE_EQ(easynav::limited_by(limits, state).max_vertical_vel, 0.25);
+  state.max_linear_vel = 2.0;
+  EXPECT_DOUBLE_EQ(easynav::limited_by(limits, state).max_vertical_vel, 1.5);
+  limits.max_vertical_vel = 0.0;
+  EXPECT_DOUBLE_EQ(easynav::limited_by(limits, state).max_vertical_vel, 0.0);
+}
+
+// The official fixture: 1 m/s, reached at 2 m/s2 and braked at 4 m/s2.
+class ControllerNodeSafetyChannelTest : public ControllerNodeTest
+{
+protected:
+  static easynav::SafetyChannelState protective_stop(bool lost = false)
+  {
+    easynav::SafetyChannelState state;
+    state.protective_stop = true;
+    state.status_lost = lost;
+    return state;
+  }
+
+  static easynav::SafetyChannelState speed_limit(double linear, double angular)
+  {
+    easynav::SafetyChannelState state;
+    state.max_linear_vel = linear;
+    state.max_angular_vel = angular;
+    return state;
+  }
+
+  // Cycles with the controller commanding `vx` in each.
+  std::vector<Seen> commanding(ControllerNode & node, double vx, int cycles)
+  {
+    return drive(
+      node, cycles, [&](std::size_t, crom::Cycle &) {
+        propose(VelocitySource::CONTROLLER, command(vx));
+      });
+  }
+
+  // (Half a second to 1 m/s at 2 m/s2.)
+  void reach(ControllerNode & node, double vx)
+  {
+    const auto sent = speeds(commanding(node, vx, 700));
+    ASSERT_FALSE(sent.empty());
+    ASSERT_DOUBLE_EQ(sent.back(), vx);
+  }
+
+  static void expect_all_zero(const std::vector<double> & sent)
+  {
+    for (const double v : sent) {
+      EXPECT_EQ(v, 0.0);
+    }
+  }
+};
+
+TEST_F(ControllerNodeSafetyChannelTest, AProtectiveStopCommandsZeroAtOnceAndResumesFromZero)
+{
+  auto node = active(with_official_limits());
+  reach(*node, 1.0);
+
+  // The safety channel stops the robot: zero at once, not a ramp from 1.0.
+  parts_->safety(protective_stop());
+  auto seen = commanding(*node, 1.0, 50);
+  ASSERT_FALSE(seen.empty());
+  ASSERT_TRUE(seen.front().published) << "in the first cycle";
+  expect_all_zero(speeds(seen));
+
+  // Released: from zero, within the acceleration limit.
+  parts_->safety(easynav::SafetyChannelState());
+  seen = commanding(*node, 1.0, 700);
+  const auto sent = speeds(seen);
+  ASSERT_GT(sent.size(), 3u);
+  EXPECT_LE(sent.front(), 2.0 * 0.1 + 1e-6) << "one step of the ramp at most, not back to 1.0";
+  EXPECT_DOUBLE_EQ(sent.back(), 1.0);
+  expect_within_limits(seen, 2.0, 4.0);
+}
+
+TEST_F(ControllerNodeSafetyChannelTest, AProtectiveStopIsPublishedEvenWithoutCommands)
+{
+  auto node = active(with_official_limits().set("cmd_timeout", 0.0));
+  reach(*node, 1.0);
+
+  // A stop with no source commanding (e.g. the controller died): the zero still goes out.
+  parts_->safety(protective_stop());
+  const auto sent = speeds(drive(*node, 20, [](std::size_t, crom::Cycle &) {}));
+  ASSERT_EQ(sent.size(), 1u) << "once";
+  EXPECT_EQ(sent.front(), 0.0);
+}
+
+TEST_F(ControllerNodeSafetyChannelTest, NoSourceMovesTheRobotDuringAProtectiveStop)
+{
+  auto node = active(with_official_limits());
+  parts_->safety(protective_stop(true));
+  const auto seen = drive(
+    *node, 50, [&](std::size_t, crom::Cycle &) {
+      propose(VelocitySource::CONTROLLER, command(1.0));
+      propose(VelocitySource::TAKEOVER, command(-0.1));
+      propose(VelocitySource::OVERRIDE, command(0.2));
+    });
+  ASSERT_FALSE(speeds(seen).empty());
+  expect_all_zero(speeds(seen));
+}
+
+TEST_F(ControllerNodeSafetyChannelTest, ASpeedLimitCutsTheLimitsAndIsReachedBraking)
+{
+  auto node = active(with_official_limits());
+  reach(*node, 1.0);
+
+  parts_->safety(speed_limit(0.4, 0.5));
+  auto seen = commanding(*node, 1.0, 400);
+  auto sent = speeds(seen);
+  ASSERT_GT(sent.size(), 3u);
+  EXPECT_GT(sent.front(), 0.4) << "it must not drop to the limit in one step";
+  EXPECT_DOUBLE_EQ(sent.back(), 0.4);
+  expect_within_limits(seen, 2.0, 4.0);
+
+  const auto limits = node->get_robot_limits();
+  EXPECT_DOUBLE_EQ(limits.max_linear_vel, 0.4);
+  EXPECT_DOUBLE_EQ(limits.min_linear_vel, -0.2) << "already below the limit";
+  EXPECT_DOUBLE_EQ(limits.max_angular_vel, 0.5);
+  EXPECT_DOUBLE_EQ(limits.max_linear_decel, 4.0) << "accelerations are not cut";
+
+  // Lifted: back to the configured limits.
+  parts_->safety(easynav::SafetyChannelState());
+  seen = commanding(*node, 1.0, 500);
+  sent = speeds(seen);
+  ASSERT_FALSE(sent.empty());
+  EXPECT_DOUBLE_EQ(sent.back(), 1.0);
+  expect_within_limits(seen, 2.0, 4.0);
+  EXPECT_DOUBLE_EQ(node->get_robot_limits().max_linear_vel, 1.0);
+  EXPECT_DOUBLE_EQ(node->get_robot_limits().max_angular_vel, 1.5);
+}
+
+TEST_F(ControllerNodeSafetyChannelTest, ASpeedLimitAlsoCutsReversing)
+{
+  auto node = active(with_official_limits());
+  parts_->safety(speed_limit(0.1, 0.5));
+  const auto sent = speeds(commanding(*node, -1.0, 200));
+  ASSERT_FALSE(sent.empty());
+  EXPECT_DOUBLE_EQ(sent.back(), -0.1);
+  EXPECT_DOUBLE_EQ(node->get_robot_limits().min_linear_vel, -0.1);
+}
+
+TEST_F(ControllerNodeSafetyChannelTest, ASpeedLimitOfZeroHoldsTheRobot)
+{
+  auto node = active(with_official_limits());
+  reach(*node, 1.0);
+  parts_->safety(speed_limit(0.0, 0.0));
+  const auto seen = commanding(*node, 1.0, 500);
+  ASSERT_FALSE(speeds(seen).empty());
+  EXPECT_EQ(speeds(seen).back(), 0.0);
+  expect_within_limits(seen, 2.0, 4.0);
+}
+
+TEST_F(ControllerNodeSafetyChannelTest, ASpeedLimitAboveTheRobotLimitsChangesNothing)
+{
+  auto node = active(with_official_limits());
+  const auto configured = node->get_robot_limits();
+  parts_->safety(speed_limit(5.0, 5.0));
+  (void)commanding(*node, 1.0, 1);
+  EXPECT_DOUBLE_EQ(node->get_robot_limits().max_linear_vel, configured.max_linear_vel);
+  EXPECT_DOUBLE_EQ(node->get_robot_limits().min_linear_vel, configured.min_linear_vel);
+  EXPECT_DOUBLE_EQ(node->get_robot_limits().max_angular_vel, configured.max_angular_vel);
+}
+
+TEST_F(ControllerNodeSafetyChannelTest, NewRobotLimitsKeepTheSpeedLimit)
+{
+  auto node = active(with_official_limits());
+  parts_->safety(speed_limit(0.4, 0.5));
+  (void)commanding(*node, 1.0, 1);
+
+  auto limits = node->get_robot_limits();
+  limits.max_linear_vel = 2.0;  // E.g. a deprecated per-controller limit.
+  node->set_robot_limits(limits);
+  EXPECT_DOUBLE_EQ(node->get_robot_limits().max_linear_vel, 0.4);
+  EXPECT_DOUBLE_EQ(speeds(commanding(*node, 1.0, 400)).back(), 0.4) << "and what is commanded";
+}
+
+TEST_F(ControllerNodeSafetyChannelTest, LimitsGivenBackWhileTheyAreCutAreNotCutForGood)
+{
+  // A controller that applies its deprecated limits in its first update, with the safety
+  // channel already limiting the speed: only what it changed is new.
+  auto node = active(with_official_limits());
+  parts_->safety(speed_limit(0.1, 0.5));
+  (void)commanding(*node, 1.0, 1);
+  auto limits = node->get_robot_limits();
+  ASSERT_DOUBLE_EQ(limits.max_linear_vel, 0.1);
+  limits.max_angular_vel = 1.2;
+  limits.max_linear_acc = 3.0;
+  node->set_robot_limits(limits);
+  EXPECT_DOUBLE_EQ(node->get_robot_limits().max_linear_vel, 0.1) << "still limited";
+  EXPECT_DOUBLE_EQ(node->get_robot_limits().max_angular_vel, 0.5);
+
+  parts_->safety(easynav::SafetyChannelState());
+  (void)commanding(*node, 1.0, 1);
+  limits = node->get_robot_limits();
+  EXPECT_DOUBLE_EQ(limits.max_linear_vel, 1.0);
+  EXPECT_DOUBLE_EQ(limits.min_linear_vel, -0.2);
+  EXPECT_DOUBLE_EQ(limits.max_lateral_vel, 1.0);
+  EXPECT_DOUBLE_EQ(limits.max_angular_vel, 1.2) << "what it changed";
+  EXPECT_DOUBLE_EQ(limits.max_linear_acc, 3.0);
+}
+
+TEST_F(ControllerNodeSafetyChannelTest, ReconfiguringStartsWithoutTheSpeedLimit)
+{
+  auto node = active(with_official_limits());
+  parts_->safety(speed_limit(0.4, 0.5));
+  (void)commanding(*node, 1.0, 1);
+  ASSERT_DOUBLE_EQ(node->get_robot_limits().max_linear_vel, 0.4);
+
+  ASSERT_TRUE(easynav::make_transition(*node, crom::Transition::Deactivate));
+  ASSERT_TRUE(easynav::make_transition(*node, crom::Transition::Cleanup));
+  ASSERT_TRUE(easynav::make_transition(*node, crom::Transition::Configure));
+  EXPECT_DOUBLE_EQ(node->get_robot_limits().max_linear_vel, 1.0)
+    << "the configured limits, until the real-time cycle applies the safety channel again";
+  EXPECT_DOUBLE_EQ(node->get_robot_limits().max_angular_vel, 1.5);
+}
+
+TEST_F(ControllerNodeSafetyChannelTest, AStopInTheMiddleOfAnyRampIsAnExactZeroAtOnce)
+{
+  // Speeding up, braking to a speed limit, and following an override.
+  auto node = active(with_official_limits());
+  for (int round = 0; round < 3; ++round) {
+    parts_->safety(round == 1 ? speed_limit(0.1, 0.1) : easynav::SafetyChannelState());
+    auto seen = drive(
+      *node, 120, [&](std::size_t, crom::Cycle &) {
+        propose(VelocitySource::CONTROLLER, command(1.0, 1.0));
+        if (round == 2) {propose(VelocitySource::OVERRIDE, command(0.15));}
+      });
+    ASSERT_GT(speeds(seen).back(), 0.0) << round;
+    parts_->safety(protective_stop());
+    seen = commanding(*node, 1.0, 10);
+    ASSERT_TRUE(seen.front().published) << round;
+    for (const auto & cycle : seen) {
+      if (cycle.published) {EXPECT_EQ(*cycle.published, Twist()) << round;}
+    }
+  }
+}
+
+TEST_F(ControllerNodeSafetyChannelTest, AFlappingStopNeverResumesAtMoreThanOneStepFromZero)
+{
+  auto node = active(with_official_limits());
+  reach(*node, 1.0);
+  // Stopped and released in alternate cycles: never faster than what one cycle speeds up.
+  const auto seen = drive(
+    *node, 200, [&](std::size_t n, crom::Cycle &) {
+      parts_->safety(n % 2 == 1 ? protective_stop() : easynav::SafetyChannelState());
+      propose(VelocitySource::CONTROLLER, command(1.0));
+    });
+  for (std::size_t i = 0; i < seen.size(); ++i) {
+    if (!seen[i].published) {continue;}
+    if (i % 2 == 0) {
+      EXPECT_EQ(seen[i].published->linear.x, 0.0) << i;
+    } else {
+      const double dt = (seen[i].now - seen[i - 1].now).seconds();
+      EXPECT_LE(seen[i].published->linear.x, 2.0 * dt + 1e-6) << i;
+    }
+  }
+}
+
+TEST_F(ControllerNodeSafetyChannelTest, AKeepaliveRepeatsTheZeroDuringAProtectiveStop)
+{
+  auto node = active(with_official_limits().set("cmd_vel_keepalive_period", 0.02));
+  parts_->safety(protective_stop());
+  const auto sent = speeds(commanding(*node, 1.0, 200));
+  EXPECT_GE(sent.size(), 5u);
+  expect_all_zero(sent);
+}
+
+TEST_F(ControllerNodeSafetyChannelTest, AStopIsNotACommandTimeoutWhileTheControllerIsAlive)
+{
+  auto node = active(with_official_limits().set("dummy.rt_freq", 100.0).set("cmd_timeout", 0.05));
+  parts_->safety(protective_stop());
+  (void)commanding(*node, 1.0, 200);
+  EXPECT_FALSE(parts_->cmd_vel_diagnostic()) << "nothing wrong with the commands";
+}
+
+TEST_F(ControllerNodeSafetyChannelTest, ASpeedLimitAppliesWithNoNewCommand)
+{
+  // The last target is followed while it is recent: within the new limit too.
+  auto node = active(with_official_limits().set("cmd_timeout", 0.0));
+  reach(*node, 1.0);
+  parts_->safety(speed_limit(0.3, 0.3));
+  const auto seen = drive(*node, 400, [](std::size_t, crom::Cycle &) {});
+  ASSERT_FALSE(speeds(seen).empty());
+  EXPECT_DOUBLE_EQ(speeds(seen).back(), 0.3);
+  expect_within_limits(seen, 2.0, 4.0);
 }

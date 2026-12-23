@@ -35,6 +35,12 @@ target_link_libraries(real_time_tests ${PROJECT_NAME})
 ament_add_gtest(safety_module_tests safety_module_tests.cpp TIMEOUT 300)
 target_link_libraries(safety_module_tests ${PROJECT_NAME})
 
+ament_add_gtest(safety_channel_monitor_tests safety_channel_monitor_tests.cpp)
+target_link_libraries(safety_channel_monitor_tests ${PROJECT_NAME})
+
+ament_add_gtest(safety_channel_rt_allocation_tests safety_channel_rt_allocation_tests.cpp)
+target_link_libraries(safety_channel_rt_allocation_tests ${PROJECT_NAME})
+
 # The tests of the whole system: EasyNav with the Dummy plugins, with those of the tests or
 # with the Faulty ones of each package.
 foreach(test
@@ -51,6 +57,7 @@ foreach(test
     system_tfinfo_tests
     system_safety_mode_tests
     system_safety_mode_run_tests
+    system_safety_channel_tests
     system_fault_injection_tests
     system_component_faults_tests)
   # (The configuration of every EasyNav configured is saved in the log directory.)

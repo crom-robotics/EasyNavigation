@@ -40,6 +40,7 @@
 
 #include "crom/diagnostic_msgs/msg/diagnostic_status.hpp"
 #include "crom/easynav_interfaces/msg/heartbeat.hpp"
+#include "crom/easynav_interfaces/msg/safety_status.hpp"
 #include "crom/nav_msgs/msg/odometry.hpp"
 #include "crom/std_msgs/msg/string.hpp"
 
@@ -48,6 +49,7 @@
 #include "easynav_common/Time.hpp"
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_controller/ControllerNode.hpp"
+#include "easynav_core/SafetyChannel.hpp"
 #include "easynav_core/VelocityCommand.hpp"
 #include "easynav_system/RealTime.hpp"
 #include "easynav_system/safety/ConfigurationFingerprint.hpp"
@@ -60,6 +62,7 @@ using easynav::safety::SafetySupervisor;
 using easynav::testing::Parameters;
 using crom::diagnostic_msgs::msg::DiagnosticStatus;
 using crom::easynav_interfaces::msg::Heartbeat;
+using crom::easynav_interfaces::msg::SafetyStatus;
 using crom::nav_msgs::msg::Odometry;
 
 namespace
@@ -939,6 +942,12 @@ struct Supervised
     return reader.get<bool>(easynav::kInhibitMotionKey);
   }
 
+  easynav::SafetyChannelState channel_state()
+  {
+    reader.begin_cycle();
+    return reader.get<easynav::SafetyChannelState>(easynav::kSafetyStatusKey);
+  }
+
   bool in_diagnostics(const std::string & name)
   {
     reader.begin_cycle();
@@ -1514,6 +1523,297 @@ TEST_F(SafetyModuleTest, TheHeartbeatSaysTheSafetyMode)
   EXPECT_TRUE(received[0].safety_mode);
   EXPECT_EQ(received[0].configuration_hash, s.supervisor.get_configuration_hash());
   EXPECT_EQ(*s.supervisor.heartbeat_period(), 100ms);
+}
+
+// ─── The safety channel ──────────────────────────────────────────────────────────────────────
+
+namespace
+{
+
+// The safety channel (a safety PLC, a scanner...), as the integrator publishes it.
+struct Channel
+{
+  explicit Channel(const crom::Options & options = crom::Options())
+  : out(node.connect_out<SafetyStatus>("/easynav_safety_status", options)) {}
+
+  crom::Component node {"safety_channel", "/", Parameters().arguments()};
+  crom::Out<SafetyStatus> out;
+};
+
+SafetyStatus slow_field(double linear, double angular)
+{
+  SafetyStatus status;
+  status.speed_limited = true;
+  status.max_linear_vel = linear;
+  status.max_angular_vel = angular;
+  status.active_field = "slow";
+  return status;
+}
+
+}  // namespace
+
+TEST_F(SafetyModuleTest, WithoutSafetyStatusThereIsNoRestriction)
+{
+  Supervised s;
+  ASSERT_TRUE(s.valid);
+  EXPECT_FALSE(s.supervisor.is_safety_status_enabled());
+  EXPECT_EQ(s.channel_state(), easynav::SafetyChannelState());
+  Channel channel;
+  EXPECT_EQ(channel.out.readers(), 0u) << "nobody listens";
+  SafetyStatus stop;
+  stop.protective_stop = true;
+  channel.out.set(stop);
+
+  s.cycle(crom::now());
+  EXPECT_EQ(s.channel_state(), easynav::SafetyChannelState());
+  EXPECT_FALSE(s.diagnostic("safety_status")) << "nothing to report";
+  EXPECT_EQ(s.supervisor.channel_status(), nullptr);
+}
+
+TEST_F(SafetyModuleTest, TheSafetyChannelStateIsWrittenEveryRtCycleAndReportedOnChanges)
+{
+  Supervised s(Parameters().set("safety.status.timeout", 0.2));
+  ASSERT_TRUE(s.valid);
+  EXPECT_TRUE(s.supervisor.is_safety_status_enabled());
+  EXPECT_TRUE(s.channel_state().protective_stop) << "a stop until the first status";
+  Channel channel;
+  easynav::testing::LogCapture log;
+
+  // No status yet: stopped, an ERROR.
+  s.cycle(crom::now());
+  EXPECT_TRUE(s.channel_state().status_lost);
+  ASSERT_TRUE(s.diagnostic("safety_status"));
+  EXPECT_EQ(s.diagnostic("safety_status")->level, DiagnosticStatus::ERROR);
+  EXPECT_EQ(s.diagnostic("safety_status")->name, "safety_status");
+  EXPECT_EQ(s.diagnostic("safety_status")->hardware_id, "system_node");
+  EXPECT_EQ(
+    s.diagnostic("safety_status")->message,
+    "No safety status received on easynav_safety_status: robot stopped");
+  EXPECT_TRUE(s.diagnostic("safety_status")->values.empty());
+  EXPECT_TRUE(s.in_diagnostics("safety_status"));
+
+  // A speed limit, in the field "slow".
+  auto msg = slow_field(0.3, 0.6);
+  channel.out.set(msg);
+  crom::Time now = crom::now();
+  s.cycle(now);
+  const auto state = s.channel_state();
+  EXPECT_FALSE(state.protective_stop);
+  EXPECT_DOUBLE_EQ(state.max_linear_vel, 0.3);
+  EXPECT_DOUBLE_EQ(state.max_angular_vel, 0.6);
+  auto diagnostic = s.diagnostic("safety_status").value();
+  EXPECT_EQ(diagnostic.level, DiagnosticStatus::OK);
+  EXPECT_EQ(
+    diagnostic.message, "Safety channel: no stop, speed limited to 0.3 m/s, 0.6 rad/s");
+  ASSERT_EQ(diagnostic.values.size(), 2u);
+  EXPECT_EQ(diagnostic.values[0].key, "active_field");
+  EXPECT_EQ(diagnostic.values[0].value, "slow");
+  EXPECT_EQ(diagnostic.values[1].key, "muting");
+  EXPECT_EQ(diagnostic.values[1].value, "false");
+
+  // Unchanged: written in every cycle, not reported again.
+  const auto changes = [&](const std::string & key) {
+      s.reader.begin_cycle();
+      return s.reader.changes(key);
+    };
+  const auto written = changes(easynav::kSafetyStatusKey);
+  const auto reported = changes("diagnostics.safety_status");
+  for (int i = 0; i < 5; ++i) {
+    channel.out.set(msg);
+    s.cycle(now = crom::now());
+  }
+  EXPECT_EQ(changes(easynav::kSafetyStatusKey), written + 5);
+  EXPECT_EQ(changes("diagnostics.safety_status"), reported);
+
+  // A protective stop: a WARN (EasyNav does not end for it).
+  msg.protective_stop = true;
+  msg.muting = true;
+  channel.out.set(msg);
+  s.cycle(now = crom::now());
+  EXPECT_TRUE(s.channel_state().protective_stop);
+  EXPECT_FALSE(s.channel_state().status_lost);
+  diagnostic = s.diagnostic("safety_status").value();
+  EXPECT_EQ(diagnostic.level, DiagnosticStatus::WARN);
+  EXPECT_EQ(
+    diagnostic.message,
+    "Protective stop by the safety channel, speed limited to 0.3 m/s, 0.6 rad/s");
+  EXPECT_EQ(diagnostic.values[1].value, "true");
+
+  // Silent for longer than the timeout: lost.
+  s.cycle(now = now + 250ms);
+  EXPECT_TRUE(s.channel_state().status_lost);
+  diagnostic = s.diagnostic("safety_status").value();
+  EXPECT_EQ(diagnostic.level, DiagnosticStatus::ERROR);
+  EXPECT_EQ(diagnostic.message, "No safety status for more than 0.2 s: robot stopped");
+  EXPECT_EQ(diagnostic.values[0].value, "slow") << "the last one known";
+
+  // Invalid: still stopped, with the reason.
+  msg.protective_stop = false;
+  msg.max_linear_vel = -1.0;
+  channel.out.set(msg);
+  s.cycle(now);
+  EXPECT_TRUE(s.channel_state().protective_stop);
+  diagnostic = s.diagnostic("safety_status").value();
+  EXPECT_EQ(diagnostic.level, DiagnosticStatus::ERROR);
+  EXPECT_EQ(
+    diagnostic.message,
+    "Invalid safety status (max_linear_vel = -1 (speed_limited: >= 0)): robot stopped");
+
+  // Each change is in the log once, at its level.
+  EXPECT_EQ(log.count({"No safety status received"}, "ERROR"), 1u);
+  EXPECT_EQ(log.count({"Safety channel: no stop"}, "INFO"), 1u);
+  EXPECT_EQ(log.count({"Protective stop by the safety channel"}, "WARN"), 1u);
+  EXPECT_EQ(log.count({"No safety status for more than"}, "ERROR"), 1u);
+  EXPECT_EQ(log.count({"Invalid safety status"}, "ERROR"), 1u);
+}
+
+TEST_F(SafetyModuleTest, DisablingTheSafetyStatusOnReconfigureLiftsItsRestrictions)
+{
+  Supervised s(Parameters().set("safety.status.timeout", 0.2));
+  ASSERT_TRUE(s.valid);
+  ASSERT_TRUE(s.channel_state().protective_stop);
+  s.cycle(crom::now());
+  ASSERT_EQ(s.diagnostic("safety_status")->level, DiagnosticStatus::ERROR);
+
+  s.node.param("safety.status.timeout", 0.0).set(0.0);
+  ASSERT_TRUE(s.supervisor.check_system(s.node));
+  EXPECT_FALSE(s.supervisor.is_safety_status_enabled());
+  s.supervisor.on_configured({{"system_node", &s.node}}, s.system);
+  EXPECT_EQ(s.channel_state(), easynav::SafetyChannelState());
+
+  // Nor is its error left behind: said once, for whoever acts on the diagnostics.
+  s.supervisor.on_activate();
+  s.system.begin_cycle();
+  EXPECT_TRUE(s.supervisor.cycle_rt(s.system, crom::now()));
+  EXPECT_EQ(s.diagnostic("safety_status")->level, DiagnosticStatus::OK);
+  EXPECT_EQ(s.diagnostic("safety_status")->message, "Safety channel: not used");
+  EXPECT_TRUE(s.diagnostic("safety_status")->values.empty());
+  s.system.begin_cycle();
+  EXPECT_FALSE(s.supervisor.cycle_rt(s.system, crom::now()));
+  EXPECT_EQ(s.channel_state(), easynav::SafetyChannelState());
+
+  // Turned on again: a stop until its first status, and told.
+  s.node.param("safety.status.timeout", 0.0).set(0.2);
+  ASSERT_TRUE(s.supervisor.check_system(s.node));
+  s.supervisor.on_configured({{"system_node", &s.node}}, s.system);
+  EXPECT_TRUE(s.channel_state().status_lost);
+  s.supervisor.on_activate();
+  s.cycle(crom::now());
+  EXPECT_EQ(s.diagnostic("safety_status")->level, DiagnosticStatus::ERROR);
+}
+
+TEST_F(SafetyModuleTest, AStatusIsGoodUpToTheTimeoutExactlyByWhenItWasPublished)
+{
+  Supervised s(Parameters().set("safety.status.timeout", 0.05));
+  ASSERT_TRUE(s.valid);
+  Channel channel;
+  crom::Component other("other", "/", Parameters().arguments());
+  auto reader = other.connect_in<SafetyStatus>("/easynav_safety_status");
+  channel.out.set(SafetyStatus());
+  ASSERT_NE(reader.get(), nullptr);
+  const crom::Time sent = reader.info()->stamp;
+  s.cycle(sent);
+  EXPECT_FALSE(s.channel_state().protective_stop);
+  s.cycle(sent + 50ms);
+  EXPECT_FALSE(s.channel_state().protective_stop) << "exactly at the timeout";
+  s.cycle(sent + 50ms + ns(1));
+  EXPECT_TRUE(s.channel_state().status_lost);
+}
+
+TEST_F(SafetyModuleTest, TheStampInTheHeaderOfTheStatusIsNotLookedAt)
+{
+  // The clock of the PLC may be anywhere: what counts is when CROM got it.
+  Supervised s(Parameters().set("safety.status.timeout", 0.2));
+  ASSERT_TRUE(s.valid);
+  Channel channel;
+  for (const auto shift : {-1h, 1h}) {
+    SafetyStatus status;
+    status.header.stamp = easynav::to_stamp(crom::now() + shift);
+    channel.out.set(status);
+    const auto now = crom::now();
+    s.cycle(now);
+    EXPECT_FALSE(s.channel_state().protective_stop);
+    s.cycle(now + 250ms);
+    EXPECT_TRUE(s.channel_state().status_lost) << "nor does it give it more time";
+  }
+}
+
+TEST_F(SafetyModuleTest, AStatusLeftByAChannelThatIsNotPublishingAnyMoreIsNotGood)
+{
+  // EasyNav starts long after the last status: it is there, and it is old.
+  Channel channel;
+  channel.out.set(SafetyStatus());
+  const auto sent = crom::now();
+  Supervised s(Parameters().set("safety.status.timeout", 0.2));
+  ASSERT_TRUE(s.valid);
+  s.cycle(sent + 1h);
+  EXPECT_TRUE(s.channel_state().protective_stop);
+  EXPECT_EQ(
+    s.diagnostic("safety_status")->message, "No safety status for more than 0.2 s: robot stopped");
+}
+
+TEST_F(SafetyModuleTest, AStatusItsPublisherSaysIsNotGoodAnyMoreIsLostBeforeTheTimeout)
+{
+  // Each status good for 30 ms, by its publisher ("valid_for"); the timeout is a minute.
+  crom::Options options;
+  options.valid_for = 30ms;
+  Channel channel(options);
+  Supervised s(Parameters().set("safety.status.timeout", 60.0));
+  ASSERT_TRUE(s.valid);
+  for (int round = 0; round < 2; ++round) {
+    channel.out.set(SafetyStatus());
+    s.cycle(crom::now());
+    ASSERT_FALSE(s.channel_state().protective_stop) << round;
+    std::this_thread::sleep_for(40ms);
+    s.cycle(crom::now());
+    EXPECT_TRUE(s.channel_state().status_lost) << round;
+  }
+}
+
+TEST_F(SafetyModuleTest, AStatusThatCannotBeReadIsAStopAndNothingElse)
+{
+  crom::Component broken("broken_channel", "/", Parameters().arguments());
+  auto raw = broken.connect_out_generic("/easynav_safety_status", SafetyStatus::TYPE);
+  Supervised s(Parameters().set("safety.status.timeout", 0.2));
+  ASSERT_TRUE(s.valid);
+  const std::vector<std::uint8_t> cut {0, 1, 0, 0, 7};
+  raw.set(cut.data(), cut.size());
+  for (int i = 0; i < 3; ++i) {
+    s.cycle(crom::now());
+    EXPECT_TRUE(s.channel_state().protective_stop);
+    EXPECT_EQ(s.diagnostic("safety_status")->level, DiagnosticStatus::ERROR);
+    EXPECT_NE(
+      s.diagnostic("safety_status")->message.find("Invalid safety status (it cannot be read: "),
+      std::string::npos) << s.diagnostic("safety_status")->message;
+  }
+  // A good one afterwards is as any other.
+  Channel channel;
+  channel.out.set(SafetyStatus());
+  s.cycle(crom::now());
+  EXPECT_FALSE(s.channel_state().protective_stop);
+}
+
+TEST_F(SafetyModuleTest, WhatIsSaidOfTheChannelIsToldAgainOnEachActivation)
+{
+  Supervised s(Parameters().set("safety.status.timeout", 60.0));
+  ASSERT_TRUE(s.valid);
+  Channel channel;
+  channel.out.set(SafetyStatus());
+  easynav::testing::LogCapture log;
+  const auto cycle = [&] {
+      s.system.begin_cycle();
+      return s.supervisor.cycle_rt(s.system, crom::now());
+    };
+  EXPECT_TRUE(cycle());
+  EXPECT_FALSE(cycle());
+  s.supervisor.on_activate();
+  EXPECT_TRUE(cycle()) << "the same, told again";
+  EXPECT_FALSE(cycle());
+  EXPECT_EQ(log.count({"Safety channel: no stop"}, "INFO"), 2u);
+  ASSERT_NE(s.supervisor.statuses()[0], nullptr);
+  EXPECT_EQ(*s.supervisor.statuses()[0], *s.diagnostic("safety_status"));
+  EXPECT_EQ(s.supervisor.statuses()[1], nullptr) << "nothing said of the pose";
+  EXPECT_EQ(s.supervisor.statuses()[2], nullptr) << "nor of the loop";
 }
 
 // ─── The age of the robot pose ───────────────────────────────────────────────────────────────
