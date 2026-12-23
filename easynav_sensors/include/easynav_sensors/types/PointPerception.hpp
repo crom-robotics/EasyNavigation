@@ -28,7 +28,9 @@
 #define EASYNAV_SENSORS__TYPES__POINTPERCEPTION_HPP_
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdint>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -46,7 +48,6 @@
 #include "crom/sensor_msgs/msg/laser_scan.hpp"
 #include "crom/sensor_msgs/msg/point_cloud2.hpp"
 #include "easynav_sensors/types/Perceptions.hpp"
-#include "easynav_common/CircularBuffer.hpp"
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
 
@@ -141,13 +142,16 @@ public:
   crom::Time pending_stamp_;
 
   /// \brief Stores a pending cloud for later integration.
+  ///
+  /// Taken by exchange: \p cloud and \p frame are left with memory used before, so that whoever
+  /// keeps them for the next message allocates nothing (their content means nothing).
   void set_pending_cloud(
     pcl::PointCloud<pcl::PointXYZ> && cloud,
     std::string && frame,
     crom::Time stamp)
   {
-    pending_cloud_ = std::move(cloud);
-    pending_frame_ = std::move(frame);
+    pending_cloud_.swap(cloud);
+    pending_frame_.swap(frame);
     pending_stamp_ = stamp;
     pending_available_ = true;
   }
@@ -169,65 +173,51 @@ public:
     data.points.resize(size);
   }
 
+  /// \brief Makes visible (\ref data) the newest of the clouds that wait whose transform to the
+  /// robot is known, or the newest of all if none has it. Allocates nothing once warm: the
+  /// clouds that wait exchange their memory, and are never copied.
   void integrate_pending_perceptions(crom::Tf & tf)
   {
-    const std::string robot_frame = get_tf_info().robot_frame;
+    const std::string & robot_frame = get_tf_info().robot_frame;
 
     // ------------------------------------------------------------------
-    // 1. Push pending perception into the circular buffer exactly once.
+    // 1. The pending perception joins those that wait, exactly once.
     // ------------------------------------------------------------------
     const bool pushed = pending_available_;
     if (pending_available_) {
-      PointPerceptionBufferType pending_item;
-      pending_item.data = std::move(pending_cloud_);  // avoid deep copy
-      pending_item.frame = pending_frame_;
-      pending_item.stamp = pending_stamp_;
-
-      buffer.push(std::move(pending_item));
+      if (waiting_count_ == waiting_.size()) {
+        // Full: the oldest gives its place.
+        for (std::size_t i = 1; i < waiting_count_; ++i) {
+          exchange(waiting_[i - 1], waiting_[i]);
+        }
+        --waiting_count_;
+      }
+      PointPerceptionBufferType & item = waiting_[waiting_count_++];
+      item.data.swap(pending_cloud_);
+      item.frame.swap(pending_frame_);
+      item.stamp = pending_stamp_;
       pending_available_ = false;
     }
 
-    const std::size_t count = buffer.size();
-    if (count == 0) {
+    if (waiting_count_ == 0) {
       // No candidates at all: keep current visible state as is.
       return;
     }
 
     // ------------------------------------------------------------------
-    // 2. Drain the circular buffer into a temporary vector so we can
-    //    inspect all items and then rebuild the buffer.
+    // 2. Time went back: what was buffered stamped more than a second after the message that
+    //    just came (a simulator that started again, or stamps of another clock) is of another
+    //    time, and would stay the newest for ever: the new message is the present.
     // ------------------------------------------------------------------
-    std::vector<PointPerceptionBufferType> items;
-    items.reserve(count);
-
-    for (std::size_t i = 0; i < count; ++i) {
-      PointPerceptionBufferType item;
-      if (!buffer.pop(item)) {
-        break;  // Defensive guard if pop() fails unexpectedly.
-      }
-      items.push_back(std::move(item));
-    }
-
-    if (items.empty()) {
-      // Nothing recovered from buffer: keep visible state untouched.
-      return;
-    }
-
-    // Time went back: what was buffered stamped more than a second after the message that
-    // just came (a simulator that started again, or stamps of another clock) is of another
-    // time, and would stay the newest for ever: the new message is the present.
     constexpr crom::Duration kTimeWentBack {std::chrono::seconds(1)};
-    if (pushed && items.size() > 1) {
-      const crom::Time arrived = items.back().stamp;
-      const auto before = items.size();
-      items.erase(
-        std::remove_if(
-          items.begin(), items.end() - 1,
-          [&](const PointPerceptionBufferType & item) {
-            return item.stamp - arrived > kTimeWentBack;
-          }),
-        items.end() - 1);
-      if (items.size() != before && stamp - arrived > kTimeWentBack) {
+    if (pushed && waiting_count_ > 1) {
+      const crom::Time arrived = waiting_[waiting_count_ - 1].stamp;
+      const auto before = waiting_count_;
+      keep_waiting(
+        [&](const PointPerceptionBufferType & item) {
+          return !(item.stamp - arrived > kTimeWentBack);
+        });
+      if (waiting_count_ != before && stamp - arrived > kTimeWentBack) {
         stamp = crom::Time();  // What is visible is of that other time too.
       }
     }
@@ -236,18 +226,15 @@ public:
     // 3. Find indices:
     //    - newest_idx: newest perception by timestamp (regardless of TF),
     //    - newest_valid_idx: newest perception that has a valid TF.
-    //
-    //    IMPORTANT: store only indices to avoid copying point clouds
-    //    during the scan.
     // ------------------------------------------------------------------
     std::optional<std::size_t> newest_idx;
     std::optional<std::size_t> newest_valid_idx;
 
-    for (std::size_t i = 0; i < items.size(); ++i) {
-      const auto & item = items[i];
+    for (std::size_t i = 0; i < waiting_count_; ++i) {
+      const auto & item = waiting_[i];
 
       // Track newest item overall (used when no TF is valid); on equal stamps, the last received.
-      if (!newest_idx || item.stamp >= items[*newest_idx].stamp) {
+      if (!newest_idx || item.stamp >= waiting_[*newest_idx].stamp) {
         newest_idx = i;
       }
 
@@ -256,23 +243,22 @@ public:
         tf.at(robot_frame, item.frame, item.stamp).has_value();
 
       if (has_tf) {
-        if (!newest_valid_idx || item.stamp >= items[*newest_valid_idx].stamp) {
+        if (!newest_valid_idx || item.stamp >= waiting_[*newest_valid_idx].stamp) {
           newest_valid_idx = i;
         }
       }
     }
 
     // ------------------------------------------------------------------
-    // 4. Update visible state BEFORE moving items back into the buffer.
-    //    This guarantees that `data` corresponds to:
+    // 4. Update visible state: `data` corresponds to
     //      - the newest TF-valid item if any exists, otherwise
     //      - the newest item overall.
     //    new_data is set only when the visible item changes: a plain read
     //    (e.g. from fuse()) must not re-trigger the RT cycle (#162).
     // ------------------------------------------------------------------
     const std::size_t sel_idx = newest_valid_idx ? *newest_valid_idx : *newest_idx;
-    const auto & sel = items[sel_idx];
-    const bool is_new_msg = pushed && sel_idx == items.size() - 1;  // pushed item is the last
+    const auto & sel = waiting_[sel_idx];
+    const bool is_new_msg = pushed && sel_idx == waiting_count_ - 1;  // pushed item is the last
     const bool same_item = sel.stamp == stamp && sel.frame == frame_id;
     if (is_new_msg || !same_item) {
       data = sel.data;        // single deep copy (intentional)
@@ -283,29 +269,44 @@ public:
     }
 
     // ------------------------------------------------------------------
-    // 5. Rebuild the circular buffer from scratch (move-only, no copies).
+    // 5. What goes on waiting: the newest TF-valid item and any newer items (even if TF is not
+    //    yet available). With no TF-valid items, everything, in case TF arrives later.
     // ------------------------------------------------------------------
-    buffer.clear();
-
     if (newest_valid_idx) {
-      // Keep the newest TF-valid item and any newer items (even if TF is not yet available).
-      const crom::Time cutoff_stamp = items[*newest_valid_idx].stamp;
-
-      for (auto & item : items) {
-        if (item.stamp >= cutoff_stamp) {
-          buffer.push(std::move(item));
-        }
-      }
-    } else {
-      // No TF-valid items: keep everything in case TF arrives later.
-      for (auto & item : items) {
-        buffer.push(std::move(item));
-      }
+      const crom::Time cutoff_stamp = waiting_[*newest_valid_idx].stamp;
+      keep_waiting(
+        [&](const PointPerceptionBufferType & item) {return item.stamp >= cutoff_stamp;});
     }
   }
 
-protected:
-  CircularBuffer<PointPerceptionBufferType> buffer{10};
+private:
+  static void exchange(PointPerceptionBufferType & a, PointPerceptionBufferType & b)
+  {
+    a.data.swap(b.data);
+    a.frame.swap(b.frame);
+    std::swap(a.stamp, b.stamp);
+  }
+
+  // Those that `keep` says, in their order; the memory of the others stays for the next ones.
+  template<typename Keep>
+  void keep_waiting(Keep keep)
+  {
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < waiting_count_; ++i) {
+      if (keep(waiting_[i])) {
+        if (kept != i) {
+          exchange(waiting_[kept], waiting_[i]);
+        }
+        ++kept;
+      }
+    }
+    waiting_count_ = kept;
+  }
+
+  // The clouds that wait for their transform, in the order they arrived: the first
+  // waiting_count_ ones. The rest are memory for the next.
+  std::array<PointPerceptionBufferType, 10> waiting_;
+  std::size_t waiting_count_ {0};
 };
 
 /// \class PointPerceptionHandler
@@ -333,6 +334,9 @@ private:
   // One of the two, by the type of the sensor. Read in the real-time cycle: no callbacks.
   std::optional<crom::In<crom::sensor_msgs::msg::LaserScan>> scan_in_;
   std::optional<crom::In<crom::sensor_msgs::msg::PointCloud2>> cloud_in_;
+  // What it reads the messages into: kept, so that a new one allocates nothing.
+  pcl::PointCloud<pcl::PointXYZ> cloud_;
+  std::string frame_;
   // The transforms as the real-time cycles see them.
   std::optional<crom::Tf> tf_;
 };
@@ -343,6 +347,11 @@ private:
 void convert(const crom::sensor_msgs::msg::PointCloud2 & msg, pcl::PointCloud<pcl::PointXYZ> & pc);
 
 void convert(const crom::sensor_msgs::msg::LaserScan & scan, pcl::PointCloud<pcl::PointXYZ> & pc);
+
+/// \brief The same as points_to_rosmsg(), in \p msg, which keeps its memory (and its header but
+/// the frame): for code that makes it in every cycle.
+void points_to_rosmsg(
+  const pcl::PointCloud<pcl::PointXYZ> & points, crom::sensor_msgs::msg::PointCloud2 & msg);
 
 /// \brief Converts a \ref PointPerception into a \c crom::sensor_msgs::msg::PointCloud2 message.
 /// \param perception Perception to convert.
@@ -387,6 +396,14 @@ crom::Time get_latest_point_perceptions_stamp(const PointPerceptions & perceptio
 /// point clouds without duplicating the underlying perceptions. Most operations work lazily by
 /// keeping index-based selections and transformation options, and only materialize a new point
 /// cloud when required (for example in as_points()).
+///
+/// Code that looks at the points in every cycle keeps its view, and the cloud it fills, as
+/// members: they keep their memory, and nothing is allocated once warm.
+///
+///     PointPerceptionsOpsView view_;             // Members of the plugin.
+///     pcl::PointCloud<pcl::PointXYZ> cloud_;
+///     ...
+///     view_.look_at(perceptions).downsample(0.1).fuse(tf, frame).as_points(cloud_);
 class PointPerceptionsOpsView
 {
 public:
@@ -422,6 +439,9 @@ public:
     }
   };
 
+  /// \brief A view of nothing yet: see look_at().
+  PointPerceptionsOpsView() = default;
+
   /// \brief Constructs a view over an external container of perceptions.
   /// \param perceptions Constant reference to the source container.
   explicit PointPerceptionsOpsView(const PointPerceptions & perceptions);
@@ -442,6 +462,11 @@ public:
   PointPerceptionsOpsView & operator=(const PointPerceptionsOpsView &) = delete;
 
   PointPerceptionsOpsView(PointPerceptionsOpsView &&) = default;
+
+  /// \brief Starts over, on \p perceptions: as a view just made of them, with the memory this
+  /// one already had. They are not copied: they outlive what is done with the view.
+  /// \return Reference to \c *this to allow chaining.
+  PointPerceptionsOpsView & look_at(const PointPerceptions & perceptions);
 
   /// \brief Filters all point clouds by axis-aligned bounds.
   ///
@@ -501,6 +526,9 @@ public:
   /// \brief Retrieves all selected points across perceptions as a single concatenated cloud.
   /// \return Concatenated point cloud.
   pcl::PointCloud<pcl::PointXYZ> as_points() const;
+
+  /// \brief The same, in \p out, which keeps its memory: for code that does it in every cycle.
+  void as_points(pcl::PointCloud<pcl::PointXYZ> & out) const;
 
   /// \brief Configures fusion of all perceptions into a common frame.
   ///
@@ -565,16 +593,33 @@ public:
 
   /// \brief Provides a constant reference to the underlying perceptions container.
   /// \return Constant reference to the container.
-  const PointPerceptions & get_perceptions() const {return perceptions_;}
+  const PointPerceptions & get_perceptions() const {return owned_ ? *owned_ : *external_;}
 
   /// \brief Retrieves the latest timestamp across all perceptions.
   /// \return The most recent timestamp.
   crom::Time get_latest_stamp() const;
 
 private:
+  // Every point of every valid perception selected, and no frame, filter or collapse.
+  void start_over();
+  // Whether \p key was not in the voxels of this round yet; now it is.
+  bool take_voxel(const VoxelKey & key);
+
+  inline static const PointPerceptions kNothing {};
+
   std::optional<PointPerceptions> owned_;      ///< Owned container if moved in.
-  const PointPerceptions & perceptions_;       ///< Reference to perception container.
-  std::vector<pcl::PointIndices> indices_;     ///< Filtered indices per perception.
+  const PointPerceptions * external_ {&kNothing};  ///< The perceptions, if not owned.
+  std::vector<pcl::PointIndices> indices_;     ///< Filtered indices per perception (or more).
+
+  // The voxels taken by downsample(): an open table that keeps its memory. A slot of another
+  // round is free, so that starting a new one costs nothing.
+  struct Voxel
+  {
+    VoxelKey key {0, 0, 0};
+    std::uint32_t round {0};
+  };
+  std::vector<Voxel> voxels_;                  ///< A power of two, at most half full.
+  std::uint32_t voxels_round_ {0};
 
   // Lazy fusion state
   /// True if a common target frame has been configured.

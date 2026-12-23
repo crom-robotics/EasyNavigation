@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -22,7 +23,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -76,34 +76,34 @@ bool PointPerceptionHandler::cycle_rt(
   [[maybe_unused]] crom::Cycle & cycle)
 {
   // What arrived since the last cycle, if anything: the latest one.
-  std::optional<pcl::PointCloud<pcl::PointXYZ>> cloud;
-  std::string frame;
+  bool arrived = false;
   crom::Time stamp;
   try {
     if (scan_in_ && scan_in_->updated()) {
       if (const auto * msg = scan_in_->get()) {
-        convert(*msg, cloud.emplace());
-        frame = msg->header.frame_id;
+        convert(*msg, cloud_);
+        frame_ = msg->header.frame_id;
         stamp = to_time(msg->header.stamp);
+        arrived = true;
       }
     } else if (cloud_in_ && cloud_in_->updated()) {
       if (const auto * msg = cloud_in_->get()) {
-        convert(*msg, cloud.emplace());
-        frame = msg->header.frame_id;
+        convert(*msg, cloud_);
+        frame_ = msg->header.frame_id;
         stamp = to_time(msg->header.stamp);
+        arrived = true;
       }
     }
   } catch (const std::exception & e) {
     // A message that cannot be read is not a perception; the last good one stays.
-    cloud.reset();
     static crom::Throttle rarely(2s);
     if (rarely()) {
       get_component().warn(
         "Sensor [%s]: a message could not be read: %s", get_sensor_name().c_str(), e.what());
     }
   }
-  if (cloud) {
-    perception_data_->set_pending_cloud(std::move(*cloud), std::move(frame), stamp);
+  if (arrived) {
+    perception_data_->set_pending_cloud(std::move(cloud_), std::move(frame_), stamp);
   }
   // Also without a new message: one that waited for its transform may have it now.
   perception_data_->integrate_pending_perceptions(*tf_);
@@ -231,23 +231,31 @@ perception_to_rosmsg(const PointPerception & perception)
 crom::sensor_msgs::msg::PointCloud2
 points_to_rosmsg(const pcl::PointCloud<pcl::PointXYZ> & cloud)
 {
+  crom::sensor_msgs::msg::PointCloud2 msg;
+  points_to_rosmsg(cloud, msg);
+  return msg;
+}
+
+void
+points_to_rosmsg(
+  const pcl::PointCloud<pcl::PointXYZ> & cloud, crom::sensor_msgs::msg::PointCloud2 & msg)
+{
   using crom::sensor_msgs::msg::PointField;
   // The layout PCL gives its XYZ points: three floats and one of padding.
   constexpr std::uint32_t kPointStep = 16;
-  crom::sensor_msgs::msg::PointCloud2 msg;
   msg.header.frame_id = cloud.header.frame_id;
   // An organized cloud keeps its shape; any other is one row.
   const bool organized = cloud.height > 1 &&
     static_cast<std::size_t>(cloud.width) * cloud.height == cloud.points.size();
   msg.height = organized ? cloud.height : 1;
   msg.width = organized ? cloud.width : static_cast<std::uint32_t>(cloud.points.size());
+  msg.fields.resize(3);
   for (int axis = 0; axis < 3; ++axis) {
-    PointField field;
-    field.name = std::string(1, static_cast<char>('x' + axis));
+    PointField & field = msg.fields[axis];
+    field.name.assign(1, static_cast<char>('x' + axis));
     field.offset = static_cast<std::uint32_t>(axis * sizeof(float));
     field.datatype = PointField::FLOAT32;
     field.count = 1;
-    msg.fields.push_back(field);
   }
   msg.is_bigendian = false;
   msg.point_step = kPointStep;
@@ -261,66 +269,57 @@ points_to_rosmsg(const pcl::PointCloud<pcl::PointXYZ> & cloud)
     std::memcpy(out + 2 * sizeof(float), &point.z, sizeof(float));
     out += kPointStep;
   }
-  return msg;
 }
 
 PointPerceptionsOpsView::PointPerceptionsOpsView(const PointPerceptions & perceptions)
-: owned_(std::nullopt),
-  perceptions_(perceptions)
+: external_(&perceptions)
 {
-  const std::size_t n = perceptions_.size();
-  indices_.resize(n);
-  tf_transforms_.resize(n);
-  tf_valid_.assign(n, false);
-  tf_failed_.assign(n, false);
-
-  for (std::size_t i = 0; i < n; ++i) {
-    auto & pptr = perceptions_[i];
-    if (!pptr || !pptr->valid || pptr->data.empty()) {
-      continue;
-    }
-    auto & idx = indices_[i].indices;
-    idx.resize(pptr->data.size());
-    std::iota(idx.begin(), idx.end(), 0);
-  }
+  start_over();
 }
 
 PointPerceptionsOpsView::PointPerceptionsOpsView(const PointPerception & perception)
-: owned_(PointPerceptions{}),
-  perceptions_(*owned_)
+: owned_(PointPerceptions{})
 {
   owned_->push_back(std::make_shared<PointPerception>(perception));
-
-  const std::size_t n = owned_->size();
-  indices_.resize(n);
-  tf_transforms_.resize(n);
-  tf_valid_.assign(n, false);
-  tf_failed_.assign(n, false);
-
-  auto & pptr = owned_->front();
-  if (pptr && pptr->valid && !pptr->data.empty()) {
-    auto & idx = indices_.front().indices;
-    idx.resize(pptr->data.size());
-    std::iota(idx.begin(), idx.end(), 0);
-  }
+  start_over();
 }
 
 PointPerceptionsOpsView::PointPerceptionsOpsView(PointPerceptions && perceptions)
-: owned_(std::move(perceptions)),
-  perceptions_(*owned_)
+: owned_(std::move(perceptions))
 {
-  const std::size_t n = perceptions_.size();
-  indices_.resize(n);
+  start_over();
+}
+
+PointPerceptionsOpsView &
+PointPerceptionsOpsView::look_at(const PointPerceptions & perceptions)
+{
+  owned_.reset();
+  external_ = &perceptions;
+  start_over();
+  return *this;
+}
+
+void
+PointPerceptionsOpsView::start_over()
+{
+  const PointPerceptions & perceptions = get_perceptions();
+  const std::size_t n = perceptions.size();
+  // Never fewer: with fewer sensors for a while, the lists of the others keep their memory.
+  indices_.resize(std::max(n, indices_.size()));
   tf_transforms_.resize(n);
   tf_valid_.assign(n, false);
   tf_failed_.assign(n, false);
+  has_target_frame_ = false;
+  collapse_x_ = collapse_y_ = collapse_z_ = false;
+  has_post_filter_ = false;
 
   for (std::size_t i = 0; i < n; ++i) {
-    auto & pptr = perceptions_[i];
+    const auto & pptr = perceptions[i];
+    auto & idx = indices_[i].indices;
     if (!pptr || !pptr->valid || pptr->data.empty()) {
+      idx.clear();
       continue;
     }
-    auto & idx = indices_[i].indices;
     idx.resize(pptr->data.size());
     std::iota(idx.begin(), idx.end(), 0);
   }
@@ -369,7 +368,8 @@ PointPerceptionsOpsView::filter(
   const double ymax = use_y_max ? max_bounds[1] : 0.0;
   const double zmax = use_z_max ? max_bounds[2] : 0.0;
 
-  const std::size_t n = perceptions_.size();
+  const PointPerceptions & perceptions = get_perceptions();
+  const std::size_t n = perceptions.size();
   const bool has_tf_array =
     has_target_frame_ && tf_valid_.size() == n && tf_transforms_.size() == n;
 
@@ -378,7 +378,7 @@ PointPerceptionsOpsView::filter(
   }
 
   for (std::size_t i = 0; i < n; ++i) {
-    const auto & pptr = perceptions_[i];
+    const auto & pptr = perceptions[i];
     auto & idx_list = indices_[i].indices;
 
     if (!pptr || !pptr->valid || pptr->data.empty() || idx_list.empty() ||
@@ -390,9 +390,7 @@ PointPerceptionsOpsView::filter(
 
     const auto & cloud = pptr->data;
 
-    std::vector<int> new_indices;
-    new_indices.reserve(idx_list.size());
-
+    std::size_t kept = 0;  // In place: never ahead of the one that is read
     const bool apply_tf = has_tf_array && tf_valid_[i];
 
     for (int idx : idx_list) {
@@ -420,10 +418,10 @@ PointPerceptionsOpsView::filter(
       if (use_y_max && y > ymax) {continue;}
       if (use_z_max && z > zmax) {continue;}
 
-      new_indices.push_back(idx);
+      idx_list[kept++] = idx;
     }
 
-    idx_list.swap(new_indices);
+    idx_list.resize(kept);
   }
 
   return *this;
@@ -438,11 +436,10 @@ PointPerceptionsOpsView::downsample(double resolution)
 
   const double inv_res = 1.0 / resolution;
 
-  std::unordered_set<VoxelKey, VoxelKeyHash> voxel_set;
-
-  const std::size_t n = perceptions_.size();
+  const PointPerceptions & perceptions = get_perceptions();
+  const std::size_t n = perceptions.size();
   for (std::size_t i = 0; i < n; ++i) {
-    const auto & pptr = perceptions_[i];
+    const auto & pptr = perceptions[i];
     if (!pptr || !pptr->valid || pptr->data.empty()) {
       continue;
     }
@@ -452,8 +449,17 @@ PointPerceptionsOpsView::downsample(double resolution)
 
     const auto & cloud = pptr->data;
 
-    voxel_set.clear();
-    voxel_set.reserve(indices.size());
+    // Room for all of them, at most half of the table.
+    std::size_t room = std::max<std::size_t>(voxels_.size(), 64);
+    while (room < 2 * indices.size()) {room *= 2;}
+    if (room != voxels_.size()) {
+      voxels_.assign(room, Voxel{});
+      voxels_round_ = 0;
+    }
+    if (++voxels_round_ == 0) {  // Once every 2^32: the old rounds would look new
+      std::fill(voxels_.begin(), voxels_.end(), Voxel{});
+      voxels_round_ = 1;
+    }
 
     std::size_t write_idx = 0;
 
@@ -470,7 +476,7 @@ PointPerceptionsOpsView::downsample(double resolution)
         static_cast<int>(std::floor(pt.y * inv_res)),
         static_cast<int>(std::floor(z_val * inv_res))};
 
-      if (voxel_set.insert(key).second) {
+      if (take_voxel(key)) {
         indices[write_idx++] = idx;
       }
     }
@@ -478,6 +484,25 @@ PointPerceptionsOpsView::downsample(double resolution)
   }
 
   return *this;
+}
+
+bool
+PointPerceptionsOpsView::take_voxel(const VoxelKey & key)
+{
+  // The hash of a voxel is its coordinates one over another: mixed, to spread neighbours.
+  const std::uint64_t mixed = VoxelKeyHash{}(key) * 0x9E3779B97F4A7C15ull;
+  const std::size_t mask = voxels_.size() - 1;
+  for (std::size_t slot = (mixed >> 32) & mask;; slot = (slot + 1) & mask) {
+    Voxel & voxel = voxels_[slot];
+    if (voxel.round != voxels_round_) {
+      voxel.key = key;
+      voxel.round = voxels_round_;
+      return true;
+    }
+    if (voxel.key == key) {
+      return false;
+    }
+  }
 }
 
 PointPerceptionsOpsView &
@@ -546,15 +571,29 @@ pcl::PointCloud<pcl::PointXYZ>
 PointPerceptionsOpsView::as_points() const
 {
   pcl::PointCloud<pcl::PointXYZ> out;
+  as_points(out);
+  return out;
+}
 
-  const std::size_t n = perceptions_.size();
+void
+PointPerceptionsOpsView::as_points(pcl::PointCloud<pcl::PointXYZ> & out) const
+{
+  const PointPerceptions & perceptions = get_perceptions();
+  const std::size_t n = perceptions.size();
 
   std::size_t total_points = 0;
   for (std::size_t i = 0; i < n; ++i) {
     total_points += indices_[i].indices.size();
   }
 
-  out.points.reserve(total_points);
+  out.header.seq = 0;
+  out.header.stamp = 0;
+  out.header.frame_id.clear();
+  out.points.clear();
+  if (out.points.capacity() < total_points) {
+    // Twice what it had, at least: a few points more in each cycle do not make it grow in each.
+    out.points.reserve(std::max(total_points, 2 * out.points.capacity()));
+  }
   out.height = 1;
   out.is_dense = false;
 
@@ -562,7 +601,7 @@ PointPerceptionsOpsView::as_points() const
     has_target_frame_ && (tf_valid_.size() == n) && (tf_transforms_.size() == n);
 
   for (std::size_t i = 0; i < n; ++i) {
-    const auto & pptr = perceptions_[i];
+    const auto & pptr = perceptions[i];
     const auto & idx_list = indices_[i].indices;
 
     if (!pptr || !pptr->valid || pptr->data.empty() || idx_list.empty()) {
@@ -615,7 +654,6 @@ PointPerceptionsOpsView::as_points() const
   }
 
   out.width = static_cast<uint32_t>(out.points.size());
-  return out;
 }
 
 PointPerceptionsOpsView &
@@ -632,7 +670,8 @@ PointPerceptionsOpsView::fuse(
   has_target_frame_ = true;
   target_frame_ = target_frame;
 
-  const std::size_t n = perceptions_.size();
+  const PointPerceptions & perceptions = get_perceptions();
+  const std::size_t n = perceptions.size();
 
   if (tf_transforms_.size() != n) {
     tf_transforms_.resize(n);
@@ -643,7 +682,7 @@ PointPerceptionsOpsView::fuse(
   tf_failed_.assign(n, false);
 
   for (std::size_t i = 0; i < n; ++i) {
-    auto & pptr = perceptions_[i];
+    auto & pptr = perceptions[i];
     if (!pptr) {
       tf_valid_[i] = false;
       continue;
@@ -714,8 +753,8 @@ PointPerceptionsOpsView::add(
 
   container.push_back(p);
 
-  indices_.push_back(pcl::PointIndices{});
-  auto & idx = indices_.back().indices;
+  indices_.resize(std::max(container.size(), indices_.size()));
+  auto & idx = indices_[container.size() - 1].indices;
   idx.resize(points.size());
   std::iota(idx.begin(), idx.end(), 0);
 
@@ -745,7 +784,7 @@ crom::Time get_latest_point_perceptions_stamp(const PointPerceptions & perceptio
 crom::Time
 PointPerceptionsOpsView::get_latest_stamp() const
 {
-  return get_latest_point_perceptions_stamp(perceptions_);
+  return get_latest_point_perceptions_stamp(get_perceptions());
 }
 
 }  // namespace easynav
