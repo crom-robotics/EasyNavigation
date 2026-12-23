@@ -279,11 +279,23 @@ private:
   void add_main_stages(crom::Loop & main);
   void add_slow_stages(crom::Loop & slow);
 
-  // The navigation state as text, for whoever reads it.
-  void tell_nav_state();
-
-  // The step of its safety stage, first in the real-time loop.
+  // The steps of the stages, each a method (D-157). In the real-time loop: safety, the
+  // stages of the sensors and the localizer (which raise perceptions and pose), and the
+  // heartbeat. In the main loop: the goals. In the slow loop: the watch of the goals and the
+  // navigation state as text, for whoever reads it.
   void check_safety_rt(crom::Cycle & cycle);
+  void sense_rt(crom::Cycle & cycle);
+  void locate_rt(crom::Cycle & cycle);
+  void beat_rt(crom::Cycle & cycle);
+  void follow_goals(crom::Cycle & cycle);
+  void watch_goals(crom::Cycle & cycle);
+  void tell_nav_state(crom::Cycle & cycle);
+
+  // What new data raises in the loops, made again with them for each run: perceptions and
+  // pose in the real-time loop, new goals in the slow one.
+  std::optional<crom::Trigger> perceptions_;
+  std::optional<crom::Trigger> pose_;
+  std::optional<crom::Trigger> goals_;
 
   // The navigation state: one for the whole of EasyNav, given to every node. It outlives a
   // reconfiguration, so the last pose, the mission and the maps do too.

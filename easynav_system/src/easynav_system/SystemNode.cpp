@@ -413,52 +413,44 @@ SystemNode::add_rt_stages(crom::Loop & rt)
   // activated. A plugin that gives no limit runs for new data as often as the loop.
   const auto most = [this](double rate) {return rate > 0.0 ? rate : rt_freq_;};
 
-  // Safety first: what it finds (a protective stop of the safety channel, a robot pose too
-  // old to move with) holds for the whole cycle. Nothing it waits for ever holds this stage.
-  rt.add(*this, [this](crom::Cycle & cycle) {check_safety_rt(cycle);})
-  .cycle(kSafetyCycle);
-
   // Every stage has its rate. Besides it, new data makes what follows run at once, in the
   // same cycle: the sensors say "perceptions", the localizer says "pose".
-  const crom::Trigger perceptions = rt.trigger("perceptions");
-  const crom::Trigger pose = rt.trigger("pose");
+  perceptions_ = rt.trigger("perceptions");
+  pose_ = rt.trigger("pose");
 
-  rt.add(
-    sensors, [&sensors, perceptions](crom::Cycle & cycle) {
-      if (sensors.cycle_rt(cycle)) {
-        perceptions.raise();
-      }
-    })
+  // Safety first: what it finds (a protective stop of the safety channel, a robot pose too
+  // old to move with) holds for the whole cycle. Nothing it waits for ever holds this stage.
+  rt.add(*this, &SystemNode::check_safety_rt)
+  .cycle(kSafetyCycle);
+
+  // The stages of the sensors and the localizer are theirs; what they raise is told here.
+  rt.add(sensors, *this, &SystemNode::sense_rt)
   .cycle(kRealTimeCycle)
-  .raises(perceptions);
+  .raises(*perceptions_);
 
-  rt.add(
-    localizer, [&localizer, pose](crom::Cycle & cycle) {
-      localizer.cycle_rt(cycle);
-      pose.raise();
-    })
+  rt.add(localizer, *this, &SystemNode::locate_rt)
   .cycle(kRealTimeCycle)
   .hz([&localizer] {return localizer.get_rt_frequency();})
-  .on(perceptions).at_most([&localizer, most] {return most(localizer.get_rt_max_frequency());})
-  .raises(pose);
+  .on(*perceptions_).at_most([&localizer, most] {return most(localizer.get_rt_max_frequency());})
+  .raises(*pose_);
 
-  rt.add(controller, [&controller](crom::Cycle & cycle) {controller.cycle_rt(cycle);})
+  rt.add(controller, &ControllerNode::cycle_rt)
   .cycle(kRealTimeCycle)
   .hz([&controller] {return controller.get_rt_frequency();})
-  .on(perceptions).on(pose)
+  .on(*perceptions_).on(*pose_)
   .at_most([&controller, most] {return most(controller.get_rt_max_frequency());});
 
   // The recovery system may take over or override the command before it is published: in
   // every cycle, so that an emergency command is never later than one of them.
-  rt.add(recovery, [&recovery](crom::Cycle & cycle) {recovery.cycle_rt(cycle);})
+  rt.add(recovery, &RecoveryManagerNode::cycle_rt)
   .cycle(kRealTimeCycle);
 
   // Selected by priority, smoothed within the robot limits, and published.
-  rt.add(controller, [&controller](crom::Cycle & cycle) {controller.publish_cmd_vel_rt(cycle);})
+  rt.add(controller, &ControllerNode::publish_cmd_vel_rt)
   .cycle(ControllerNode::kCommandCycle);
 
   // The heartbeat is of this loop: if its cycles stop, so does the heartbeat.
-  rt.add(*this, [this](crom::Cycle & cycle) {safety_.beat(cycle.now());})
+  rt.add(*this, &SystemNode::beat_rt)
   .cycle(kHeartbeatCycle)
   .hz([this] {return safety_.heartbeat_rate();});
 }
@@ -466,19 +458,13 @@ SystemNode::add_rt_stages(crom::Loop & rt)
 void
 SystemNode::add_main_stages(crom::Loop & main)
 {
-  main.add(*this, [this](crom::Cycle & cycle) {supervise(cycle);})
+  main.add(*this, &SystemNode::supervise)
   .cycle(kSuperviseCycle);
 
-  main.add(*sensors_node_, [this](crom::Cycle & cycle) {sensors_node_->cycle(cycle);});
+  main.add(*sensors_node_, &SensorsNode::cycle);
 
   // The receiver of the aborts is this stage's: the mission is touched only here.
-  main.add(
-    *this, crom::Inputs(*abort_receiver_), [this](crom::Cycle & cycle) {
-      apply_abort_request();
-      if (goal_manager_) {
-        goal_manager_->update(cycle, nav_state_.begin());
-      }
-    })
+  main.add(*this, crom::Inputs(*abort_receiver_), &SystemNode::follow_goals)
   .cycle(kGoalsCycle);
 }
 
@@ -490,36 +476,69 @@ SystemNode::add_slow_stages(crom::Loop & slow)
   auto & planner = *planner_node_;
   auto & recovery = *recovery_node_;
 
-  slow.add(localizer, [&localizer](crom::Cycle & cycle) {localizer.cycle(cycle);})
+  slow.add(localizer, &LocalizerNode::cycle)
   .hz([&localizer] {return localizer.get_frequency();});
 
-  slow.add(maps, [&maps](crom::Cycle & cycle) {maps.cycle(cycle);})
+  slow.add(maps, &MapsManagerNode::cycle)
   .hz([&maps] {return maps.get_frequency();});
 
   // New goals make the planner plan at once, besides its rate.
-  const crom::Trigger goals = slow.trigger("goals");
-  slow.add(
-    *this, [this, goals](crom::Cycle &) {
-      if (const auto changes = watched_.changes("goals"); changes != goals_seen_) {
-        goals_seen_ = changes;
-        goals.raise();
-      }
-    })
+  goals_ = slow.trigger("goals");
+  slow.add(*this, &SystemNode::watch_goals)
   .cycle(kGoalsWatchCycle)
-  .raises(goals);
+  .raises(*goals_);
 
-  slow.add(planner, [&planner](crom::Cycle & cycle) {planner.cycle(cycle);})
+  slow.add(planner, &PlannerNode::cycle)
   .hz([&planner] {return planner.get_frequency();})
-  .on(goals);
+  .on(*goals_);
 
   // Last: the recovery system diagnoses what the cycle above just produced.
-  slow.add(recovery, [&recovery](crom::Cycle & cycle) {recovery.cycle(cycle);})
+  slow.add(recovery, &RecoveryManagerNode::cycle)
   .hz([&recovery] {return recovery.get_frequency();});
 
   // For people, after everything: the navigation state as text (at 0, never).
-  slow.add(*this, [this](crom::Cycle &) {tell_nav_state();})
+  slow.add(*this, &SystemNode::tell_nav_state)
   .cycle(kNavStateCycle)
   .hz([this] {return nav_state_freq_ > 0.0 ? nav_state_freq_ : slow_freq_;});
+}
+
+void
+SystemNode::sense_rt(crom::Cycle & cycle)
+{
+  if (sensors_node_->cycle_rt(cycle)) {
+    perceptions_->raise();
+  }
+}
+
+void
+SystemNode::locate_rt(crom::Cycle & cycle)
+{
+  localizer_node_->cycle_rt(cycle);
+  pose_->raise();
+}
+
+void
+SystemNode::beat_rt(crom::Cycle & cycle)
+{
+  safety_.beat(cycle.now());
+}
+
+void
+SystemNode::follow_goals(crom::Cycle & cycle)
+{
+  apply_abort_request();
+  if (goal_manager_) {
+    goal_manager_->update(cycle, nav_state_.begin());
+  }
+}
+
+void
+SystemNode::watch_goals(crom::Cycle &)
+{
+  if (const auto changes = watched_.changes("goals"); changes != goals_seen_) {
+    goals_seen_ = changes;
+    goals_->raise();
+  }
 }
 
 void
@@ -541,7 +560,7 @@ SystemNode::check_safety_rt(crom::Cycle & cycle)
 }
 
 void
-SystemNode::tell_nav_state()
+SystemNode::tell_nav_state(crom::Cycle &)
 {
   // Only while somebody reads it: making the text is not free.
   if (nav_state_freq_ <= 0.0 || !nav_state_out_ || nav_state_out_->readers() == 0) {
