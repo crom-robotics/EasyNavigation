@@ -48,6 +48,21 @@ target_link_libraries(dummy_controller PUBLIC
   crom::geometry_msgs
 )
 
+# Fault injection, for testing (see fault_injection/)
+add_library(faulty_controller SHARED
+  src/easynav_controller/fault_injection/FaultyController.cpp
+)
+target_include_directories(faulty_controller PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
+)
+target_link_libraries(faulty_controller PUBLIC
+  easynav_core::easynav_core
+  easynav_common::easynav_common
+  pluginlib::pluginlib
+  crom::geometry_msgs
+)
+
 install(
   DIRECTORY include/
   DESTINATION include/${PROJECT_NAME}
@@ -56,6 +71,7 @@ install(
 install(TARGETS
   ${PROJECT_NAME}
   dummy_controller
+  faulty_controller
   EXPORT export_${PROJECT_NAME}
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
@@ -74,6 +90,7 @@ ament_export_include_directories("include/${PROJECT_NAME}")
 ament_export_libraries(
   ${PROJECT_NAME}
   dummy_controller
+  faulty_controller
 )
 ament_export_targets(export_${PROJECT_NAME})
 
