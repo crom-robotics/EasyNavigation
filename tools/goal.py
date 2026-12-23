@@ -4,11 +4,12 @@ import sys
 import time
 
 import rclpy
-from geometry_msgs.msg import PoseStamped, Twist
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import Odometry
 
 GOAL = (float(sys.argv[1]), float(sys.argv[2]))
 BUDGET = float(sys.argv[3])
+POSE_TOPIC = sys.argv[4] if len(sys.argv) > 4 else '/localizer_node/costmap/pose'
 
 
 def main():
@@ -27,7 +28,8 @@ def main():
         seen['max_v'] = max(seen['max_v'], abs(m.linear.x))
 
     node.create_subscription(Odometry, '/odom', on_odom, 10)
-    node.create_subscription(Odometry, '/odometry/filtered', on_filtered, 10)
+    # Where EasyNav says the robot is: the pose of its localizer plugin, for people.
+    node.create_subscription(PoseWithCovarianceStamped, POSE_TOPIC, on_filtered, 10)
     node.create_subscription(Twist, '/cmd_vel', on_cmd, 10)
     goal_pub = node.create_publisher(PoseStamped, '/goal_pose', 10)
 

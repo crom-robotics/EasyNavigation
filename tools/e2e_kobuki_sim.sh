@@ -126,7 +126,7 @@ echo "$RESULT"
 env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom ps" > "$WORK/crom_ps.txt" 2>&1
 env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom clock" > "$WORK/crom_clock.txt" 2>&1
 # What CROM knows of the topics the robot depends on: a run that does not move says why.
-for topic in /scan_raw /odom /clock /cmd_vel /odometry/filtered /perceptions/points; do
+for topic in /scan_raw /odom /clock /cmd_vel /localizer_node/costmap/pose /easynav_navstate; do
   env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom topic info $topic"
 done > "$WORK/topics.txt" 2>&1
 # Who is linked to whom over loopback: a Zenoh peer link that never formed shows here.
@@ -148,8 +148,8 @@ diagnose() {
     $in_env "$ENV && timeout -s KILL 10 crom topic hz /cmd_vel --timeout 5" 2>&1 | tail -2
     echo "== ROS 2, /cmd_vel"
     $in_env "$ENV && timeout -s KILL 10 ros2 topic echo --once --no-daemon /cmd_vel" 2>&1 | head -8
-    echo "== CROM, /navigation_state"
-    $in_env "$ENV && timeout -s KILL 10 crom topic echo /navigation_state --once" 2>&1 | head -30
+    echo "== CROM, the navigation state"
+    $in_env "$ENV && timeout -s KILL 10 crom topic echo /easynav_navstate --once" 2>&1 | head -60
     echo "== crom daemon restart"
     $in_env "$ENV && timeout -s KILL 40 crom daemon restart" 2>&1
     sleep 3
