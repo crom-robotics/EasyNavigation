@@ -23,3 +23,8 @@ ament_add_gtest(maps_manager_node_tests maps_manager_node_tests.cpp
   APPEND_ENV AMENT_PREFIX_PATH=${test_prefix})
 target_link_libraries(maps_manager_node_tests easynav_maps_manager)
 add_dependencies(maps_manager_node_tests grid_maps_manager)
+
+ament_add_gtest(faulty_maps_manager_tests faulty_maps_manager_tests.cpp
+  APPEND_ENV AMENT_PREFIX_PATH=${test_prefix})
+target_link_libraries(faulty_maps_manager_tests easynav_maps_manager faulty_maps_manager)
+add_dependencies(faulty_maps_manager_tests grid_maps_manager)
