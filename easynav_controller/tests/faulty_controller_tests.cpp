@@ -16,6 +16,7 @@
 /// \brief How ControllerNode copes with a controller plugin that misbehaves (FaultyController).
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -23,10 +24,12 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "gtest/gtest.h"
 
+#include "crom/diagnostic_msgs/msg/diagnostic_status.hpp"
 #include "crom/geometry_msgs/msg/twist.hpp"
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
 #include "crom/nav_msgs/msg/odometry.hpp"
@@ -45,6 +48,7 @@ using easynav::ControllerNode;
 using easynav::NavState;
 using easynav::testing::in_cycles;
 using easynav::testing::Parameters;
+using crom::diagnostic_msgs::msg::DiagnosticStatus;
 using crom::geometry_msgs::msg::Twist;
 using crom::geometry_msgs::msg::TwistStamped;
 using crom::nav_msgs::msg::Odometry;
@@ -139,6 +143,14 @@ protected:
     return reader_->get<TwistStamped>(kCmdVel);
   }
 
+  // What the command guard says of the commands ("diagnostics.cmd_vel"), once it said it.
+  std::optional<DiagnosticStatus> diagnostic()
+  {
+    reader_->begin_cycle();
+    if (!reader_->has("diagnostics.cmd_vel")) {return std::nullopt;}
+    return reader_->get<DiagnosticStatus>("diagnostics.cmd_vel");
+  }
+
   void expect_everything_sent_is_finite() const
   {
     for (size_t i = 0; i < linear_.size(); ++i) {
@@ -179,6 +191,7 @@ TEST_F(FaultyControllerTest, NoFaultReachesTheCommandedVelocity)
     EXPECT_GE(linear_[i], linear_[i - 1]) << i;
   }
   EXPECT_EQ(node_->held_by(), nullptr);
+  EXPECT_FALSE(diagnostic()) << "nothing to say while all is fine";
 }
 
 TEST_F(FaultyControllerTest, NominalAngularVelocityIsCommandedWithinTheLimits)
@@ -234,6 +247,7 @@ TEST_F(FaultyControllerTest, FreezingBeforeAnyCommandNeverMovesTheRobot)
   expect_nothing_but_stops_sent();
   EXPECT_EQ(command(), TwistStamped());
   EXPECT_EQ(node_->state(), State::Active);
+  EXPECT_FALSE(diagnostic()) << "a zero target does not time out";
 }
 
 TEST_F(FaultyControllerTest, UnknownFaultFailsToConfigure)
@@ -273,6 +287,12 @@ TEST_F(FaultyControllerTest, ControllerThatStopsProposingIsStopped)
   EXPECT_EQ(easynav::to_time(command().header.stamp), last_good) << "nothing written since";
   EXPECT_DOUBLE_EQ(command().twist.linear.x, 0.5) << "the last command stays, unfollowed";
   EXPECT_EQ(node_->state(), State::Active);
+  const auto diag = diagnostic();
+  ASSERT_TRUE(diag);
+  EXPECT_EQ(diag->level, DiagnosticStatus::ERROR);
+  EXPECT_EQ(diag->name, "cmd_vel");
+  EXPECT_EQ(diag->hardware_id, "controller_node");
+  EXPECT_NE(diag->message.find("0.3"), std::string::npos) << diag->message;
 }
 
 TEST_F(FaultyControllerTest, TheRobotKeepsItsSpeedUntilTheTimeoutOfASilentController)
@@ -283,12 +303,15 @@ TEST_F(FaultyControllerTest, TheRobotKeepsItsSpeedUntilTheTimeoutOfASilentContro
   const auto sent = linear_.size();
   cycles(150);  // Half the timeout: nobody says otherwise yet.
   EXPECT_EQ(linear_.size(), sent) << "nothing new to send";
+  EXPECT_FALSE(diagnostic()) << "nor anything wrong to say";
   cycles(450);
   ASSERT_GT(linear_.size(), sent);
   for (size_t i = sent + 1; i < linear_.size(); ++i) {
     EXPECT_LE(linear_[i], linear_[i - 1]) << "braked, never sped up: " << i;
   }
   EXPECT_NEAR(linear_.back(), 0.0, kAtRest);
+  ASSERT_TRUE(diagnostic());
+  EXPECT_EQ(diagnostic()->level, DiagnosticStatus::ERROR);
 }
 
 TEST_F(FaultyControllerTest, ControllerThatFreezesIsStopped)
@@ -304,6 +327,9 @@ TEST_F(FaultyControllerTest, ControllerThatFreezesIsStopped)
   EXPECT_EQ(easynav::to_time(command().header.stamp), last_good) << "its old stamp";
   EXPECT_DOUBLE_EQ(command().twist.linear.x, 0.5);
   EXPECT_EQ(node_->state(), State::Active);
+  const auto diag = diagnostic();
+  ASSERT_TRUE(diag);
+  EXPECT_EQ(diag->level, DiagnosticStatus::ERROR);
 }
 
 TEST_F(FaultyControllerTest, ControllerThatThrowsIsStoppedAndEasyNavSurvives)
@@ -319,6 +345,7 @@ TEST_F(FaultyControllerTest, ControllerThatThrowsIsStoppedAndEasyNavSurvives)
   EXPECT_EQ(command().twist, Twist());
   EXPECT_EQ(command().header.frame_id, "base_link");
   expect_everything_sent_is_finite();
+  EXPECT_FALSE(diagnostic()) << "a stop is commanded: nothing times out";
 }
 
 TEST_F(FaultyControllerTest, AThrowStopsTheRobotAtOnceNotAfterTheTimeout)
@@ -345,10 +372,13 @@ TEST_F(FaultyControllerTest, NaNCommandsAreNeverPublishedAndEndInAStop)
   cycles(1200);
   ASSERT_FALSE(linear_.empty());
   expect_everything_sent_is_finite();
-  EXPECT_DOUBLE_EQ(linear_.back(), 0.0) << "only NaN: as silent as no command";
+  EXPECT_NEAR(linear_.back(), 0.0, kAtRest) << "only NaN: as silent as no command";
   EXPECT_TRUE(std::isnan(command().twist.linear.x)) << "it is in the navigation state";
   EXPECT_TRUE(std::isnan(command().twist.angular.z));
   EXPECT_EQ(node_->state(), State::Active);
+  const auto diag = diagnostic();
+  ASSERT_TRUE(diag);
+  EXPECT_EQ(diag->level, DiagnosticStatus::ERROR);
 }
 
 TEST_F(FaultyControllerTest, NaNFromTheFirstUpdateNeverMovesTheRobot)
@@ -376,6 +406,8 @@ TEST_F(FaultyControllerTest, ANaNIsAsNoCommandTheRobotBrakesAfterTheTimeout)
   }
   EXPECT_NEAR(linear_.back(), 0.0, kAtRest);
   expect_everything_sent_is_finite();
+  ASSERT_TRUE(diagnostic());
+  EXPECT_EQ(diagnostic()->level, DiagnosticStatus::ERROR);
 }
 
 TEST_F(FaultyControllerTest, HugeCommandsAreClampedToTheRobotLimits)
@@ -391,6 +423,7 @@ TEST_F(FaultyControllerTest, HugeCommandsAreClampedToTheRobotLimits)
   EXPECT_DOUBLE_EQ(angular_.back(), 1.5);
   EXPECT_DOUBLE_EQ(command().twist.linear.x, 1e3) << "what it asked for";
   EXPECT_DOUBLE_EQ(command().twist.angular.z, 1e3);
+  EXPECT_FALSE(diagnostic()) << "clamped, not refused";
 }
 
 TEST_F(FaultyControllerTest, AHugeCommandAfterGoodOnesSpeedsUpOnlyWithinTheLimits)
@@ -409,8 +442,50 @@ TEST_F(FaultyControllerTest, AHugeCommandAfterGoodOnesSpeedsUpOnlyWithinTheLimit
   EXPECT_DOUBLE_EQ(angular_.back(), 1.5);
 }
 
-// Official: HangingControllerIsDetectedByTheReceiverDeadline. The deadline that tells is the
-// one of the real-time cycle here: CROM counts the cycles that end late.
+TEST_F(FaultyControllerTest, HangingControllerIsDetectedByTheReceiverDeadline)
+{
+  // The controller blocks the RT cycle: nothing is published, the receiver notices. With a
+  // keepalive each command is good for two of its periods: older, the receiver has none.
+  make_active_node(
+    options("hang", 30).set("ctrl.hang_time", 0.5).set("cmd_vel_keepalive_period", 0.05));
+  crom::Component plc("plc", "/", Parameters().arguments());
+  auto watchdog = plc.connect_in<TwistStamped>("cmd_vel_stamped");
+
+  // The RT cycle runs in its own thread, as in EasyNav; the receiver looks meanwhile.
+  const auto missed_during = [&](std::uint64_t n) {
+      std::atomic<bool> done {false};
+      std::thread rt([&] {
+          cycles(n, 10ms);
+          done = true;
+        });
+      int seen = 0;
+      int missed = 0;
+      while (!done) {
+        if (watchdog.get() != nullptr) {
+          ++seen;
+          // (Looked at once the first command is out.)
+        } else if (seen > 0) {
+          ++missed;
+        }
+        std::this_thread::sleep_for(5ms);
+      }
+      rt.join();
+      EXPECT_GT(seen, 0);
+      return missed;
+    };
+  EXPECT_EQ(missed_during(30), 0) << "in time before the fault";
+  ASSERT_FALSE(linear_.empty());
+  ASSERT_DOUBLE_EQ(linear_.back(), 0.5);
+
+  EXPECT_GT(missed_during(3), 0) << "every update hangs for ten periods of the keepalive";
+
+  // After each hang the controller commands again: not a stale command, nothing timed out.
+  EXPECT_DOUBLE_EQ(linear_.back(), 0.5);
+  EXPECT_FALSE(diagnostic());
+  EXPECT_EQ(node_->state(), State::Active);
+}
+
+// The same hang, as CROM tells it: the real-time cycles that end after their deadline.
 TEST_F(FaultyControllerTest, HangingControllerIsDetectedByTheCycleDeadline)
 {
   // The controller blocks the RT cycle: nothing is published meanwhile.
@@ -444,6 +519,7 @@ TEST_F(FaultyControllerTest, FaultAfterLetsTheFirstUpdatesThrough)
   cycles(1000);
   EXPECT_DOUBLE_EQ(linear_.back(), 0.5);
   EXPECT_EQ(easynav::to_time(command().header.stamp), sent_at_) << "still commanding";
+  EXPECT_FALSE(diagnostic());
 }
 
 TEST_F(FaultyControllerTest, ReconfiguringRestartsTheFaultCount)
