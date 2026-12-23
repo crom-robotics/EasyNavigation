@@ -424,9 +424,17 @@ SystemNode::add_rt_stages(crom::Loop & rt)
   .cycle(kSafetyCycle);
 
   // The stages of the sensors and the localizer are theirs; what they raise is told here.
-  rt.add(sensors, *this, &SystemNode::sense_rt)
-  .cycle(kRealTimeCycle)
-  .raises(*perceptions_);
+  auto & sense = rt.add(sensors, *this, &SystemNode::sense_rt)
+    .cycle(kRealTimeCycle)
+    .raises(*perceptions_);
+  // New data of a sensor wakes the loop for them at once, also between its cycles (CROM D-156):
+  // from a reading to the command that reacts to it no longer waits for the next cycle. As
+  // many times for data as the loop has cycles, besides those of the clock.
+  const auto topics = sensors.input_topics();
+  if (!topics.empty() && topics.size() <= crom::kMostTopics) {
+    sensor_data_ = rt.trigger("sensor_data", topics);
+    sense.on(*sensor_data_);
+  }
 
   rt.add(localizer, *this, &SystemNode::locate_rt)
   .cycle(kRealTimeCycle)

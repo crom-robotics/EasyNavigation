@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <exception>
@@ -184,6 +185,19 @@ SensorsNode::on_configure()
   groups_ = std::move(group_names);
 
   return true;
+}
+
+std::vector<std::string>
+SensorsNode::input_topics()
+{
+  std::vector<std::string> topics;
+  for (const auto & sensor : param("sensors", std::vector<std::string>{}).get()) {
+    const std::string topic = param(sensor + ".topic", std::string()).get();
+    if (!topic.empty() && std::find(topics.begin(), topics.end(), topic) == topics.end()) {
+      topics.push_back(topic);
+    }
+  }
+  return topics;
 }
 
 std::shared_ptr<PerceptionBase>

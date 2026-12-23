@@ -293,6 +293,8 @@ private:
 
   // What new data raises in the loops, made again with them for each run: perceptions and
   // pose in the real-time loop, new goals in the slow one.
+  // New data of a sensor (CROM D-156): it wakes the real-time loop for the sensors.
+  std::optional<crom::TopicTrigger> sensor_data_;
   std::optional<crom::Trigger> perceptions_;
   std::optional<crom::Trigger> pose_;
   std::optional<crom::Trigger> goals_;
