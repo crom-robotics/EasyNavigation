@@ -9,6 +9,7 @@ find_package(ament_cmake REQUIRED)
 find_package(easynav_common REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(crom_cpp REQUIRED)
+find_package(crom_diagnostic_msgs REQUIRED)
 find_package(crom_geometry_msgs REQUIRED)
 find_package(crom_nav_msgs REQUIRED)
 
@@ -18,6 +19,7 @@ add_library(${PROJECT_NAME} SHARED
   src/easynav_core/MapsManagerBase.cpp
   src/easynav_core/MethodBase.cpp
   src/easynav_core/PlannerMethodBase.cpp
+  src/easynav_core/RateMonitor.cpp
   src/easynav_core/RecoveryManagerBase.cpp
   src/easynav_core/VelocityCommand.cpp
 )
@@ -29,6 +31,7 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
   easynav_common::easynav_common
   pluginlib::pluginlib
   crom::crom
+  crom::diagnostic_msgs
   crom::geometry_msgs
   crom::nav_msgs
 )
@@ -62,6 +65,7 @@ ament_export_dependencies(
   easynav_common
   pluginlib
   crom_cpp
+  crom_diagnostic_msgs
   crom_geometry_msgs
   crom_nav_msgs
 )

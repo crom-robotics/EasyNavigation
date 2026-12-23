@@ -51,7 +51,9 @@ LocalizerNode::on_transition(crom::Transition transition)
   switch (transition) {
     case crom::Transition::Configure:
       return configure_or_undo([this] {return on_configure();}, [this] {on_cleanup();});
-    case crom::Transition::Activate: return true;
+    case crom::Transition::Activate:
+      localizer_.reset_rate_monitors();  // The time inactive is not slowness.
+      return true;
     case crom::Transition::Deactivate: return true;
     case crom::Transition::Cleanup: return on_cleanup();
     // The error processing of ROS 2 (a fault): what was configured goes, as a cleanup.

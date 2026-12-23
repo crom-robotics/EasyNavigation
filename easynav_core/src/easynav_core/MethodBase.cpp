@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include <cmath>
+#include <cstdio>
 #include <stdexcept>
 #include <string>
 
@@ -43,7 +44,65 @@ MethodBase::initialize(crom::Component & component, const std::string & plugin_n
     }
   }
 
+  rt_rate_.monitor.configure(rt_frequency_);
+  rate_.monitor.configure(frequency_);
+  rt_rate_.told.reset();
+  rate_.told.reset();
+
   on_initialize();
+}
+
+void
+MethodBase::reset_rate_monitors()
+{
+  rt_rate_.monitor.reset();
+  rate_.monitor.reset();
+}
+
+void
+MethodBase::count(Rate & rate, crom::Time now, NavState & nav_state)
+{
+  using Status = crom::diagnostic_msgs::msg::DiagnosticStatus;
+  const auto & monitor = rate.monitor;
+  const auto status = rate.monitor.update(now.seconds());
+  rate.monitor.run(now.seconds());
+  if (rate.told == status) {
+    return;  // Nothing new: neither written nor allocated.
+  }
+  // The first one too: it takes the place of what another plugin of this name left.
+  const bool first = !rate.told;
+  if (first) {
+    rate.diagnostic.name = plugin_name_ + "." + rate.name;
+    if (!nav_state.can_set("diagnostics." + rate.diagnostic.name)) {
+      rate.diagnostic.name = get_component().name() + "." + rate.diagnostic.name;
+    }
+    rate.key = "diagnostics." + rate.diagnostic.name;
+    rate.diagnostic.hardware_id = get_component().name();
+  }
+  rate.told = status;
+
+  char text[160];
+  int size = std::snprintf(text, sizeof(text), "%s %.1f Hz", rate.parameter, monitor.frequency());
+  const auto add = [&](const char * format, auto ... values) {
+      std::snprintf(text + size, sizeof(text) - size, format, values ...);
+    };
+  // Only told, nothing to mitigate: never an ERROR for the recovery system.
+  rate.diagnostic.level = status == RateMonitor::Status::OK ? Status::OK : Status::WARN;
+  if (status == RateMonitor::Status::ERROR) {
+    add(" not kept for %.0f s: %.1f Hz", monitor.slow_windows() * monitor.window(), monitor.rate());
+  } else if (status == RateMonitor::Status::WARN) {
+    add(" not kept: %.1f Hz", monitor.rate());
+  } else {
+    add("%s", monitor.rate() > 0.0 ? " kept" : ": measuring");
+  }
+  rate.diagnostic.message = text;
+  if (status != RateMonitor::Status::OK) {
+    get_component().warn("[%s] %s", plugin_name_.c_str(), text);
+  } else if (monitor.rate() > 0.0) {
+    get_component().info("[%s] %s", plugin_name_.c_str(), text);
+  }
+  nav_state.set(rate.key, rate.diagnostic);
+  if (first) {nav_state.add_to_group("diagnostics", rate.key);}
 }
 
 const crom::SpanName &

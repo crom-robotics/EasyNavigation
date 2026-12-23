@@ -110,6 +110,13 @@ public:
     state_->index.with([&](Index & index) {index.open.push_back(key);});
   }
 
+  /// @brief Whether this view may set `key`: nobody did yet, it is its writer, or it is open.
+  [[nodiscard]] bool can_set(const std::string & key) const
+  {
+    const Entry * entry = find(key);
+    return entry == nullptr || entry->writer == owner_ || open(key);
+  }
+
   /// @brief Sets the value of `key`, by copy.
   /// @throws std::runtime_error If the key has another type or another writer.
   template<typename T>
@@ -511,7 +518,7 @@ private:
               "Type mismatch in set(\"" + key + "\")\n  stored type   : " + entry->type_name +
               "\n  provided type : " + demangle(typeid(T).name()));
     }
-    if (entry->writer != owner_ && !open(key)) {
+    if (!can_set(key)) {
       throw std::runtime_error(
               "Another writer in set(\"" + key + "\"): it is written by '" + entry->writer +
               "', not by '" + owner_ + "'");

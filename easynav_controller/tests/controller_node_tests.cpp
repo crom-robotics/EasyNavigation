@@ -1516,6 +1516,37 @@ TEST_F(ControllerNodeTest, WithoutRecentPerceptionsTheControllerDoesNotCompute)
   EXPECT_EQ(asked_with, &node->nav_state().rt()) << "it is asked with the view of the cycle";
 }
 
+TEST_F(ControllerNodeTest, TheTimeItDoesNotComputeIsNotSlowness)
+{
+  auto node = active(with_controller().set("perceptions_max_age", 0.25).set("dummy.rt_freq", 50.0));
+  bool perceptions = true;
+  crom::Time now;
+  node->set_perceptions_stamp(
+    [&](const easynav::NavState &) {
+      return perceptions ? std::optional<crom::Time>(now) : std::nullopt;
+    });
+  const auto run_for = [&](double seconds) {
+      in_rt_cycles(
+        *node, [&](crom::Cycle & cycle) {
+          now = cycle.now();
+          parts_->pose(now);
+          node->cycle_rt(cycle);
+        }, static_cast<std::uint64_t>(seconds * 1000.0));
+    };
+  const auto rate = [&] {
+      parts_->reader.begin_cycle();
+      return parts_->reader.get<DiagnosticStatus>("diagnostics.dummy.rt_rate");
+    };
+  run_for(0.5);
+  EXPECT_EQ(rate().level, DiagnosticStatus::OK);
+  // Longer than the window its rate is measured in.
+  perceptions = false;
+  run_for(1.5);
+  perceptions = true;
+  run_for(0.5);
+  EXPECT_EQ(rate().level, DiagnosticStatus::OK) << rate().message;
+}
+
 TEST_F(ControllerNodeTest, WhenItDoesNotComputeTheRobotIsBrakedAtOnce)
 {
   // (A message of this kind may have gone out less than a second ago, in another test.)

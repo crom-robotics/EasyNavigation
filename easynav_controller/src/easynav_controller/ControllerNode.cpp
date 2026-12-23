@@ -213,6 +213,7 @@ ControllerNode::on_activate()
 {
   // What was proposed while it was not active has nobody behind it any more.
   mux_.reset(nav_state_.begin_rt());
+  controller_.reset_rate_monitors();  // The time inactive is not slowness.
   return true;
 }
 
@@ -262,6 +263,7 @@ ControllerNode::cycle_rt(crom::Cycle & cycle)
       warn("The controller does not compute: %s", stale);
     } else {
       info("The controller computes again");
+      controller_method->reset_rate_monitors();  // It was not asked to run meanwhile.
     }
     held_by_ = stale;
   }

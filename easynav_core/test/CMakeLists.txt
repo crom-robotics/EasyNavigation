@@ -9,3 +9,9 @@ target_link_libraries(velocity_command_tests ${PROJECT_NAME})
 
 ament_add_gtest(robot_limits_allocation_tests robot_limits_allocation_tests.cpp)
 target_link_libraries(robot_limits_allocation_tests ${PROJECT_NAME})
+
+ament_add_gtest(rate_monitor_tests rate_monitor_tests.cpp)
+target_link_libraries(rate_monitor_tests ${PROJECT_NAME})
+
+ament_add_gtest(method_base_rate_tests method_base_rate_tests.cpp)
+target_link_libraries(method_base_rate_tests ${PROJECT_NAME})

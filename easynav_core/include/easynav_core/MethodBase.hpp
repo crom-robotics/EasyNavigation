@@ -24,9 +24,12 @@
 #include <vector>
 
 #include "crom/crom.hpp"
+#include "crom/diagnostic_msgs/msg/diagnostic_status.hpp"
 
 #include "easynav_common/Cycles.hpp"
+#include "easynav_common/types/NavState.hpp"
 #include "easynav_common/types/RobotGeometry.hpp"
+#include "easynav_core/RateMonitor.hpp"
 
 namespace easynav
 {
@@ -45,6 +48,9 @@ namespace easynav
  * shows each plugin with its rate; `crom trace` when each one ran). A plugin does not decide
  * when it runs. Its update is given the navigation state, as always; the cycle it runs in is
  * cycle(): the time of that cycle is the time of the whole update.
+ *
+ * Whether it keeps each rate is told in the diagnostics "<plugin>.rt_rate" and
+ * "<plugin>.rate": a WARN when not (see RateMonitor), never more.
  */
 class MethodBase
 {
@@ -93,7 +99,8 @@ public:
   /// @brief The transforms as the cycles that are not real-time see them. For update().
   [[nodiscard]] crom::Tf & get_tf();
 
-  /// @brief The transforms as the real-time cycles see them. For update_rt().
+  /// @brief The transforms as the real-time cycles see them. For update_rt(). Making them
+  /// allocates memory: a plugin that uses them asks for them in on_initialize() too.
   [[nodiscard]] crom::Tf & get_rt_tf();
 
   /// @brief How often the real-time update runs: "<plugin>.rt_freq" (Hz).
@@ -102,7 +109,29 @@ public:
   /// @brief How often the update that is not real-time runs: "<plugin>.freq" (Hz).
   [[nodiscard]] double get_frequency() const {return frequency_;}
 
+  /// @brief Forgets the rates measured: the time a plugin was not asked to run (EasyNav was
+  /// inactive) is not slowness. Its node calls it.
+  void reset_rate_monitors();
+
+  /// @brief The rate the real-time update really keeps.
+  [[nodiscard]] const RateMonitor & get_rt_rate_monitor() const {return rt_rate_.monitor;}
+
+  /// @brief The rate the update that is not real-time really keeps.
+  [[nodiscard]] const RateMonitor & get_rate_monitor() const {return rate_.monitor;}
+
 protected:
+  /**
+   * @brief Counts a run of the real-time update, at \p now, and tells whether it keeps
+   * "<plugin>.rt_freq": in "diagnostics.<plugin>.rt_rate", the first time and when it changes.
+   *
+   * Two nodes may have plugins of the same name, and a key has one writer: the second one
+   * tells it in "diagnostics.<node>.<plugin>.rt_rate".
+   */
+  void count_rt_run(crom::Time now, NavState & nav_state) {count(rt_rate_, now, nav_state);}
+
+  /// @brief The same for the other update: "<plugin>.freq", in "diagnostics.<plugin>.rate".
+  void count_run(crom::Time now, NavState & nav_state) {count(rate_, now, nav_state);}
+
   /// @brief The names its updates are traced with ("<plugin>.update", "<plugin>.update_rt"):
   /// `crom trace` shows each update of the plugin within the step of its node.
   /// They throw if the plugin was not initialized.
@@ -130,6 +159,18 @@ protected:
   }
 
 private:
+  // The rate of one of its updates, and what was last told of it.
+  struct Rate
+  {
+    RateMonitor monitor;
+    const char * parameter;  // "rt_freq" or "freq"
+    const char * name;  // "rt_rate" or "rate"
+    std::optional<RateMonitor::Status> told;
+    std::string key;
+    crom::diagnostic_msgs::msg::DiagnosticStatus diagnostic;
+  };
+  void count(Rate & rate, crom::Time now, NavState & nav_state);
+
   crom::Component * component_ {nullptr};
   // Made the first time each is asked for, by the thread that uses it.
   std::optional<crom::Tf> tf_;
@@ -140,6 +181,8 @@ private:
   std::optional<crom::SpanName> update_rt_span_;
   double rt_frequency_ {10.0};
   double frequency_ {10.0};
+  Rate rt_rate_ {{}, "rt_freq", "rt_rate", {}, {}, {}};
+  Rate rate_ {{}, "freq", "rate", {}, {}, {}};
 };
 
 }  // namespace easynav

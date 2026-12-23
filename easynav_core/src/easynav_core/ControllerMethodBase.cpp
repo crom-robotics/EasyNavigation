@@ -103,6 +103,7 @@ ControllerMethodBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_sta
   const CycleInProgress in_progress(cycle);
   // Asked for outside the try: a plugin that was not initialized is always an error.
   const crom::SpanName & span = update_rt_span();
+  count_rt_run(cycle.now(), nav_state);
   try {
     auto traced = cycle.span(span);
     update_rt(nav_state);

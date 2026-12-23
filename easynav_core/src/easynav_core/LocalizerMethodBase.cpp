@@ -71,6 +71,7 @@ LocalizerMethodBase::internal_update_rt(crom::Cycle & cycle, NavState & nav_stat
   // Asked for outside the try: a plugin that was not initialized is always an error.
   const crom::SpanName & span = update_rt_span();
   const CycleInProgress in_progress(cycle);
+  count_rt_run(cycle.now(), nav_state);
   check_last_known_pose(nav_state);
   try {
     auto traced = cycle.span(span);
@@ -97,6 +98,7 @@ LocalizerMethodBase::internal_update(crom::Cycle & cycle, NavState & nav_state)
   // Asked for outside the try: a plugin that was not initialized is always an error.
   const crom::SpanName & span = update_span();
   const CycleInProgress in_progress(cycle);
+  count_run(cycle.now(), nav_state);
   check_last_known_pose(nav_state);
   try {
     auto traced = cycle.span(span);

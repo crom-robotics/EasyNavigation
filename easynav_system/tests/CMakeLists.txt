@@ -63,6 +63,7 @@ foreach(test
     system_safety_channel_tests
     system_fault_injection_tests
     system_component_faults_tests
+    system_rates_tests
     system_check_tests
     system_rt_allocation_tests)
   # (The configuration of every EasyNav configured is saved in the log directory.)

@@ -603,7 +603,7 @@ TEST_F(LocalizerNodeTest, ThePoseIsShownWithItsPrinter)
       node.cycle_rt(cycle);
     });
   const std::string shown = state.debug_string();
-  EXPECT_EQ(shown.rfind("robot_pose = {", 0), 0u) << shown;
+  EXPECT_NE(shown.find("\nrobot_pose = {"), std::string::npos) << shown;
   EXPECT_NE(
     shown.find(" } Odometry with pose: (x: 1.500, y: -2.250, z: 0.000, yaw: 1.500)\n"),
     std::string::npos) << shown;

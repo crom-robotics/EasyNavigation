@@ -32,6 +32,7 @@
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/testing/LogCapture.hpp"
 #include "easynav_common/types/NavState.hpp"
+#include "easynav_core/testing/Rates.hpp"
 #include "easynav_maps_manager/fault_injection/FaultyMapsManager.hpp"
 #include "easynav_maps_manager/MapsManagerNode.hpp"
 
@@ -324,7 +325,7 @@ TEST_F(FaultyMapsManagerNodeTest, AThrowIsContainedByTheBaseAndSaid)
     EXPECT_EQ(log.count({kThrown}, "ERROR"), 1u);
   }
   EXPECT_EQ(node_->state(), crom::State::Active) << "a faulty plugin does not bring the node down";
-  EXPECT_EQ(state_.debug_string(), "");
+  EXPECT_EQ(state_.debug_string(), easynav::testing::dump_of_rates({"maps.rate"}));
 }
 
 TEST_F(FaultyMapsManagerNodeTest, ItIsAPluginOfThePackage)
@@ -334,7 +335,7 @@ TEST_F(FaultyMapsManagerNodeTest, ItIsAPluginOfThePackage)
   EXPECT_EQ(report.steps, 5u);
   EXPECT_LT(report.max_step, 40ms);
   EXPECT_FALSE(state_.has("map")) << "it manages no map";
-  EXPECT_EQ(state_.debug_string(), "");
+  EXPECT_EQ(state_.debug_string(), easynav::testing::dump_of_rates({"maps.rate"}));
 }
 
 TEST_F(FaultyMapsManagerNodeTest, AnUnknownFaultRefusesTheConfiguration)
@@ -363,7 +364,7 @@ TEST_F(FaultyMapsManagerNodeTest, ThrowFromTheStartAndTheNodeGoesOn)
     const auto report = run(5);
     EXPECT_EQ(report.steps, 5u) << fault_after;
     EXPECT_EQ(node_->state(), crom::State::Active);
-    EXPECT_EQ(state_.debug_string(), "");
+    EXPECT_EQ(state_.debug_string(), easynav::testing::dump_of_rates({"maps.rate"}));
   }
 }
 

@@ -134,6 +134,13 @@ TEST(NavStateTest, AKeyHasOneWriterTheViewThatFirstSetIt)
   EXPECT_NE(
     thrown_by([&] {controller.set("path", std::make_shared<int>(3));}).find("Another writer"),
     std::string::npos);
+  // Who is about to set a key may ask first: also of one nobody set, or one that is open.
+  EXPECT_TRUE(planner.can_set("path"));
+  EXPECT_FALSE(controller.can_set("path"));
+  EXPECT_TRUE(controller.can_set("cmd_vel"));
+  planner.allow_any_writer("shared");
+  planner.set("shared", 1);
+  EXPECT_TRUE(controller.can_set("shared"));
   // Everybody reads it, and it is as its writer left it.
   EXPECT_EQ(controller.get<int>("path"), 2);
   // Two views of the same owner (its two cycles) are one writer.

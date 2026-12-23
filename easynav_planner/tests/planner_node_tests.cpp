@@ -28,6 +28,7 @@
 #include "easynav_common/testing/LogCapture.hpp"
 #include "easynav_common/Time.hpp"
 #include "easynav_common/types/NavState.hpp"
+#include "easynav_core/testing/Rates.hpp"
 #include "easynav_planner/PlannerNode.hpp"
 
 using easynav::NavState;
@@ -276,7 +277,7 @@ TEST_F(PlannerNodeTest, CyclesWithTheDummyPlannerRunAndLeaveNoPath)
   EXPECT_NO_THROW(run(node, 3));
   EXPECT_FALSE(state.has(kPath)) << "the dummy planner plans nothing";
   EXPECT_FALSE(state.has("diagnostics.path"));
-  EXPECT_EQ(state.debug_string(), "");
+  EXPECT_EQ(state.debug_string(), easynav::testing::dump_of_rates({"my_planner.rate"}));
 }
 
 // ─── The path in the navigation state ────────────────────────────────────────────────────────
@@ -320,7 +321,8 @@ TEST_F(PlannerNodeTest, ThePluginLeavesItsPathInTheNavState)
   }
   EXPECT_EQ(state.keys_of<Path>(), std::vector<std::string>{kPath});
   EXPECT_FALSE(state.has("diagnostics.path")) << "finite paths: nothing to report";
-  EXPECT_FALSE(state.has_group("diagnostics"));
+  EXPECT_EQ(
+    state.get_group_keys("diagnostics"), std::vector<std::string>{"diagnostics.mine.rate"});
 }
 
 TEST_F(PlannerNodeTest, ThePathGoesOnNoTopicOfTheNode)

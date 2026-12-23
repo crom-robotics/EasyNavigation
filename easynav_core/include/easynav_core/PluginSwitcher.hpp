@@ -137,6 +137,14 @@ public:
     release_items(old);
   }
 
+  /// @brief When the node is activated: the time inactive is not slowness of its plugins.
+  void reset_rate_monitors()
+  {
+    for (const auto & item : plugins_) {
+      item.instance->reset_rate_monitors();
+    }
+  }
+
   /// @brief First loaded plugin, or nullptr. Safe to call from any thread.
   std::shared_ptr<PluginT> get() const
   {
