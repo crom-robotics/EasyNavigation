@@ -18,7 +18,6 @@ find_package(easynav_interfaces REQUIRED)
 find_package(crom_cpp REQUIRED)
 find_package(crom_geometry_msgs REQUIRED)
 find_package(crom_nav_msgs REQUIRED)
-find_package(crom_rcl_interfaces REQUIRED)
 find_package(crom_std_msgs REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
@@ -48,7 +47,6 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
   crom::easynav_interfaces
   crom::geometry_msgs
   crom::nav_msgs
-  crom::rcl_interfaces
   crom::std_msgs
   OpenSSL::Crypto
   Threads::Threads
@@ -101,7 +99,6 @@ ament_export_dependencies(
   crom_cpp
   crom_geometry_msgs
   crom_nav_msgs
-  crom_rcl_interfaces
   crom_std_msgs
   OpenSSL
 )

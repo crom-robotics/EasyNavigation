@@ -153,29 +153,6 @@ TEST_F(SafetyModuleTest, Sha256MatchesKnownVectors)
     "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3");
 }
 
-TEST_F(SafetyModuleTest, ParametersOfANodeAreAllItDeclaredWithTheirValuesNow)
-{
-  auto n = node("n", Parameters().set("given", 7));
-  n.param("given", 1);
-  auto speed = n.param("speed", 0.5);
-  n.param("deep.er.name", "x");
-
-  auto parameters = easynav::safety::parameters_of(n);
-  ASSERT_EQ(parameters.count("given"), 1u);
-  EXPECT_EQ(parameters["given"].integer_value, 7) << "what was given, not the default";
-  ASSERT_EQ(parameters.count("speed"), 1u);
-  EXPECT_DOUBLE_EQ(parameters["speed"].double_value, 0.5);
-  EXPECT_EQ(parameters.count("deep.er.name"), 1u) << "at any depth";
-  EXPECT_EQ(parameters.count("never_declared"), 0u);
-
-  // Changed, and declared later: what it has now.
-  speed.set(0.75);
-  n.param("late", true);
-  parameters = easynav::safety::parameters_of(n);
-  EXPECT_DOUBLE_EQ(parameters["speed"].double_value, 0.75);
-  EXPECT_EQ(parameters.count("late"), 1u);
-}
-
 TEST_F(SafetyModuleTest, DumpListsEveryParameterSortedByNodeAndName)
 {
   auto b = node("b_node");

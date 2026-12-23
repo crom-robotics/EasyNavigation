@@ -22,21 +22,12 @@
 #include <string>
 
 #include "crom/crom.hpp"
-#include "crom/rcl_interfaces/msg/parameter_value.hpp"
 
 namespace easynav::safety
 {
 
 /// @brief EasyNav nodes by name.
 using Nodes = std::map<std::string, crom::Component *>;
-
-/// @brief The parameters of a node by name, each with its type and value.
-using Parameters = std::map<std::string, crom::rcl_interfaces::msg::ParameterValue>;
-
-/// @brief Every parameter \p node has now, read through its own parameter services (what
-/// `crom param list` and `ros2 param dump` see). Not inside a cycle.
-/// @throws std::runtime_error if the node does not answer.
-Parameters parameters_of(crom::Component & node);
 
 /// @brief Every parameter of \p nodes, one "node/parameter (type) = value" per line, sorted.
 std::string configuration_dump(const Nodes & nodes);

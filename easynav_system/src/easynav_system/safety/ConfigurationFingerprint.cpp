@@ -19,22 +19,17 @@
 
 #include <algorithm>
 #include <charconv>
-#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
-
-#include "crom/rcl_interfaces/msg/parameter_type.hpp"
-#include "crom/rcl_interfaces/srv/get_parameters.hpp"
-#include "crom/rcl_interfaces/srv/list_parameters.hpp"
 
 #include "easynav_system/safety/ConfigurationFingerprint.hpp"
 
@@ -43,9 +38,6 @@ namespace easynav::safety
 
 namespace
 {
-
-using crom::rcl_interfaces::msg::ParameterType;
-using crom::rcl_interfaces::msg::ParameterValue;
 
 std::string quote(const std::string & text)
 {
@@ -89,86 +81,31 @@ std::string list(const std::vector<T> & values, F format)
   return out + "]";
 }
 
-const char * type_name(std::uint8_t type)
+// The names of the types, in the order of crom::ParamValue.
+const char * type_name(const crom::ParamValue & value)
 {
-  switch (type) {
-    case ParameterType::PARAMETER_BOOL: return "bool";
-    case ParameterType::PARAMETER_INTEGER: return "integer";
-    case ParameterType::PARAMETER_DOUBLE: return "double";
-    case ParameterType::PARAMETER_STRING: return "string";
-    case ParameterType::PARAMETER_BYTE_ARRAY: return "byte_array";
-    case ParameterType::PARAMETER_BOOL_ARRAY: return "bool_array";
-    case ParameterType::PARAMETER_INTEGER_ARRAY: return "integer_array";
-    case ParameterType::PARAMETER_DOUBLE_ARRAY: return "double_array";
-    case ParameterType::PARAMETER_STRING_ARRAY: return "string_array";
-    default: return "not_set";
-  }
+  static const char * const names[] = {"bool", "integer", "double", "string", "byte_array",
+    "bool_array", "integer_array", "double_array", "string_array"};
+  return names[value.index()];
 }
 
-std::string value_of(const ParameterValue & value)
+struct ValueText
 {
-  const auto boolean = [](bool b) {return std::string(b ? "true" : "false");};
-  const auto integer = [](auto i) {return std::to_string(static_cast<int64_t>(i));};
-  switch (value.type) {
-    case ParameterType::PARAMETER_BOOL: return boolean(value.bool_value);
-    case ParameterType::PARAMETER_INTEGER: return integer(value.integer_value);
-    case ParameterType::PARAMETER_DOUBLE: return exact(value.double_value);
-    case ParameterType::PARAMETER_STRING: return quote(value.string_value);
-    case ParameterType::PARAMETER_BYTE_ARRAY: return list(value.byte_array_value, integer);
-    case ParameterType::PARAMETER_BOOL_ARRAY: return list(value.bool_array_value, boolean);
-    case ParameterType::PARAMETER_INTEGER_ARRAY:
-      return list(value.integer_array_value, integer);
-    case ParameterType::PARAMETER_DOUBLE_ARRAY: return list(value.double_array_value, exact);
-    case ParameterType::PARAMETER_STRING_ARRAY: return list(value.string_array_value, quote);
-    default: return "";
-  }
-}
+  static std::string boolean(bool b) {return b ? "true" : "false";}
+  static std::string integer(std::int64_t i) {return std::to_string(i);}
 
-// Asks \p node one of its own parameter services, and has it answer at once: nobody waits
-// for a cycle (there may be none running).
-template<typename Service>
-typename Service::Response ask_itself(
-  crom::Component & node, const std::string & service, const typename Service::Request & request)
-{
-  const std::string ns = node.node_namespace();
-  const std::string name = (ns == "/" ? "" : ns) + "/" + node.name() + "/" + service;
-  auto client = node.client<Service>(name);
-  const std::uint64_t asked = client.call(request);
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  do {
-    node.serve_parameters();
-    while (auto answer = client.take()) {
-      if (answer->first == asked) {
-        return std::move(answer->second);
-      }
-    }
-    client.wait(std::chrono::milliseconds(2));
-  } while (std::chrono::steady_clock::now() < deadline);
-  throw std::runtime_error("no answer from " + name);
-}
+  std::string operator()(bool v) const {return boolean(v);}
+  std::string operator()(std::int64_t v) const {return integer(v);}
+  std::string operator()(double v) const {return exact(v);}
+  std::string operator()(const std::string & v) const {return quote(v);}
+  std::string operator()(const std::vector<std::uint8_t> & v) const {return list(v, integer);}
+  std::string operator()(const std::vector<bool> & v) const {return list(v, boolean);}
+  std::string operator()(const std::vector<std::int64_t> & v) const {return list(v, integer);}
+  std::string operator()(const std::vector<double> & v) const {return list(v, exact);}
+  std::string operator()(const std::vector<std::string> & v) const {return list(v, quote);}
+};
 
 }  // namespace
-
-Parameters
-parameters_of(crom::Component & node)
-{
-  using crom::rcl_interfaces::srv::GetParameters;
-  using crom::rcl_interfaces::srv::ListParameters;
-
-  // No prefixes, depth 0: every parameter, at any depth.
-  const auto listed = ask_itself<ListParameters>(node, "list_parameters", {});
-  GetParameters::Request request;
-  request.names = listed.result.names;
-  const auto got = ask_itself<GetParameters>(node, "get_parameters", request);
-  if (got.values.size() != request.names.size()) {
-    throw std::runtime_error("incomplete parameters from " + node.name());
-  }
-  Parameters parameters;
-  for (size_t i = 0; i < request.names.size(); ++i) {
-    parameters.emplace(request.names[i], got.values[i]);
-  }
-  return parameters;
-}
 
 std::string
 configuration_dump(const Nodes & nodes)
@@ -177,9 +114,9 @@ configuration_dump(const Nodes & nodes)
   // quoted: two different configurations never give the same text.
   std::ostringstream dump;
   for (const auto & [name, node] : nodes) {
-    for (const auto & [parameter_name, value] : parameters_of(*node)) {
-      dump << name << "/" << parameter_name << " (" << type_name(value.type) << ") = " <<
-        value_of(value) << "\n";
+    for (const auto & [parameter_name, value] : node->param_values()) {
+      dump << name << "/" << parameter_name << " (" << type_name(value) << ") = " <<
+        std::visit(ValueText(), value) << "\n";
     }
   }
   return dump.str();
@@ -205,17 +142,17 @@ loaded_plugins(const Nodes & nodes)
 {
   std::ostringstream plugins;
   for (const auto & [name, node] : nodes) {
-    const auto parameters = parameters_of(*node);
+    const auto parameters = node->param_values();
     for (const auto & [types, value] : parameters) {
-      if (types.size() < 6 || types.compare(types.size() - 6, 6, "_types") != 0 ||
-        value.type != ParameterType::PARAMETER_STRING_ARRAY)
-      {
+      const auto * aliases = std::get_if<std::vector<std::string>>(&value);
+      if (types.size() < 6 || types.compare(types.size() - 6, 6, "_types") != 0 || !aliases) {
         continue;
       }
-      for (const auto & alias : value.string_array_value) {
+      for (const auto & alias : *aliases) {
         const auto plugin = parameters.find(alias + ".plugin");
-        plugins << "\n  " << name << ": " << alias << " [" <<
-          (plugin != parameters.end() ? plugin->second.string_value : "") << "]";
+        const auto * type =
+          plugin != parameters.end() ? std::get_if<std::string>(&plugin->second) : nullptr;
+        plugins << "\n  " << name << ": " << alias << " [" << (type ? *type : "") << "]";
       }
     }
   }
