@@ -359,13 +359,22 @@ TEST_F(FaultyControllerTest, NaNFromTheFirstUpdateNeverMovesTheRobot)
   expect_nothing_but_stops_sent();
 }
 
-TEST_F(FaultyControllerTest, ANaNStopsTheRobotAtOnceNotAfterTheTimeout)
+TEST_F(FaultyControllerTest, ANaNIsAsNoCommandTheRobotBrakesAfterTheTimeout)
 {
-  make_active_node(options("nan", 600).set("cmd_timeout", 5.0));
+  // A command that is not finite is discarded (CommandGuard): the robot goes on with the last
+  // valid one, as with a silent controller, and only the timeout brakes it.
+  make_active_node("nan", 600);
   cycles(600);
   ASSERT_DOUBLE_EQ(linear_.back(), 0.5);
-  cycles(250);
-  EXPECT_DOUBLE_EQ(linear_.back(), 0.0);
+  const auto sent = linear_.size();
+  cycles(150);  // Half the timeout: nothing valid says otherwise yet.
+  EXPECT_EQ(linear_.size(), sent) << "nothing new to send";
+  cycles(450);
+  ASSERT_GT(linear_.size(), sent);
+  for (size_t i = sent + 1; i < linear_.size(); ++i) {
+    EXPECT_LE(linear_[i], linear_[i - 1]) << "braked, never sped up: " << i;
+  }
+  EXPECT_NEAR(linear_.back(), 0.0, kAtRest);
   expect_everything_sent_is_finite();
 }
 
