@@ -61,6 +61,7 @@ protected:
   SystemNode::Result run(const Strings & of_nodes, std::uint64_t cycles, int times = 0)
   {
     SystemNode system(arguments(of_nodes, Plugins::TEST));
+    system.set_system_check(fits());
     auto test = system.nav_state().view("test");
     test.set("test.controller.allocate", times);
     test.set("test.robot_pose", robot_at(1.0));
