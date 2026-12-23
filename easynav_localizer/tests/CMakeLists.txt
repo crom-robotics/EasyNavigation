@@ -22,3 +22,6 @@ ament_add_gtest(localizer_node_tests localizer_node_tests.cpp
   APPEND_ENV AMENT_PREFIX_PATH=${test_prefix})
 target_link_libraries(localizer_node_tests easynav_localizer)
 add_dependencies(localizer_node_tests pose_localizer)
+
+ament_add_gtest(faulty_localizer_tests faulty_localizer_tests.cpp)
+target_link_libraries(faulty_localizer_tests easynav_localizer faulty_localizer)
