@@ -42,6 +42,21 @@ target_link_libraries(dummy_planner PUBLIC
   crom::nav_msgs
 )
 
+# Fault injection, for testing (see fault_injection/)
+add_library(faulty_planner SHARED
+  src/easynav_planner/fault_injection/FaultyPlanner.cpp
+)
+target_include_directories(faulty_planner PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
+)
+target_link_libraries(faulty_planner PUBLIC
+  easynav_core::easynav_core
+  easynav_common::easynav_common
+  pluginlib::pluginlib
+  crom::nav_msgs
+)
+
 install(
   DIRECTORY include/
   DESTINATION include/${PROJECT_NAME}
@@ -50,6 +65,7 @@ install(
 install(TARGETS
   ${PROJECT_NAME}
   dummy_planner
+  faulty_planner
   EXPORT export_${PROJECT_NAME}
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib

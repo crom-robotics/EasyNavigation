@@ -29,3 +29,6 @@ ament_add_gtest(planner_path_check_tests planner_path_check_tests.cpp
   APPEND_ENV AMENT_PREFIX_PATH=${test_prefix})
 target_link_libraries(planner_path_check_tests easynav_planner)
 add_dependencies(planner_path_check_tests path_planner)
+
+ament_add_gtest(faulty_planner_tests faulty_planner_tests.cpp)
+target_link_libraries(faulty_planner_tests easynav_planner faulty_planner)
