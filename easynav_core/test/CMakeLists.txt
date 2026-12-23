@@ -6,3 +6,6 @@ target_link_libraries(recovery_manager_base_tests ${PROJECT_NAME})
 
 ament_add_gtest(velocity_command_tests velocity_command_tests.cpp)
 target_link_libraries(velocity_command_tests ${PROJECT_NAME})
+
+ament_add_gtest(robot_limits_allocation_tests robot_limits_allocation_tests.cpp)
+target_link_libraries(robot_limits_allocation_tests ${PROJECT_NAME})

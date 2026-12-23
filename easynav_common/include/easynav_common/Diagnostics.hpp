@@ -46,8 +46,8 @@ constexpr char kDiagnosticsTopic[] = "diagnostics";
  * last message is everything it knows: when one changes, and all again every second, for
  * who arrives later (the TUI, the recovery system, rqt_robot_monitor).
  *
- * Used from one loop: report() and publish() in the same cycles. Not for a real-time step
- * that must not allocate: a status is text.
+ * Used from one loop: report() and publish() in the same cycles. The texts it says keep their
+ * room: once warm, repeating them allocates nothing.
  */
 class Diagnostics
 {
@@ -129,13 +129,13 @@ public:
     if (!changed_ && !due) {
       return false;
     }
-    crom::diagnostic_msgs::msg::DiagnosticArray array;
-    array.header.stamp = to_stamp(now);
-    array.status.reserve(statuses_.size());
+    array_.header.stamp = to_stamp(now);
+    array_.status.resize(statuses_.size());
+    std::size_t i = 0;
     for (const auto & [name, status] : statuses_) {
-      array.status.push_back(status);
+      array_.status[i++] = status;
     }
-    out_.set(array);
+    out_.set(array_);
     sent_ = now;
     changed_ = false;
     return true;
@@ -161,6 +161,8 @@ private:
   crom::Duration repeat_;
   // By name: sent in that order.
   std::map<std::string, Status> statuses_;
+  // What it sends, kept from one time to the next.
+  crom::diagnostic_msgs::msg::DiagnosticArray array_;
   std::optional<crom::Time> sent_;
   bool changed_ {false};
 };

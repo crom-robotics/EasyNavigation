@@ -34,7 +34,7 @@ void DummyLocalizer::on_initialize()
 
 void DummyLocalizer::tell(crom::TfBroadcaster & tf, crom::Time now)
 {
-  const auto tf_info = get_tf_info();
+  const auto & tf_info = get_tf_info();
   tf.send(tf_info.map_frame, tf_info.odom_frame, now, crom::Transform());
 }
 

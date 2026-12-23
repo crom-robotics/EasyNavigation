@@ -34,11 +34,12 @@ ControllerMethodBase::get_robot_limits(const LegacyRobotLimitNames & legacy)
   auto * provider = limits_provider_;
   RobotLimits limits = provider ? provider->get_robot_limits() : RobotLimits{};
 
-  auto apply = [&](const std::string & name, const std::string & field, double & value) {
+  // The field as a literal: no string is made for a limit without a deprecated name.
+  auto apply = [&](const std::string & name, const char * field, double & value) {
       if (name.empty()) {
         return;
       }
-      const auto replacement = "controller_node.robot_limits." + field;
+      const auto replacement = std::string("controller_node.robot_limits.") + field;
       if (provider && provider->is_robot_limit_configured(field)) {
         double ignored = value;
         if (read_deprecated_parameter(name, ignored)) {

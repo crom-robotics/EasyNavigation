@@ -21,3 +21,6 @@ target_link_libraries(navstate_tests ${PROJECT_NAME})
 
 ament_add_gtest(cycles_tests cycles_tests.cpp)
 target_link_libraries(cycles_tests ${PROJECT_NAME})
+
+ament_add_gtest(diagnostics_allocation_tests diagnostics_allocation_tests.cpp)
+target_link_libraries(diagnostics_allocation_tests ${PROJECT_NAME})

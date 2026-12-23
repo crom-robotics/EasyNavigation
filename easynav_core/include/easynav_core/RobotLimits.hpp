@@ -62,9 +62,13 @@ struct RobotLimits
 template<typename IsConfigured>
 void default_lateral_limits(RobotLimits & limits, IsConfigured configured)
 {
-  if (!configured("max_lateral_vel")) {limits.max_lateral_vel = limits.max_linear_vel;}
-  if (!configured("max_lateral_acc")) {limits.max_lateral_acc = limits.max_linear_acc;}
-  if (!configured("max_lateral_decel")) {limits.max_lateral_decel = limits.max_linear_decel;}
+  // Made once: controllers ask for the limits in every real-time cycle.
+  static const std::string kVel {"max_lateral_vel"};
+  static const std::string kAcc {"max_lateral_acc"};
+  static const std::string kDecel {"max_lateral_decel"};
+  if (!configured(kVel)) {limits.max_lateral_vel = limits.max_linear_vel;}
+  if (!configured(kAcc)) {limits.max_lateral_acc = limits.max_linear_acc;}
+  if (!configured(kDecel)) {limits.max_lateral_decel = limits.max_linear_decel;}
 }
 
 /// @brief Why \p limits are invalid (non-finite, or out of the range of each field), or "".
