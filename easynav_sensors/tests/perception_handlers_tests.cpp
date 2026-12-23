@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,7 @@
 
 #include "crom/sensor_msgs/msg/laser_scan.hpp"
 #include "crom/sensor_msgs/msg/point_cloud2.hpp"
+#include "crom/std_msgs/msg/string.hpp"
 
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
@@ -205,8 +207,11 @@ TEST_F(PerceptionHandlersTest, APerceptionWaitsForItsTransformAndTheNewestWithOn
       msg.ranges.assign(rays, 1.0f);
       return msg;
     };
+  // One cycle of the handler: whether it says there is new data.
   const auto cycle = [&] {
-      in_rt_cycles(node, [&](crom::Cycle & c) {handler.cycle_rt(c);});
+      bool triggered = false;
+      in_rt_cycles(node, [&](crom::Cycle & c) {triggered = handler.cycle_rt(c);});
+      return triggered;
     };
   const crom::Time t0 = driver_.now();
 
@@ -214,21 +219,26 @@ TEST_F(PerceptionHandlersTest, APerceptionWaitsForItsTransformAndTheNewestWithOn
   told.send("base_link", "laser", t0, crom::Transform::from_translation(0.1, 0.0, 0.0));
   told.send("base_link", "laser", t0 + 10ms, crom::Transform::from_translation(0.1, 0.0, 0.0));
   scans.set(scan(t0 + 5ms, 3));
-  cycle();
+  EXPECT_TRUE(cycle());
   EXPECT_EQ(perception->data.size(), 3u);
+  EXPECT_FALSE(cycle()) << "once per scan";
 
   // One from the future of the transforms: there is no transform for it yet, so what is
-  // shown is still the newest that has one.
+  // shown is still the newest that has one, and nothing is new for who uses it.
   scans.set(scan(t0 + 500ms, 7));
-  cycle();
+  EXPECT_FALSE(cycle()) << "it waits for its transform";
   EXPECT_EQ(perception->data.size(), 3u);
   EXPECT_EQ(perception->stamp, t0 + 5ms);
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_FALSE(cycle()) << "still waiting";
+  }
 
-  // Its transform arrives: without any new scan, it is the one shown.
+  // Its transform arrives: without any new scan, it is the one shown, and new once.
   told.send("base_link", "laser", t0 + 500ms, crom::Transform::from_translation(0.1, 0.0, 0.0));
-  cycle();
+  EXPECT_TRUE(cycle());
   EXPECT_EQ(perception->data.size(), 7u);
   EXPECT_EQ(perception->stamp, t0 + 500ms);
+  EXPECT_FALSE(cycle());
 }
 
 TEST_F(PerceptionHandlersTest, WithoutAnyTransformTheNewestPerceptionIsShown)
@@ -437,4 +447,162 @@ TEST_F(PerceptionHandlersTest, ACopyOfAPointPerceptionIsWhatItsReadersSee)
   EXPECT_FLOAT_EQ(p.data.points[0].x, 0.0f);
   assigned = assigned;  // NOLINT: self-assignment is harmless.
   EXPECT_EQ(assigned.data.size(), 4u);
+}
+
+// ─── The cases of official EasyNav, with their names ─────────────────────────────────────────
+
+TEST_F(PerceptionHandlersTest, TheLatestStampIsTheNewestOne)
+{
+  // Of the handlers the port has: odometry (IMU, GNSS, detections and images are not ported).
+  const auto odom = [](int sec) {
+      auto p = std::make_shared<easynav::OdometryPerception>();
+      p->stamp = crom::Time() + std::chrono::seconds(sec);
+      return p;
+    };
+  EXPECT_EQ(
+    easynav::get_latest_odometry_perceptions_stamp({odom(3), odom(9), odom(5)}),
+    crom::Time() + 9s);
+  EXPECT_EQ(easynav::get_latest_odometry_perceptions_stamp({odom(2), odom(8)}), crom::Time() + 8s);
+  EXPECT_EQ(easynav::get_latest_odometry_perceptions_stamp({odom(4)}), crom::Time() + 4s);
+  EXPECT_EQ(easynav::get_latest_odometry_perceptions_stamp({}), crom::Time());
+  EXPECT_EQ(easynav::get_latest_odometry_perceptions_stamp({}).nanoseconds(), 0);
+  // One that is not there is skipped; only such ones: as none.
+  EXPECT_EQ(
+    easynav::get_latest_odometry_perceptions_stamp({nullptr, odom(6), nullptr}),
+    crom::Time() + 6s);
+  EXPECT_EQ(easynav::get_latest_odometry_perceptions_stamp({nullptr}), crom::Time());
+}
+
+TEST_F(PerceptionHandlersTest, TheLatestPointPerceptionStampIsTheNewest)
+{
+  const auto at = [](int sec) {
+      auto p = std::make_shared<PointPerception>();
+      p->stamp = crom::Time() + std::chrono::seconds(sec);
+      return p;
+    };
+  EXPECT_EQ(
+    easynav::get_latest_point_perceptions_stamp({at(2), at(7), at(4)}), crom::Time() + 7s);
+  EXPECT_EQ(easynav::get_latest_point_perceptions_stamp({at(2), at(5)}), crom::Time() + 5s);
+  EXPECT_EQ(easynav::get_latest_point_perceptions_stamp({}).nanoseconds(), 0);
+  EXPECT_EQ(easynav::get_latest_point_perceptions_stamp({nullptr, at(3)}), crom::Time() + 3s);
+  // The view over them says the same.
+  EXPECT_EQ(
+    easynav::PointPerceptionsOpsView(easynav::PointPerceptions{at(1), at(6)}).get_latest_stamp(),
+    crom::Time() + 6s);
+  EXPECT_EQ(
+    easynav::PointPerceptionsOpsView(easynav::PointPerceptions{}).get_latest_stamp(),
+    crom::Time());
+}
+
+namespace
+{
+
+// A perception of somebody's own, and the handler that keeps it: a text read from a topic.
+class DummyPerception : public easynav::PerceptionBase
+{
+public:
+  std::string content;
+};
+
+class DummyHandler : public easynav::PerceptionHandler
+{
+public:
+  void on_initialize() override
+  {
+    perception_data_ = std::make_shared<DummyPerception>();
+    perception_data_->content = "initialized";
+    in_.emplace(
+      get_component().connect_in<crom::std_msgs::msg::String>(parameter("topic", "")));
+  }
+
+  bool cycle_rt(crom::Cycle & cycle) override
+  {
+    if (in_->updated()) {
+      if (const auto * msg = in_->get()) {
+        perception_data_->content = msg->data;
+        perception_data_->stamp = cycle.now();
+        perception_data_->valid = true;
+        perception_data_->new_data = true;
+      }
+    }
+    const bool trigger = perception_data_->new_data;
+    perception_data_->new_data = false;
+    return trigger;
+  }
+
+  void set_perception(NavState & nav_state, bool usable = true) override
+  {
+    DummyPerception left = *perception_data_;
+    left.valid = left.valid && usable;
+    nav_state.set(get_sensor_name(), left);
+  }
+
+  std::shared_ptr<easynav::PerceptionBase> get_perception() const override
+  {
+    return perception_data_;
+  }
+
+private:
+  std::shared_ptr<DummyPerception> perception_data_;
+  std::optional<crom::In<crom::std_msgs::msg::String>> in_;
+};
+
+}  // namespace
+
+class PerceptionsTestCase : public PerceptionHandlersTest {};
+
+TEST_F(PerceptionsTestCase, CustomPerceptionHandlerCanBeRegistered)
+{
+  crom::Component node(
+    "sensors_node", "/",
+    Parameters().set("dummy1.topic", "dummy_topic").set("dummy1.type", "std_msgs/msg/String")
+    .arguments());
+  DummyHandler handler;
+  handler.initialize(node, "dummy1");
+  EXPECT_TRUE(handler.triggers());
+  auto texts = driver_.connect_out<crom::std_msgs::msg::String>("dummy_topic");
+  NavState state;
+  NavState sensors = state.view("sensors_node");
+  NavState reader = state.view("reader");
+  const auto cycle = [&] {
+      bool triggered = false;
+      in_rt_cycles(node, [&](crom::Cycle & c) {triggered = handler.cycle_rt(c);});
+      return triggered;
+    };
+
+  // Nothing arrived: nothing new, and what it has is its own, not valid yet.
+  EXPECT_FALSE(cycle());
+  const auto own = std::dynamic_pointer_cast<DummyPerception>(handler.get_perception());
+  ASSERT_NE(own, nullptr);
+  EXPECT_EQ(own->content, "initialized");
+  EXPECT_FALSE(own->valid);
+
+  crom::std_msgs::msg::String msg;
+  msg.data = "HelloWorld";
+  texts.set(msg);
+  ASSERT_TRUE(cycle());
+  handler.set_perception(sensors);
+
+  // Its own type of perception, in the NavState under the name of the sensor.
+  ASSERT_TRUE(reader.has("dummy1"));
+  const DummyPerception & loaded = reader.get<DummyPerception>("dummy1");
+  EXPECT_EQ(loaded.content, "HelloWorld");
+  EXPECT_TRUE(loaded.valid);
+  EXPECT_FALSE(loaded.new_data);
+  EXPECT_NE(loaded.stamp, crom::Time());
+  // Read as any other perception: by type, and in no group.
+  ASSERT_EQ(easynav::get_by_type<DummyPerception>(reader).size(), 1u);
+  EXPECT_EQ(easynav::get_no_group<DummyPerception>(reader)[0].get(), &loaded);
+  EXPECT_TRUE(easynav::get_by_type<PointPerception>(reader).empty());
+
+  // Once per message; the next one is a new value, and not usable is said as not valid.
+  EXPECT_FALSE(cycle());
+  msg.data = "Again";
+  texts.set(msg);
+  EXPECT_TRUE(cycle());
+  handler.set_perception(sensors, false);
+  reader.begin_cycle();
+  EXPECT_EQ(reader.get<DummyPerception>("dummy1").content, "Again");
+  EXPECT_FALSE(reader.get<DummyPerception>("dummy1").valid);
+  EXPECT_TRUE(own->valid);
 }

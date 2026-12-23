@@ -12,3 +12,6 @@ target_link_libraries(sensors_node_tests ${PROJECT_NAME})
 
 ament_add_gtest(perceptions_navstate_tests perceptions_navstate_tests.cpp)
 target_link_libraries(perceptions_navstate_tests ${PROJECT_NAME})
+
+ament_add_gtest(point_perception_trigger_tests point_perception_trigger_tests.cpp)
+target_link_libraries(point_perception_trigger_tests ${PROJECT_NAME})

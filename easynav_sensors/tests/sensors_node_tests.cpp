@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
@@ -66,6 +67,21 @@ crom::sensor_msgs::msg::LaserScan scan_at(crom::Time stamp, std::size_t rays = 8
   return scan;
 }
 
+// A cloud of 16 points in a diagonal, taken at `stamp` by "base_lidar3d".
+crom::sensor_msgs::msg::PointCloud2 cloud_at(crom::Time stamp)
+{
+  pcl::PointCloud<pcl::PointXYZ> points;
+  for (int i = 0; i < 16; ++i) {
+    points.points.emplace_back(static_cast<float>(i), static_cast<float>(i), 0.0f);
+  }
+  points.width = 16;
+  points.height = 1;
+  auto msg = easynav::points_to_rosmsg(points);
+  msg.header.frame_id = "base_lidar3d";
+  msg.header.stamp = easynav::to_stamp(stamp);
+  return msg;
+}
+
 }  // namespace
 
 class SensorsNodeTest : public ::testing::Test
@@ -96,6 +112,7 @@ protected:
   // One real-time cycle of the node; whether it says a sensor that triggers has new data.
   bool news(SensorsNode & node)
   {
+    node_ = &node;
     bool arrived = false;
     in_rt_cycles(node, [&](crom::Cycle & cycle) {arrived = node.cycle_rt(cycle);});
     return arrived;
@@ -267,7 +284,8 @@ TEST_F(SensorsNodeTest, AScanIsReadInTheCycleAfterItArrives)
   // Several between two cycles: the latest one is what there is.
   scans.set(scan_at(taken + 1ms, 3));
   scans.set(scan_at(taken + 2ms, 5));
-  cycle_rt(node);
+  EXPECT_TRUE(news(node));
+  EXPECT_FALSE(news(node)) << "several messages between two cycles are new once";
   EXPECT_EQ(laser()->data.size(), 5u);
   EXPECT_EQ(laser()->stamp, taken + 2ms);
   EXPECT_EQ(seen(node).get<PointPerception>("laser1").data.size(), 5u);
@@ -908,13 +926,15 @@ TEST_F(SensorsNodeTest, APerceptionThatGrowsOldIsLeftNotValidOnceAndBackWithNewD
 
   // Old: its points are not used any more, said once.
   std::this_thread::sleep_for(80ms);
-  cycle_rt(node);
+  EXPECT_FALSE(news(node)) << "growing old is no new data";
   EXPECT_FALSE(marked());
   EXPECT_FALSE(seen(node).get<PointPerception>("laser1").valid);
   EXPECT_EQ(seen(node).get<PointPerception>("laser1").frame_id, "laser");
   as_node.set("laser1", mark);
-  cycle_rt(node);
-  cycle_rt(node);
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_FALSE(news(node)) << "looking again does not bring it back";
+    EXPECT_FALSE(laser()->valid);
+  }
   EXPECT_TRUE(marked()) << "not valid once, not in every cycle";
   // Whoever takes the points of the valid ones gets none.
   scans.set(scan_at(driver_.now() - 60ms, 4));
@@ -926,7 +946,8 @@ TEST_F(SensorsNodeTest, APerceptionThatGrowsOldIsLeftNotValidOnceAndBackWithNewD
 
   // New data: the points again.
   scans.set(scan_at(driver_.now(), 4));
-  cycle_rt(node);
+  EXPECT_TRUE(news(node));
+  EXPECT_TRUE(laser()->valid);
   EXPECT_TRUE(seen(node).get<PointPerception>("laser1").valid);
   const auto fresh = easynav::get_no_group<PointPerception>(seen(node));
   EXPECT_EQ(easynav::PointPerceptionsOpsView(fresh).as_points().size(), 4u);
@@ -1093,4 +1114,334 @@ TEST_F(SensorsNodeTest, TheNodesOfASystemShareTheStateTheyAreGiven)
   EXPECT_NE(shown.find("laser1 = {"), std::string::npos) << shown;
   EXPECT_NE(shown.find("PointPerception with 6 points in frame [laser]"), std::string::npos)
     << shown;
+}
+
+// ─── The cases of official EasyNav, with their names ─────────────────────────────────────────
+
+class SensorsNodeTestCase : public SensorsNodeTest
+{
+protected:
+  // Where clouds are sent: with room for them.
+  crom::Out<crom::sensor_msgs::msg::PointCloud2> clouds_to(const std::string & topic)
+  {
+    return driver_.connect_out<crom::sensor_msgs::msg::PointCloud2>(
+      topic, crom::Options::with_capacity(1024 * 1024));
+  }
+
+  // One cycle of each kind of the node, as the system runs them.
+  crom::Time cycles(SensorsNode & node)
+  {
+    const crom::Time now = cycle_rt(node);
+    in_cycles(node, [&](crom::Cycle & cycle) {node.cycle(cycle);});
+    return now;
+  }
+};
+class PluginTestCase : public SensorsNodeTestCase {};
+class SensorsLifecycleTestCase : public SensorsNodeTestCase {};
+class SensorsDataAgeTest : public SensorsNodeTestCase {};
+
+TEST_F(SensorsNodeTestCase, percept_pc2)
+{
+  SensorsNode node(
+    Parameters().set("sensors", std::vector<std::string>{"laser3d1"})
+    .set("laser3d1.topic", "pc1").set("laser3d1.type", "sensor_msgs/msg/PointCloud2")
+    .set("forget_time", 0.5).arguments());
+  ASSERT_EQ(node.name(), "sensors_node");
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_EQ(node.state(), State::Inactive);
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  ASSERT_EQ(node.state(), State::Active);
+  auto clouds = clouds_to("pc1");
+
+  cycles(node);
+  EXPECT_TRUE(easynav::get_no_group<PointPerception>(seen(node)).empty()) << "no data yet";
+  crom::Time taken, now;
+  for (int i = 0; i < 10; ++i) {
+    taken = driver_.now();
+    clouds.set(cloud_at(taken));
+    now = cycles(node);
+  }
+
+  NavState & nav_state = seen(node);
+  const auto perceptions = easynav::get_no_group<PointPerception>(nav_state);
+  ASSERT_EQ(perceptions.size(), 1u);
+  ASSERT_EQ(perceptions[0]->data.size(), 16u);
+  EXPECT_FLOAT_EQ(perceptions[0]->data.points[15].x, 15.0f);
+  EXPECT_FLOAT_EQ(perceptions[0]->data.points[15].y, 15.0f);
+  EXPECT_EQ(perceptions[0]->stamp, taken) << "the last one sent";
+  EXPECT_LT(std::abs((now - perceptions[0]->stamp).seconds()), 0.5) << "recent";
+  EXPECT_EQ(perceptions[0]->frame_id, "base_lidar3d");
+  EXPECT_TRUE(perceptions[0]->valid);
+  // Under the name of the sensor, and the diagnostics say that all is well.
+  EXPECT_EQ(perceptions[0].get(), &nav_state.get<PointPerception>("laser3d1"));
+  EXPECT_EQ(nav_state.get<DiagnosticStatus>("diagnostics.sensors").level, DiagnosticStatus::OK);
+}
+
+TEST_F(SensorsNodeTestCase, percept_pc2_default_group)
+{
+  // No group said: a cloud is in none (there is no group "points" by default).
+  SensorsNode node(
+    Parameters().set("sensors", std::vector<std::string>{"lidar_def"})
+    .set("lidar_def.topic", "pc1").set("lidar_def.type", "sensor_msgs/msg/PointCloud2")
+    .set("forget_time", 0.5).arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  auto clouds = clouds_to("pc1");
+  for (int i = 0; i < 5; ++i) {
+    clouds.set(cloud_at(driver_.now()));
+    cycles(node);
+  }
+  NavState & nav_state = seen(node);
+  ASSERT_FALSE(nav_state.has_group("points"))
+    << "PointCloud2 without group param must NOT be in any group";
+  // (The only group there is: that of the diagnostics.)
+  EXPECT_EQ(nav_state.get_group_names(), (std::vector<std::string>{"diagnostics"}));
+  const auto perceptions = easynav::get_no_group<PointPerception>(nav_state);
+  ASSERT_EQ(perceptions.size(), 1u);
+  EXPECT_EQ(perceptions[0]->frame_id, "base_lidar3d");
+  EXPECT_TRUE(perceptions[0]->valid);
+}
+
+TEST_F(SensorsNodeTestCase, per_sensor_handler_mixed_types_same_group)
+{
+  // A scan and a cloud in one node, each read by its own handler.
+  SensorsNode node(
+    Parameters().set("sensors", std::vector<std::string>{"scan_sensor", "pc2_sensor"})
+    .set("scan_sensor.topic", "scan_mixed").set("scan_sensor.type", "sensor_msgs/msg/LaserScan")
+    .set("pc2_sensor.topic", "pc_mixed").set("pc2_sensor.type", "sensor_msgs/msg/PointCloud2")
+    .set("forget_time", 2.0).arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_EQ(node.state(), State::Inactive);
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  ASSERT_EQ(node.state(), State::Active);
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan_mixed");
+  auto clouds = clouds_to("pc_mixed");
+  auto told = driver_.tf_broadcaster();
+  for (const char * frame : {"base_link", "base_laser", "base_lidar3d"}) {
+    told.send_static("base_footprint", frame, crom::Transform::from_translation(0.0, 0.0, 0.0));
+  }
+  // Somebody looks at the points of every sensor together.
+  crom::Component viewer("viewer", "/", Parameters().arguments());
+  auto fused = viewer.connect_in<crom::sensor_msgs::msg::PointCloud2>(
+    "sensors_node/perceptions", crom::Options::with_capacity(8 * 1024 * 1024));
+
+  // Only one of them has data: only it is there.
+  auto scan = scan_at(driver_.now(), 5);
+  scan.header.frame_id = "base_laser";
+  scans.set(scan);
+  EXPECT_TRUE(news(node));
+  ASSERT_EQ(easynav::get_no_group<PointPerception>(seen(node)).size(), 1u);
+
+  for (int i = 0; i < 5; ++i) {
+    scan.header.stamp = easynav::to_stamp(driver_.now());
+    scans.set(scan);
+    clouds.set(cloud_at(driver_.now()));
+    cycles(node);
+  }
+
+  // Both perceptions arrive in the NavState, in no group.
+  NavState & nav_state = seen(node);
+  ASSERT_FALSE(nav_state.has_group("points"));
+  const auto perceptions = easynav::get_no_group<PointPerception>(nav_state);
+  ASSERT_EQ(perceptions.size(), 2u);
+  EXPECT_TRUE(perceptions[0]->valid);
+  EXPECT_TRUE(perceptions[1]->valid);
+  // Sorted by the name of the sensor: the cloud, then the scan; each with its own data.
+  EXPECT_EQ(perceptions[0]->frame_id, "base_lidar3d");
+  EXPECT_EQ(perceptions[0]->data.size(), 16u);
+  EXPECT_EQ(perceptions[1]->frame_id, "base_laser");
+  EXPECT_EQ(perceptions[1]->data.size(), 5u);
+  EXPECT_EQ(easynav::get_by_type<PointPerception>(nav_state).size(), 2u);
+  EXPECT_EQ(nav_state.get<DiagnosticStatus>("diagnostics.sensors").level, DiagnosticStatus::OK);
+  // And the points of the two together are what is published.
+  ASSERT_NE(fused.get(), nullptr);
+  EXPECT_EQ(fused.get()->width, 16u + 5u);
+}
+
+TEST_F(PluginTestCase, explicit_plugin_does_not_override_default_for_other_sensors)
+{
+  // sensorA says its plugin; sensorB, of the same type, does not: the default one still.
+  SensorsNode node(
+    Parameters().set("sensors", std::vector<std::string>{"sensorA", "sensorB"})
+    .set("sensorA.topic", "scanA").set("sensorA.type", "sensor_msgs/msg/LaserScan")
+    .set("sensorA.plugin", "easynav_sensors/PointPerceptionHandler")
+    .set("sensorB.topic", "scanB").set("sensorB.type", "sensor_msgs/msg/LaserScan").arguments());
+  bool configured = false;
+  ASSERT_NO_THROW(configured = easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(configured);
+  EXPECT_EQ(node.state(), State::Inactive);
+  // Both are read by a handler of points.
+  for (const char * sensor : {"sensorA", "sensorB"}) {
+    EXPECT_NE(
+      std::dynamic_pointer_cast<PointPerception>(node.get_perception(sensor)), nullptr) << sensor;
+  }
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  auto scans_a = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scanA");
+  auto scans_b = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scanB");
+  scans_a.set(scan_at(driver_.now(), 2));
+  scans_b.set(scan_at(driver_.now(), 3));
+  EXPECT_TRUE(news(node));
+  EXPECT_EQ(seen(node).get<PointPerception>("sensorA").data.size(), 2u);
+  EXPECT_EQ(seen(node).get<PointPerception>("sensorB").data.size(), 3u);
+
+  // The other way round, and a plugin said for a type that has another by default.
+  SensorsNode other(
+    Parameters().set("sensors", std::vector<std::string>{"sensorA", "sensorB", "wheels"})
+    .set("sensorA.topic", "scanA").set("sensorA.type", "sensor_msgs/msg/LaserScan")
+    .set("sensorB.topic", "scanB").set("sensorB.type", "sensor_msgs/msg/LaserScan")
+    .set("sensorB.plugin", "easynav_sensors/PointPerceptionHandler")
+    .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry")
+    .set("wheels.plugin", "easynav_sensors/OdometryPerceptionHandler").arguments());
+  ASSERT_TRUE(easynav::make_transition(other, crom::Transition::Configure));
+  EXPECT_NE(std::dynamic_pointer_cast<PointPerception>(other.get_perception("sensorA")), nullptr);
+  EXPECT_NE(std::dynamic_pointer_cast<PointPerception>(other.get_perception("sensorB")), nullptr);
+}
+
+TEST_F(PluginTestCase, two_sensor_types_same_group_both_populate_nav_state)
+{
+  // A scan and a cloud in the same group.
+  SensorsNode node(
+    Parameters().set("sensors", std::vector<std::string>{"laser", "cloud"})
+    .set("laser.topic", "scan_mix").set("laser.type", "sensor_msgs/msg/LaserScan")
+    .set("laser.group", "points")
+    .set("cloud.topic", "pc_mix").set("cloud.type", "sensor_msgs/msg/PointCloud2")
+    .set("cloud.group", "points").arguments());
+  bool configured = false;
+  ASSERT_NO_THROW(configured = easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(configured);
+  ASSERT_EQ(node.state(), State::Inactive);
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+
+  // The group has its two sensors from the configuration; their values, once they have data
+  // (official EasyNav leaves an empty perception before: here a sensor without data has none).
+  EXPECT_NO_THROW(cycles(node));
+  ASSERT_TRUE(seen(node).has_group("points"));
+  EXPECT_EQ(seen(node).get_group_keys("points"), (std::vector<std::string>{"laser", "cloud"}));
+  EXPECT_TRUE(easynav::get_group<PointPerception>(seen(node), "points").empty());
+
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan_mix");
+  auto clouds = clouds_to("pc_mix");
+  scans.set(scan_at(driver_.now(), 4));
+  clouds.set(cloud_at(driver_.now()));
+  EXPECT_NO_THROW(cycles(node));
+
+  NavState & nav_state = seen(node);
+  const auto perceptions = easynav::get_group<PointPerception>(nav_state, "points");
+  ASSERT_EQ(perceptions.size(), 2u) << "one per sensor";
+  EXPECT_EQ(perceptions[0]->data.size(), 4u) << "in the order of the sensors";
+  EXPECT_EQ(perceptions[1]->data.size(), 16u);
+  EXPECT_TRUE(perceptions[0]->valid);
+  EXPECT_TRUE(perceptions[1]->valid);
+  EXPECT_TRUE(easynav::get_no_group<PointPerception>(nav_state).empty());
+  EXPECT_EQ(nav_state.get_group<PointPerception>("points").size(), 2u) << "the official way";
+}
+
+TEST_F(SensorsLifecycleTestCase, ShutdownFromActive)
+{
+  SensorsNode node(with_laser().set("laser1.group", "front").arguments());
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  scans.set(scan_at(driver_.now(), 3));
+  cycle_rt(node);
+  ASSERT_TRUE(seen(node).get<PointPerception>("laser1").valid);
+  easynav::make_transition(node, crom::Transition::Shutdown);
+  EXPECT_EQ(node.state(), State::Finalized);
+  // What it left is of no sensor any more, and no sensor is left.
+  EXPECT_FALSE(seen(node).get<PointPerception>("laser1").valid);
+  EXPECT_TRUE(seen(node).get_group_keys("front").empty());
+  EXPECT_EQ(node.get_perception("laser1"), nullptr);
+}
+
+TEST_F(SensorsLifecycleTestCase, ShutdownFromUnconfigured)
+{
+  SensorsNode node(with_laser().arguments());
+  easynav::make_transition(node, crom::Transition::Shutdown);
+  EXPECT_EQ(node.state(), State::Finalized);
+  EXPECT_EQ(node.get_perception("laser1"), nullptr);
+  EXPECT_FALSE(seen(node).has("laser1"));
+  // Over: it is not configured again.
+  EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure));
+  EXPECT_EQ(node.state(), State::Finalized);
+}
+
+TEST_F(SensorsLifecycleTestCase, ConfigureWithPointCloud2Sensor)
+{
+  SensorsNode node(
+    Parameters().set("sensors", std::vector<std::string>{"lidar3d"})
+    .set("lidar3d.topic", "test_pc2").set("lidar3d.type", "sensor_msgs/msg/PointCloud2")
+    .arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  EXPECT_EQ(node.state(), State::Inactive);
+  // Its perception is there, with nothing in it yet.
+  const auto perception =
+    std::dynamic_pointer_cast<PointPerception>(node.get_perception("lidar3d"));
+  ASSERT_NE(perception, nullptr);
+  EXPECT_FALSE(perception->valid);
+  EXPECT_TRUE(perception->data.empty());
+}
+
+TEST_F(SensorsLifecycleTestCase, PointCloud2HasNoGroupWhenNoGroupParam)
+{
+  SensorsNode node(
+    Parameters().set("sensors", std::vector<std::string>{"lidar"})
+    .set("lidar.topic", "pc2").set("lidar.type", "sensor_msgs/msg/PointCloud2").arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_EQ(node.state(), State::Inactive);
+  EXPECT_FALSE(seen(node).has_group("points"))
+    << "Group 'points' must NOT exist for PointCloud2 without group param";
+  EXPECT_TRUE(seen(node).get_group_names().empty())
+    << "PointCloud2 without explicit group must not make any group";
+}
+
+TEST_F(SensorsLifecycleTestCase, MultiplePointSensorsHaveNoGroupByDefault)
+{
+  SensorsNode node(
+    Parameters().set("sensors", std::vector<std::string>{"scan_front", "lidar_top"})
+    .set("scan_front.topic", "scan_front").set("scan_front.type", "sensor_msgs/msg/LaserScan")
+    .set("lidar_top.topic", "pc2_top").set("lidar_top.type", "sensor_msgs/msg/PointCloud2")
+    .arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_EQ(node.state(), State::Inactive);
+  EXPECT_FALSE(seen(node).has_group("points"))
+    << "Neither LaserScan nor PointCloud2 without group must be in 'points' group";
+  EXPECT_TRUE(seen(node).get_group_names().empty())
+    << "Multiple point sensors without explicit groups must not make any group";
+  // With data of both: each in no group.
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan_front");
+  auto clouds = clouds_to("pc2_top");
+  scans.set(scan_at(driver_.now(), 4));
+  clouds.set(cloud_at(driver_.now()));
+  cycle_rt(node);
+  EXPECT_EQ(easynav::get_no_group<PointPerception>(seen(node)).size(), 2u);
+  EXPECT_FALSE(seen(node).has_group("points"));
+}
+
+TEST_F(SensorsDataAgeTest, InvalidForgetTimesFailToConfigure)
+{
+  // Refused by the node, or before it by CROM (a parameter that is not a number), which
+  // says so with an exception: not configured either way.
+  const auto refused = [](SensorsNode & node) {
+      try {
+        return !easynav::make_transition(node, crom::Transition::Configure);
+      } catch (const std::exception &) {
+        return true;
+      }
+    };
+  for (const double forget_time : {0.0, -1.0, -1e-9, std::numeric_limits<double>::quiet_NaN(),
+      std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()})
+  {
+    // Without sensors and with one: nothing is configured.
+    for (const Parameters & parameters : {Parameters(), with_laser()}) {
+      Parameters with_time = parameters;
+      SensorsNode node(with_time.set("forget_time", forget_time).arguments());
+      EXPECT_TRUE(refused(node)) << forget_time;
+      EXPECT_EQ(node.state(), State::Unconfigured) << forget_time;
+      EXPECT_EQ(node.get_perception("laser1"), nullptr) << forget_time;
+    }
+  }
+  // The smallest that is one is taken.
+  SensorsNode node(with_laser().set("forget_time", 1e-6).arguments());
+  EXPECT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
 }

@@ -343,3 +343,244 @@ TEST_F(PerceptionsInNavStateTest, TheSensorsOfATestWriteAsTheSensorsNode)
   EXPECT_THROW(plugin_.set("laser", points_of(1)), std::runtime_error);
   EXPECT_NO_THROW(state_.view("sensors_node").set("laser", points_of(1)));
 }
+
+// ─── The cases of official EasyNav about what is in no group, by type or under one key ───────
+// (There they were methods of the NavState; here, the functions of Perceptions.hpp. What they
+// give is the value in the NavState itself, which nobody can change: no copy to compare.)
+
+namespace
+{
+
+// The sum of the values a list points to.
+int sum(const easynav::PerceptionsOf<int> & values)
+{
+  int total = 0;
+  for (const auto & value : values) {
+    total += *value;
+  }
+  return total;
+}
+
+// A value of several parts, as a pose.
+struct Pose
+{
+  double x {0.0};
+  double y {0.0};
+};
+
+}  // namespace
+
+TEST(NavStateTest, GetNoGroupEmptyState)
+{
+  NavState state;
+  EXPECT_TRUE(easynav::get_no_group<int>(state).empty());
+  EXPECT_TRUE(easynav::get_no_group<PointPerception>(state).empty());
+}
+
+TEST(NavStateTest, GetNoGroupAllInGroup)
+{
+  NavState state;
+  state.set("s1", 1);
+  state.set("s2", 2);
+  state.set_group("sensors", {"s1", "s2"});
+  EXPECT_TRUE(easynav::get_no_group<int>(state).empty());
+  EXPECT_EQ(sum(easynav::get_group<int>(state, "sensors")), 3);
+}
+
+TEST(NavStateTest, GetNoGroupNoneInAnyGroup)
+{
+  NavState state;
+  state.set("a", 10);
+  state.set("b", 20);
+  const auto result = easynav::get_no_group<int>(state);
+  ASSERT_EQ(result.size(), 2u);
+  EXPECT_EQ(sum(result), 30);
+  EXPECT_EQ(*result[0], 10) << "sorted by key";
+  // A group of other keys changes nothing.
+  state.set_group("others", {"c", "d"});
+  EXPECT_EQ(sum(easynav::get_no_group<int>(state)), 30);
+}
+
+TEST(NavStateTest, GetNoGroupMixed)
+{
+  NavState state;
+  state.set("in_group", 1);
+  state.set("not_in_group", 99);
+  state.set_group("sensors", {"in_group"});
+  const auto result = easynav::get_no_group<int>(state);
+  ASSERT_EQ(result.size(), 1u);
+  EXPECT_EQ(*result[0], 99);
+  // Added to the group later: in none no more; the group set again without it: back.
+  state.add_to_group("sensors", "not_in_group");
+  EXPECT_TRUE(easynav::get_no_group<int>(state).empty());
+  state.set_group("sensors", {"not_in_group"});
+  const auto back = easynav::get_no_group<int>(state);
+  ASSERT_EQ(back.size(), 1u);
+  EXPECT_EQ(*back[0], 1);
+}
+
+TEST(NavStateTest, GetNoGroupSpanningMultipleGroups)
+{
+  NavState state;
+  state.set("a", 1);
+  state.set("b", 2);
+  state.set("c", 3);  // In no group.
+  state.set_group("g1", {"a"});
+  state.set_group("g2", {"b"});
+  const auto result = easynav::get_no_group<int>(state);
+  ASSERT_EQ(result.size(), 1u);
+  EXPECT_EQ(*result[0], 3);
+  // One key in two groups is in a group all the same.
+  state.set_group("g3", {"a", "c"});
+  EXPECT_TRUE(easynav::get_no_group<int>(state).empty());
+}
+
+TEST(NavStateTest, GetNoGroupTypeFilter)
+{
+  NavState state;
+  state.set("int_val", 42);
+  state.set("str_val", std::string("hello"));
+  const auto ints = easynav::get_no_group<int>(state);
+  ASSERT_EQ(ints.size(), 1u);
+  EXPECT_EQ(*ints[0], 42);
+  const auto strs = easynav::get_no_group<std::string>(state);
+  ASSERT_EQ(strs.size(), 1u);
+  EXPECT_EQ(*strs[0], "hello");
+  EXPECT_TRUE(easynav::get_no_group<double>(state).empty());
+}
+
+TEST(NavStateTest, GetNoGroupReturnsSameObject)
+{
+  NavState state;
+  state.set("ungrouped", Pose{7.0, 0.0});
+  const auto no_group = easynav::get_no_group<Pose>(state);
+  ASSERT_EQ(no_group.size(), 1u);
+  EXPECT_EQ(no_group[0].get(), &state.get<Pose>("ungrouped"));
+  // Set by pointer: the object of who set it.
+  const auto object = std::make_shared<Pose>(Pose{8.0, 0.0});
+  state.set("by_pointer", object);
+  const auto both = easynav::get_no_group<Pose>(state);
+  ASSERT_EQ(both.size(), 2u);
+  EXPECT_EQ(both[0].get(), object.get());
+  EXPECT_EQ(state.get_ptr<Pose>("by_pointer").get(), object.get());
+  // A new value is another object: what was read holds still until the next cycle.
+  state.set("ungrouped", Pose{77.0, 0.0});
+  EXPECT_DOUBLE_EQ(easynav::get_no_group<Pose>(state)[1]->x, 77.0) << "its own view sets it";
+  NavState reader = state.view("reader");
+  const auto kept = easynav::get_no_group<Pose>(reader);
+  state.set("ungrouped", Pose{78.0, 0.0});
+  EXPECT_DOUBLE_EQ(kept[1]->x, 77.0);
+  EXPECT_EQ(easynav::get_no_group<Pose>(reader)[1].get(), kept[1].get());
+  reader.begin_cycle();
+  EXPECT_DOUBLE_EQ(easynav::get_no_group<Pose>(reader)[1]->x, 78.0);
+}
+
+TEST(NavStateTest, GetNoGroupExcludesGroupedButNotUngroupedSameType)
+{
+  // Two sensors of the same type: one in a group, one not.
+  NavState state;
+  state.set("lidar_a", Pose{1.0, 0.0});
+  state.set("lidar_b", Pose{2.0, 0.0});
+  state.set_group("points", {"lidar_a"});
+  const auto result = easynav::get_no_group<Pose>(state);
+  ASSERT_EQ(result.size(), 1u);
+  EXPECT_DOUBLE_EQ(result[0]->x, 2.0);
+  const auto grouped = easynav::get_group<Pose>(state, "points");
+  ASSERT_EQ(grouped.size(), 1u);
+  EXPECT_DOUBLE_EQ(grouped[0]->x, 1.0);
+}
+
+TEST(NavStateTest, GetByTypeReturnsSameObjects)
+{
+  NavState state;
+  state.set("sensor_a", Pose{3.0, 0.0});
+  state.set("number", 5);
+  const auto by_type = easynav::get_by_type<Pose>(state);
+  ASSERT_EQ(by_type.size(), 1u);
+  EXPECT_EQ(by_type[0].get(), &state.get<Pose>("sensor_a"));
+  EXPECT_EQ(by_type[0].use_count(), 0) << "owned by nobody: the NavState keeps it";
+}
+
+TEST(NavStateTest, GetGroupReturnsSameObjects)
+{
+  NavState state;
+  state.set("s1", Pose{1.0, 0.0});
+  state.set("s2", Pose{2.0, 0.0});
+  state.set_group("sensors", {"s2", "s1"});
+  const auto group = easynav::get_group<Pose>(state, "sensors");
+  ASSERT_EQ(group.size(), 2u);
+  EXPECT_EQ(group[0].get(), &state.get<Pose>("s2")) << "in the order of the group";
+  EXPECT_EQ(group[1].get(), &state.get<Pose>("s1"));
+}
+
+TEST(NavStateTest, GetToVectorFromGroupReturnsAllMembers)
+{
+  // The name of a group is no key: its members are read one by one, or with get_group().
+  NavState state;
+  state.set("laser1", 10);
+  state.set("laser2", 20);
+  state.set_group("points", {"laser1", "laser2"});
+  EXPECT_TRUE(easynav::get_to_vector<int>(state, "points").empty());
+  const auto r1 = easynav::get_to_vector<int>(state, "laser1");
+  const auto r2 = easynav::get_to_vector<int>(state, "laser2");
+  ASSERT_EQ(r1.size(), 1u);
+  ASSERT_EQ(r2.size(), 1u);
+  EXPECT_EQ(*r1[0], 10);
+  EXPECT_EQ(*r2[0], 20);
+  EXPECT_EQ(sum(easynav::get_group<int>(state, "points")), 30);
+}
+
+TEST(NavStateTest, GetToVectorFromSingleKeyWrapsInVector)
+{
+  NavState state;
+  state.set("imu", 99);
+  const auto result = easynav::get_to_vector<int>(state, "imu");
+  ASSERT_EQ(result.size(), 1u);
+  EXPECT_EQ(*result[0], 99);
+}
+
+TEST(NavStateTest, GetToVectorMissingKeyReturnsEmpty)
+{
+  NavState state;
+  EXPECT_TRUE(easynav::get_to_vector<int>(state, "nonexistent").empty());
+  EXPECT_TRUE(easynav::get_to_vector<int>(state, "").empty());
+  // Once somebody sets it, it is there.
+  state.view("writer").set("nonexistent", 4);
+  ASSERT_EQ(easynav::get_to_vector<int>(state, "nonexistent").size(), 1u);
+}
+
+TEST(NavStateTest, GetToVectorTypeMismatchReturnsEmpty)
+{
+  NavState state;
+  state.set("sensor", std::string("lidar"));
+  EXPECT_TRUE(easynav::get_to_vector<int>(state, "sensor").empty());
+  ASSERT_EQ(easynav::get_to_vector<std::string>(state, "sensor").size(), 1u);
+  EXPECT_EQ(*easynav::get_to_vector<std::string>(state, "sensor")[0], "lidar");
+}
+
+TEST(NavStateTest, GetToVectorGroupTakesPriorityOverValue)
+{
+  NavState state;
+  state.set("laser1", 1);
+  state.set("laser2", 2);
+  state.set_group("points", {"laser1", "laser2"});
+  EXPECT_TRUE(easynav::get_to_vector<int>(state, "points").empty());
+  const auto single = easynav::get_to_vector<int>(state, "laser1");
+  ASSERT_EQ(single.size(), 1u);
+  EXPECT_EQ(*single[0], 1);
+  // Here a group and a key may share a name: each is what it is.
+  state.set("points", 7);
+  ASSERT_EQ(easynav::get_to_vector<int>(state, "points").size(), 1u);
+  EXPECT_EQ(*easynav::get_to_vector<int>(state, "points")[0], 7);
+  EXPECT_EQ(sum(easynav::get_group<int>(state, "points")), 3);
+}
+
+TEST(NavStateTest, GetToVectorReturnsSameObject)
+{
+  NavState state;
+  state.set("sensor_b", Pose{0.0, 5.0});
+  const auto list = easynav::get_to_vector<Pose>(state, "sensor_b");
+  ASSERT_EQ(list.size(), 1u);
+  EXPECT_EQ(list[0].get(), &state.get<Pose>("sensor_b"));
+  EXPECT_DOUBLE_EQ(list[0]->y, 5.0);
+}

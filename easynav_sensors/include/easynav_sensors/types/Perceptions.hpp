@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -195,6 +196,21 @@ template<typename T>
 PerceptionsOf<T> get_group(const NavState & nav_state, const std::string & group)
 {
   return detail::perceptions_in<T>(nav_state, detail::PerceptionsScope::GROUP, group);
+}
+
+/// \brief The value of type \p T of \p key alone, as a list of one: for code that works on
+/// lists whether it has one sensor or a group. None if nobody set the key or it is of
+/// another type (the name of a group is no key).
+template<typename T>
+PerceptionsOf<T> get_to_vector(const NavState & nav_state, const std::string & key)
+{
+  PerceptionsOf<T> out;
+  try {
+    out.emplace_back(std::shared_ptr<void>(), &nav_state.get<T>(key));
+  } catch (const std::runtime_error &) {
+    // Not there, or not a T: nothing.
+  }
+  return out;
 }
 
 /**
