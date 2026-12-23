@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -91,11 +92,16 @@ public:
   PluginSwitcher(const PluginSwitcher &) = delete;
   PluginSwitcher & operator=(const PluginSwitcher &) = delete;
 
+  /// @brief What a node does with each plugin before the plugin initializes.
+  using Prepare = std::function<void (PluginT &)>;
+
   /**
    * @brief Loads the plugins listed in the types parameter, declaring it if needed.
+   * @param prepare Called with each plugin before it is initialized: what the node gives it
+   * that it may need while it initializes.
    * @return false (and nothing loaded) if the configuration is wrong or a plugin fails.
    */
-  bool configure()
+  bool configure(const Prepare & prepare = {})
   {
     const std::vector<std::string> types =
       component_.param(types_parameter_, std::vector<std::string>{}).get();
@@ -109,7 +115,7 @@ public:
 
     std::vector<Loaded> loaded;
     for (const auto & type : types) {
-      auto item = create(type, resolve_plugin_class(type));
+      auto item = create(type, resolve_plugin_class(type), prepare);
       if (!item) {
         discard(loaded);
         return false;
@@ -214,7 +220,8 @@ private:
     return component_.param(alias + ".plugin", std::string()).get();
   }
 
-  std::optional<Loaded> create(const std::string & alias, const std::string & plugin_class)
+  std::optional<Loaded> create(
+    const std::string & alias, const std::string & plugin_class, const Prepare & prepare)
   {
     try {
       component_.info(
@@ -224,6 +231,7 @@ private:
       item.alias = alias;
       item.plugin_class = plugin_class;
       item.instance = loader_->createSharedInstance(plugin_class);
+      if (prepare) {prepare(*item.instance);}
       item.instance->initialize(component_, alias);
 
       component_.info(
