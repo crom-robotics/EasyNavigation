@@ -648,6 +648,43 @@ TEST_F(CommandGuardTest, OnlyNewControllerCommandsAreProposed)
   EXPECT_TRUE(guard_.is_new(c)) << "forgotten on reset";
 }
 
+TEST_F(CommandGuardTest, AfterAStopNeitherItNorTheCommandBeforeItIsNew)
+{
+  ASSERT_TRUE(configure(0.5));
+  auto moving = cmd(0.5);
+  moving.header.stamp = easynav::to_stamp(at(1.0));
+  auto stop = cmd(0.0);
+  stop.header.stamp = easynav::to_stamp(at(2.0));
+  ASSERT_TRUE(guard_.is_new(moving));
+
+  guard_.stopped(stop);
+  EXPECT_FALSE(guard_.is_new(moving)) << "a frozen controller";
+  EXPECT_FALSE(guard_.is_new(stop));
+  // Stopped twice (deactivated, then shut down): the same.
+  guard_.stopped(stop);
+  EXPECT_FALSE(guard_.is_new(moving));
+
+  // It commands again: from then on, what it had before the stop is as new as any other.
+  auto again = moving;
+  again.header.stamp = easynav::to_stamp(at(3.0));
+  EXPECT_TRUE(guard_.is_new(again)) << "the same speed, stamped now";
+  EXPECT_FALSE(guard_.is_new(again));
+  EXPECT_TRUE(guard_.is_new(moving));
+
+  // A time that starts again, and a reset, forget it.
+  guard_.stopped(stop);
+  guard_.forget_command();
+  EXPECT_TRUE(guard_.is_new(moving));
+  guard_.stopped(stop);
+  guard_.reset();
+  EXPECT_TRUE(guard_.is_new(moving));
+
+  // Stopped before it ever commanded: its first command is new.
+  guard_.reset();
+  guard_.stopped(stop);
+  EXPECT_TRUE(guard_.is_new(moving));
+}
+
 TEST_F(CommandGuardTest, AChangeInAnyFieldMakesACommandNew)
 {
   ASSERT_TRUE(configure(0.5));

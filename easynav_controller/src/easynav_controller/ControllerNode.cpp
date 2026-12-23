@@ -457,8 +457,7 @@ ControllerNode::stop_robot()
 
   smoother_.reset();
   mux_.reset(nav_state);
-  command_guard_.reset();
-  (void)command_guard_.is_new(cmd);  // Not a new command of the controller.
+  command_guard_.stopped(cmd);  // Not a new command of the controller.
   last_smoother_step_.reset();
 }
 }  // namespace easynav

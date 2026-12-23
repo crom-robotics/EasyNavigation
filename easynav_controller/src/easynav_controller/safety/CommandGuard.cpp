@@ -112,11 +112,24 @@ CommandGuard::options() const
 bool
 CommandGuard::is_new(const crom::geometry_msgs::msg::TwistStamped & cmd)
 {
-  if (last_controller_cmd_ && cmd == *last_controller_cmd_) {
+  if ((last_controller_cmd_ && cmd == *last_controller_cmd_) ||
+    (before_stop_ && cmd == *before_stop_))
+  {
     return false;
   }
   last_controller_cmd_ = cmd;
+  before_stop_.reset();
   return true;
+}
+
+void
+CommandGuard::stopped(const crom::geometry_msgs::msg::TwistStamped & stop)
+{
+  // Stopped twice in a row (deactivated, then shut down): the one before is still the same.
+  const auto before = before_stop_ ? before_stop_ : last_controller_cmd_;
+  reset();
+  before_stop_ = before;
+  last_controller_cmd_ = stop;
 }
 
 bool
@@ -201,7 +214,7 @@ CommandGuard::keepalive_due(crom::Time now) const
 void
 CommandGuard::reset()
 {
-  last_controller_cmd_.reset();
+  forget_command();
   last_proposal_.reset();
   last_publish_.reset();
   timed_out_ = false;

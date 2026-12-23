@@ -67,7 +67,16 @@ public:
   bool is_new(const crom::geometry_msgs::msg::TwistStamped & cmd);
 
   /// @brief Forgets the last controller command: the next one is new (the time started again).
-  void forget_command() {last_controller_cmd_.reset();}
+  void forget_command()
+  {
+    last_controller_cmd_.reset();
+    before_stop_.reset();
+  }
+
+  /// @brief The robot was stopped with \p stop, and the controller is still the same: neither
+  /// \p stop nor the command it had before is a new one. (A controller that got frozen would
+  /// otherwise move the robot when it is activated again.)
+  void stopped(const crom::geometry_msgs::msg::TwistStamped & stop);
 
   /// @brief Consumes this cycle's non-finite proposals. @return Whether any was discarded.
   bool discard_non_finite(NavState & nav_state);
@@ -111,6 +120,7 @@ private:
   std::string timeout_message_;
 
   std::optional<crom::geometry_msgs::msg::TwistStamped> last_controller_cmd_;
+  std::optional<crom::geometry_msgs::msg::TwistStamped> before_stop_;
   std::optional<crom::Time> last_proposal_;
   std::optional<crom::Time> last_publish_;
   bool timed_out_ {false};
