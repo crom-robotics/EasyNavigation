@@ -39,11 +39,11 @@ using namespace std::chrono_literals;
 namespace
 {
 
-// The points of every sensor together are for looking at them: a few readers, and room
-// for the cloud of a camera.
+// The points of every sensor together are for looking at them, and written outside real
+// time: a few readers, and a topic that grows to the cloud.
 crom::Options perceptions_options()
 {
-  crom::Options options = crom::Options::with_capacity(8 * 1024 * 1024).as_fixed();
+  crom::Options options;
   options.max_readers = 2;
   return options;
 }
@@ -427,7 +427,7 @@ SensorsNode::cycle(crom::Cycle & cycle)
   try {
     percept_pub_.set(msg);
   } catch (const crom::Error & e) {
-    // Too many points for what was reserved: said, and the sensors go on.
+    // Said, and the sensors go on.
     static crom::Throttle rarely(5s);
     if (rarely()) {
       warn("The perceptions could not be published: %s", e.what());
