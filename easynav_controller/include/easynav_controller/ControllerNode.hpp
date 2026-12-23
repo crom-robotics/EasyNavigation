@@ -28,10 +28,12 @@
 #include "crom/geometry_msgs/msg/twist.hpp"
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
 
+#include "easynav_common/Diagnostics.hpp"
 #include "easynav_common/NodeNavState.hpp"
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_controller/VelocityMux.hpp"
 #include "easynav_controller/VelocitySmoother.hpp"
+#include "easynav_controller/safety/CommandGuard.hpp"
 #include "easynav_core/ControllerMethodBase.hpp"
 #include "easynav_core/Transitions.hpp"
 #include "easynav_core/PluginSwitcher.hpp"
@@ -57,12 +59,15 @@ namespace easynav
  *
  * It owns the robot limits ("robot_limits.*"), which the controller plugins ask it for.
  *
- * The robot is never left with a command nobody stands behind: a command that is not finite
- * is not published; the controller only computes with a robot pose ("robot_pose") at most
- * "pose_max_age" seconds old and, if "perceptions_max_age" is given, with perceptions that
- * recent, and the robot is braked meanwhile; if nobody proposes a command for "cmd_timeout"
- * seconds the robot is braked to a stop; and when EasyNav is deactivated or shut down it is
- * braked within its deceleration limits, and the last command published is an exact zero.
+ * The robot is never left with a command nobody stands behind (safety::CommandGuard): a
+ * proposal that is not finite is discarded, and the next source or the last valid target is
+ * followed; if nobody proposes a command for "cmd_timeout" seconds (0: never) the robot is
+ * braked to a stop; with "cmd_vel_keepalive_period" the command is said again that often; and
+ * what goes wrong is said in "diagnostics.cmd_vel" and on "diagnostics". Besides, the
+ * controller only computes with a robot pose ("robot_pose") at most "pose_max_age" seconds
+ * old and, if "perceptions_max_age" is given, with perceptions that recent, and the robot is
+ * braked meanwhile; and when EasyNav is deactivated or shut down it is braked within its
+ * deceleration limits, and the last command published is an exact zero.
  */
 class ControllerNode : public crom::Component, public RobotLimitsProvider
 {
@@ -161,8 +166,6 @@ private:
   std::set<std::string> configured_limits_;
 
   bool use_cmd_vel_stamped_ {false};
-  // Nobody proposing a command for this long stops the robot (s).
-  double cmd_timeout_ {0.5};
   // The oldest robot pose the controller computes with (s).
   double pose_max_age_ {0.5};
   // The oldest perceptions the controller computes with (s); 0: whatever their age.
@@ -178,14 +181,15 @@ private:
 
   VelocityMux mux_;
   VelocitySmoother smoother_;
-  // When the smoother last stepped, the last command of the controller that was taken as
-  // new, and when somebody last proposed a command (time of the domain).
+  // The command timeout, non-finite commands, new controller commands, the keepalive.
+  safety::CommandGuard command_guard_;
+  // What the guard reports, on "diagnostics" too. Between configure and cleanup.
+  std::optional<Diagnostics> diagnostics_;
+  // When the smoother last stepped (time of the domain).
   std::optional<crom::Time> last_smoother_step_;
-  std::optional<crom::geometry_msgs::msg::TwistStamped> last_controller_cmd_;
 
   // Whether the command the robot follows is the controller's.
   bool following_controller_ {false};
-  std::optional<crom::Time> last_fresh_;
   bool last_published_zero_ {false};
 
   PluginSwitcher<easynav::ControllerMethodBase> controller_;

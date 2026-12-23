@@ -15,6 +15,8 @@
 // The velocity path of the real-time cycle allocates nothing once warm.
 
 #include <atomic>
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <new>
 #include <string>
@@ -23,9 +25,11 @@
 
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
 
+#include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_controller/VelocityMux.hpp"
 #include "easynav_controller/VelocitySmoother.hpp"
+#include "easynav_controller/safety/CommandGuard.hpp"
 #include "easynav_core/RobotLimits.hpp"
 #include "easynav_core/VelocityCommand.hpp"
 
@@ -138,6 +142,81 @@ TEST(RtAllocationTest, PausedAndInhibitedPathDoesNotAllocateOnceWarm)
   counting = false;
 
   EXPECT_EQ(allocations.load(), 0u) << "allocations in 1000 RT cycles paused and inhibited";
+}
+
+TEST(RtAllocationTest, GuardedVelocityOutputDoesNotAllocateOnceWarm)
+{
+  // Timed out, discarding NaN, reporting: CommandGuard around the mux, as in ControllerNode.
+  easynav::testing::Domain domain;
+  crom::Component node(
+    "rt_guard_node", "/",
+    easynav::testing::Parameters().set("cmd_timeout", 0.1)
+    .set("cmd_vel_keepalive_period", 0.5).arguments());
+  easynav::safety::CommandGuard guard;
+  guard.declare_parameters(node);
+  ASSERT_TRUE(guard.configure(node));
+
+  VelocityPath path;
+  path.others.set("navigation_paused", false);
+  auto nan_cmd = path.controller_cmd;
+  nan_cmd.twist.linear.x = std::nan("");
+
+  auto cycle = [&](std::int64_t seconds) {
+      const crom::Time now = crom::Time::from_nanoseconds(seconds * 1000000000LL);
+      path.node.begin_cycle();
+      const bool discarded = guard.discard_non_finite(path.node);
+      const auto selection = guard.supervise(path.mux.select(path.node), now);
+      (void)guard.report(path.node, discarded, selection.fresh);
+      if (guard.keepalive_due(now)) {guard.published(now);}
+      (void)guard.is_new(path.controller_cmd);
+      (void)guard.is_new(nan_cmd);
+    };
+  auto propose = [&](const crom::geometry_msgs::msg::TwistStamped & cmd) {
+      easynav::velocity_command::propose(path.node, easynav::VelocitySource::CONTROLLER, cmd);
+    };
+
+  // Warm-up: slots created, a target held, timed out and reported once.
+  propose(path.controller_cmd);
+  cycle(0);
+  cycle(1);
+  propose(nan_cmd);
+  cycle(2);
+  ASSERT_TRUE(guard.timed_out());
+
+  allocations = 0;
+  counting = true;
+  for (int i = 0; i < 1000; ++i) {
+    if (i % 3 == 0) {
+      propose(nan_cmd);
+    }
+    if (i == 500) {guard.time_reset(crom::Time::from_nanoseconds(0));}
+    cycle(3 + i);
+  }
+  counting = false;
+
+  EXPECT_TRUE(guard.timed_out());
+  EXPECT_EQ(allocations.load(), 0u) << "allocations in 1000 timed-out/discarding RT cycles";
+}
+
+TEST(RtAllocationTest, TheReportOfTheGuardChangesWithoutAllocatingInTheNavigationState)
+{
+  // Not the log line (logging allocates, and is said once per change): the status it keeps
+  // and writes. So the guard is not given a node to log through.
+  easynav::safety::CommandGuard guard;
+  VelocityPath path;
+  // Each message once: the slot of the navigation state grows to the longest.
+  for (const bool discarded : {true, false, true}) {
+    (void)guard.report(path.node, discarded, true);
+  }
+
+  allocations = 0;
+  counting = true;
+  for (int i = 0; i < 1000; ++i) {
+    path.node.begin_cycle();
+    (void)guard.report(path.node, i % 2 == 0, true);
+  }
+  counting = false;
+  EXPECT_EQ(allocations.load(), 0u) << "allocations in 1000 changes of the report";
 }
 
 TEST(RtAllocationTest, TheCounterSeesAllocations)

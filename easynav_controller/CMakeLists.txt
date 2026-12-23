@@ -10,6 +10,7 @@ find_package(easynav_core REQUIRED)
 find_package(easynav_common REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(crom_cpp REQUIRED)
+find_package(crom_diagnostic_msgs REQUIRED)
 find_package(crom_geometry_msgs REQUIRED)
 find_package(crom_nav_msgs REQUIRED)
 find_package(crom_sensor_msgs REQUIRED)
@@ -19,6 +20,7 @@ add_library(${PROJECT_NAME} SHARED
   src/easynav_controller/ControllerNode.cpp
   src/easynav_controller/VelocityMux.cpp
   src/easynav_controller/VelocitySmoother.cpp
+  src/easynav_controller/safety/CommandGuard.cpp
 )
 target_include_directories(${PROJECT_NAME} PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -29,6 +31,7 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
   easynav_core::easynav_core
   pluginlib::pluginlib
   crom::crom
+  crom::diagnostic_msgs
   crom::geometry_msgs
   crom::nav_msgs
   crom::sensor_msgs
@@ -101,6 +104,7 @@ ament_export_dependencies(
   easynav_core
   pluginlib
   crom_cpp
+  crom_diagnostic_msgs
   crom_geometry_msgs
   crom_nav_msgs
   crom_sensor_msgs

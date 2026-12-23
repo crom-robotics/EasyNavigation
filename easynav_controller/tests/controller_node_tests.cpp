@@ -27,6 +27,8 @@
 
 #include "gtest/gtest.h"
 
+#include "crom/diagnostic_msgs/msg/diagnostic_array.hpp"
+#include "crom/diagnostic_msgs/msg/diagnostic_status.hpp"
 #include "crom/geometry_msgs/msg/twist.hpp"
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
 #include "crom/geometry_msgs/msg/vector3.hpp"
@@ -53,6 +55,8 @@ using crom::geometry_msgs::msg::TwistStamped;
 using State = crom::State;
 using namespace std::chrono_literals;
 using crom::nav_msgs::msg::Odometry;
+using crom::diagnostic_msgs::msg::DiagnosticArray;
+using crom::diagnostic_msgs::msg::DiagnosticStatus;
 
 namespace
 {
@@ -106,6 +110,14 @@ struct Parts
   {
     reader.begin_cycle();
     return easynav::velocity_command::peek(reader, source).has_value();
+  }
+
+  // What the node says of its velocity command in the navigation state, if anything.
+  std::optional<DiagnosticStatus> cmd_vel_diagnostic()
+  {
+    reader.begin_cycle();
+    if (!reader.has("diagnostics.cmd_vel")) {return std::nullopt;}
+    return reader.get<DiagnosticStatus>("diagnostics.cmd_vel");
   }
 
   // The line of `key` in the dump of the navigation state.
@@ -422,6 +434,10 @@ TEST_F(ControllerNodeTest, ATimeoutNoLongerThanThePeriodOfTheControllerIsRefused
   ControllerNode longer(
     with_controller().set("dummy.rt_freq", 10.0).set("cmd_timeout", 0.11).arguments());
   EXPECT_TRUE(easynav::make_transition(longer, crom::Transition::Configure));
+  // No timeout, nothing to compare.
+  ControllerNode disabled(
+    with_controller().set("dummy.rt_freq", 10.0).set("cmd_timeout", 0.0).arguments());
+  EXPECT_TRUE(easynav::make_transition(disabled, crom::Transition::Configure));
   // Without a controller there is no period to compare with.
   ControllerNode none(Parameters().set("cmd_timeout", 0.001).arguments());
   EXPECT_TRUE(easynav::make_transition(none, crom::Transition::Configure));
@@ -451,8 +467,9 @@ TEST_F(ControllerNodeTest, LimitsThatMakeNoSenseRefuseTheConfiguration)
     {"robot_limits.max_vertical_vel", -0.1, 0.5}, {"robot_limits.max_vertical_vel", inf, 0.5},
     {"robot_limits.max_vertical_acc", 0.0, 0.5}, {"robot_limits.max_vertical_decel", -1.0, 0.5},
     {"robot_limits.min_turning_radius", -2.0, 0.5}, {"robot_limits.min_turning_radius", inf, 0.5},
-    {"cmd_timeout", 0.0, 0.5}, {"cmd_timeout", -1.0, 0.5}, {"cmd_timeout", -0.1, 0.5},
-    {"cmd_timeout", inf, 0.5},
+    {"cmd_timeout", -1.0, 0.5}, {"cmd_timeout", -0.1, 0.5}, {"cmd_timeout", inf, 0.5},
+    {"cmd_timeout", -inf, 0.0}, {"cmd_vel_keepalive_period", -1.0, 0.0},
+    {"cmd_vel_keepalive_period", -1e-9, 0.05}, {"cmd_vel_keepalive_period", inf, 0.0},
     {"pose_max_age", 0.0, 0.5}, {"pose_max_age", -0.5, 0.5}, {"pose_max_age", inf, 0.5},
     {"perceptions_max_age", -0.1, 0.0}, {"perceptions_max_age", inf, 0.0}};
   for (const auto & [name, bad, good] : cases) {
@@ -473,7 +490,8 @@ TEST_F(ControllerNodeTest, LimitsThatMakeNoSenseRefuseTheConfiguration)
   // node to configure.
   for (const std::string name : {"robot_limits.max_linear_vel", "robot_limits.max_angular_decel",
       "robot_limits.max_lateral_decel", "robot_limits.max_vertical_vel",
-      "robot_limits.min_turning_radius", "cmd_timeout", "pose_max_age", "perceptions_max_age"})
+      "robot_limits.min_turning_radius", "cmd_timeout", "cmd_vel_keepalive_period",
+      "pose_max_age", "perceptions_max_age"})
   {
     try {
       ControllerNode node(with_controller().set(name, nan).arguments());
@@ -604,25 +622,24 @@ TEST_F(ControllerNodeTest, ATakeoverWinsOverTheControllerAndIsSmoothed)
   EXPECT_NEAR(published.back()->linear.x, -0.1, 1e-9);
 }
 
-TEST_F(ControllerNodeTest, ACommandThatIsNotFiniteNeverReachesTheRobot)
+TEST_F(ControllerNodeTest, NonFiniteCommandsAreNeverPublished)
 {
   easynav::testing::LogCapture log;
-  auto node = active(with_controller().set("robot_limits.max_linear_acc", 1000.0)
-      .set("robot_limits.max_linear_decel", 1000.0));
+  auto node = active(
+    with_controller().set("cmd_timeout", 0.0).set("robot_limits.max_linear_acc", 1000.0)
+    .set("robot_limits.max_linear_decel", 1000.0));
   const double nan = std::numeric_limits<double>::quiet_NaN();
   const double inf = std::numeric_limits<double>::infinity();
   int n = 0;
-  const auto published = run(
-    *node, 40, [&](crom::Cycle &) {
+  auto published = run(
+    *node, 50, [&](crom::Cycle &) {
       ++n;
       if (n <= 10) {
         propose(VelocitySource::CONTROLLER, command(0.5));
-      } else if (n % 3 == 0) {
-        propose(VelocitySource::OVERRIDE, command(nan));
-      } else if (n % 3 == 1) {
-        propose(VelocitySource::CONTROLLER, command(0.2, inf));
+      } else if (n <= 30) {
+        propose(VelocitySource::CONTROLLER, command(nan));
       } else {
-        propose(VelocitySource::TAKEOVER, command(-inf));
+        propose(VelocitySource::CONTROLLER, command(inf));
       }
     });
   for (const auto & twist : published) {
@@ -631,10 +648,35 @@ TEST_F(ControllerNodeTest, ACommandThatIsNotFiniteNeverReachesTheRobot)
     }
   }
   ASSERT_TRUE(cmd_vel_.get() != nullptr);
-  EXPECT_DOUBLE_EQ(cmd_vel_.get()->linear.x, 0.0) << "stopped instead";
-  EXPECT_GE(log.count({"not finite was discarded"}, "ERROR"), 1u);
+  EXPECT_DOUBLE_EQ(cmd_vel_.get()->linear.x, 0.5) << "the last valid command is kept";
+  for (std::size_t i = 10; i < published.size(); ++i) {
+    EXPECT_FALSE(published[i].has_value()) << "nothing new to say, cycle " << i;
+  }
+  EXPECT_EQ(log.count({"Non-finite velocity command discarded"}, "ERROR"), 1u);
+  auto diag = parts_->cmd_vel_diagnostic();
+  ASSERT_TRUE(diag);
+  EXPECT_EQ(diag->level, DiagnosticStatus::ERROR);
+  EXPECT_EQ(diag->name, "cmd_vel");
+  EXPECT_EQ(diag->hardware_id, "controller_node");
+  EXPECT_EQ(diag->message, "Non-finite velocity command discarded");
 
-  // In any axis, of any source: a good command, and then one that is not finite.
+  published = run(
+    *node, 1, [&](crom::Cycle &) {propose(VelocitySource::CONTROLLER, command(0.4));});
+  ASSERT_TRUE(published.back().has_value());
+  EXPECT_NEAR(published.back()->linear.x, 0.4, 1e-9);
+  diag = parts_->cmd_vel_diagnostic();
+  ASSERT_TRUE(diag);
+  EXPECT_EQ(diag->level, DiagnosticStatus::OK);
+  EXPECT_EQ(log.count({"Receiving velocity commands"}, "INFO"), 1u);
+}
+
+TEST_F(ControllerNodeTest, ANonFiniteCommandOfAnySourceInAnyAxisIsAsNoCommand)
+{
+  auto node = active(
+    with_controller().set("cmd_timeout", 0.0).set("robot_limits.max_linear_acc", 1000.0)
+    .set("robot_limits.max_linear_decel", 1000.0));
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
   const auto axes = {&Twist::linear, &Twist::angular};
   const auto components = {
     &crom::geometry_msgs::msg::Vector3::x, &crom::geometry_msgs::msg::Vector3::y,
@@ -645,33 +687,64 @@ TEST_F(ControllerNodeTest, ACommandThatIsNotFiniteNeverReachesTheRobot)
     for (const auto axis : axes) {
       for (const auto component : components) {
         for (const double value : {nan, inf, -inf}) {
-          bool good = true;
-          const auto sent = run(
-            *node, 2, [&](crom::Cycle &) {
-              auto cmd = command(0.3);
-              if (!good) {
-                cmd.twist.*axis.*component = value;
-              }
-              good = false;
-              propose(source, cmd);
-            });
-          for (const auto & twist : sent) {
-            if (twist) {
-              EXPECT_TRUE(finite(*twist));
-            }
-          }
+          // The controller commands; then `source` proposes what is not finite, alone.
+          auto sent = run(
+            *node, 3, [&](crom::Cycle &) {propose(VelocitySource::CONTROLLER, command(0.3));});
           ASSERT_NE(cmd_vel_.get(), nullptr);
-          EXPECT_EQ(*cmd_vel_.get(), Twist()) << "stopped instead";
+          ASSERT_NEAR(cmd_vel_.get()->linear.x, 0.3, 1e-9);
+          auto bad = command(0.7);
+          bad.twist.*axis.*component = value;
+          sent = run(*node, 3, [&](crom::Cycle &) {propose(source, bad);});
+          for (const auto & twist : sent) {
+            EXPECT_FALSE(twist.has_value()) << "the robot goes on at its last valid command";
+          }
+          EXPECT_FALSE(parts_->pending(source));
+          // And with the controller still commanding, the controller is followed.
+          sent = run(
+            *node, 3, [&](crom::Cycle &) {
+              propose(source, bad);
+              propose(VelocitySource::CONTROLLER, command(0.2));
+            });
+          ASSERT_NE(cmd_vel_.get(), nullptr);
+          // (Of the controller itself, its last proposal counts: the valid one.)
+          EXPECT_NEAR(cmd_vel_.get()->linear.x, 0.2, 1e-9) << "the next valid source";
+          EXPECT_TRUE(finite(*cmd_vel_.get()));
         }
       }
     }
   }
+  const auto diag = parts_->cmd_vel_diagnostic();
+  ASSERT_TRUE(diag);
+  EXPECT_EQ(diag->level, DiagnosticStatus::ERROR) << "discarding in the last cycles";
+}
+
+TEST_F(ControllerNodeTest, OnlyNonFiniteCommandsEndInTheTimeout)
+{
+  // A controller that only gives NaN is as silent as one that gives nothing: braked.
+  auto node = with_timeout(0.1);
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const auto seen = drive(
+    *node, 400, [&](std::size_t n, crom::Cycle &) {
+      propose(VelocitySource::CONTROLLER, command(n <= 10 ? 0.5 : nan));
+    });
+  const auto stop = stopped(seen, 10);
+  ASSERT_TRUE(stop.has_value());
+  const crom::Duration timeout = crom::Duration::from_seconds(0.1);
+  EXPECT_GT(seen[*stop].now - seen[9].now, timeout);
+  EXPECT_LE(seen[*stop - 1].now - seen[9].now, timeout);
+  for (const auto & cycle : seen) {
+    if (cycle.published) {
+      EXPECT_TRUE(finite(*cycle.published));
+    }
+  }
+  const auto diag = parts_->cmd_vel_diagnostic();
+  ASSERT_TRUE(diag);
+  EXPECT_EQ(diag->level, DiagnosticStatus::ERROR);
+  EXPECT_EQ(diag->message, "No new velocity command in 0.1 s: stopping");
 }
 
 TEST_F(ControllerNodeTest, WhenNobodyRenewsTheCommandTheRobotIsBraked)
 {
-  // (A message of this kind may have gone out less than a second ago, in another test.)
-  std::this_thread::sleep_for(1100ms);
   easynav::testing::LogCapture log;
   auto node = active(
     with_controller().set("dummy.rt_freq", 100.0).set("cmd_timeout", 0.05)
@@ -689,7 +762,7 @@ TEST_F(ControllerNodeTest, WhenNobodyRenewsTheCommandTheRobotIsBraked)
   // It went on at its command while the command was recent.
   ASSERT_TRUE(published[19].has_value());
   EXPECT_NEAR(published[19]->linear.x, 0.5, 1e-9);
-  EXPECT_EQ(log.count({"No velocity command for more than 0.05 s: stopping the robot"}), 1u);
+  EXPECT_EQ(log.count({"No new velocity command in 0.05 s: stopping"}, "ERROR"), 1u);
   // And it moves again as soon as somebody commands it.
   published = run(
     *node, 5, [&](crom::Cycle &) {
@@ -824,8 +897,6 @@ TEST_F(ControllerNodeTest, TakeoverWinsOverPauseAndOverrideOverEverything)
 
 TEST_F(ControllerNodeTest, TakeoverAndOverrideAreTakenFromTheNavigationStateEachOnce)
 {
-  // (A message of this kind may have gone out less than a second ago, in another test.)
-  std::this_thread::sleep_for(1100ms);
   auto node = active(
     with_controller().set("dummy.rt_freq", 100.0).set("cmd_timeout", 0.05)
     .set("robot_limits.max_linear_acc", 1000.0)
@@ -867,7 +938,7 @@ TEST_F(ControllerNodeTest, TakeoverAndOverrideAreTakenFromTheNavigationStateEach
   EXPECT_NEAR(fastest, 0.4, 1e-9) << "followed while it was recent";
   ASSERT_NE(cmd_vel_.get(), nullptr);
   EXPECT_DOUBLE_EQ(cmd_vel_.get()->linear.x, 0.0) << "braked when it was not renewed";
-  EXPECT_GE(log.count({"No velocity command for more than 0.05 s"}), 1u);
+  EXPECT_EQ(log.count({"No new velocity command in 0.05 s: stopping"}, "ERROR"), 1u);
 }
 
 TEST_F(ControllerNodeTest, InhibitedMotionBrakesInARampAndResumes)
@@ -1001,7 +1072,7 @@ TEST_F(ControllerNodeTest, TheCommandOfThePluginIsProposedWhenItIsNew)
       node->publish_cmd_vel_rt(cycle);
     }, 200);
   EXPECT_DOUBLE_EQ(cmd_vel_.get()->linear.x, 0.0);
-  EXPECT_GE(log.count({"No velocity command for more than 0.05 s"}), 1u);
+  EXPECT_EQ(log.count({"No new velocity command in 0.05 s: stopping"}, "ERROR"), 1u);
 
   // An equal command with a new stamp is a new one.
   in_rt_cycles(
@@ -1467,8 +1538,6 @@ TEST_F(ControllerNodeTest, WithoutRecentPerceptionsTheRobotIsBrakedWithinItsLimi
 
 TEST_F(ControllerNodeTest, AZeroTargetNeverTimesOut)
 {
-  // (A message of this kind may have gone out less than a second ago, in another test.)
-  std::this_thread::sleep_for(1100ms);
   easynav::testing::LogCapture log;
   auto node = with_timeout(0.05);
   // Nothing ever proposed, for much longer than the timeout.
@@ -1490,7 +1559,9 @@ TEST_F(ControllerNodeTest, AZeroTargetNeverTimesOut)
     EXPECT_EQ(*cycle.published, Twist());
   }
   EXPECT_LE(said, 1u) << "the zero, once at most";
-  EXPECT_EQ(log.count({"No velocity command"}), 0u) << "a robot at rest has nothing to expire";
+  EXPECT_EQ(log.count({"No new velocity command"}, "ERROR"), 0u) <<
+    "a robot at rest has nothing to expire";
+  EXPECT_FALSE(parts_->cmd_vel_diagnostic());
 }
 
 TEST_F(ControllerNodeTest, AfterTheClockJumpsBackTheTimeoutCountsFromTheJump)
@@ -1700,6 +1771,7 @@ TEST_F(ControllerNodeTest, ReconfigurationStartsWithNoTimeoutState)
         if (n <= 10) {propose(VelocitySource::CONTROLLER, command(0.5));}
       });
     ASSERT_TRUE(stopped(seen, 10).has_value());
+    ASSERT_TRUE(parts_->cmd_vel_diagnostic());
 
     ASSERT_TRUE(easynav::make_transition(*node, crom::Transition::Deactivate));
     if (reconfigured) {
@@ -1715,6 +1787,10 @@ TEST_F(ControllerNodeTest, ReconfigurationStartsWithNoTimeoutState)
     seen = drive(*node, 100, [](std::size_t, crom::Cycle &) {});
     EXPECT_GT(seen.back().now - seen.front().now, timeout);
     EXPECT_TRUE(speeds(seen).empty());
+    // The ERROR said before is still in the navigation state until commands flow.
+    auto diag = parts_->cmd_vel_diagnostic();
+    ASSERT_TRUE(diag);
+    EXPECT_EQ(diag->level, DiagnosticStatus::ERROR);
 
     // It commands again, and its command expires as any other, counted from it.
     seen = drive(
@@ -1727,8 +1803,285 @@ TEST_F(ControllerNodeTest, ReconfigurationStartsWithNoTimeoutState)
     ASSERT_TRUE(stop.has_value());
     EXPECT_GT(seen[*stop].now - seen[9].now, timeout);
     EXPECT_LE(seen[*stop - 1].now - seen[9].now, timeout);
+    // And while it commands the diagnostic is OK again: no stale ERROR.
+    seen = drive(
+      *node, 5, [&](std::size_t, crom::Cycle &) {
+        propose(VelocitySource::CONTROLLER, command(0.5));
+      });
+    diag = parts_->cmd_vel_diagnostic();
+    ASSERT_TRUE(diag);
+    EXPECT_EQ(diag->level, DiagnosticStatus::OK) << "no stale ERROR";
     node.reset();
   }
+}
+
+TEST_F(ControllerNodeTest, NoNewCommandsBrakesToZeroAfterTheTimeoutAndResumes)
+{
+  auto diagnostics = robot_.connect_in<DiagnosticArray>("diagnostics");
+  auto node = active(
+    with_official_limits().set("dummy.rt_freq", 100.0).set("cmd_timeout", 0.2));
+  auto seen = drive(
+    *node, 700, [&](std::size_t, crom::Cycle &) {
+      propose(VelocitySource::CONTROLLER, command(1.0));
+    });
+  ASSERT_FALSE(speeds(seen).empty());
+  ASSERT_NEAR(speeds(seen).back(), 1.0, 1e-9);
+  EXPECT_FALSE(parts_->cmd_vel_diagnostic()) << "nothing to report while all is fine";
+  EXPECT_EQ(diagnostics.get(), nullptr) << "nor on the topic";
+
+  // The controller goes silent: still 1.0 before the timeout, then a ramp down to zero.
+  seen = drive(*node, 700, [](std::size_t, crom::Cycle &) {});
+  const auto sent = speeds(seen);
+  ASSERT_GT(sent.size(), 3u);
+  // (A ramp nobody renews ends when the smoother has reached its target, to its tolerance.)
+  EXPECT_LT(std::abs(sent.back()), 1e-6);
+  EXPECT_GT(sent.front(), 0.0) << "it must not stop dead in one step";
+  expect_within_limits(seen, 2.0, 4.0);
+
+  auto diag = parts_->cmd_vel_diagnostic();
+  ASSERT_TRUE(diag);
+  EXPECT_EQ(diag->level, DiagnosticStatus::ERROR);
+  EXPECT_EQ(diag->name, "cmd_vel");
+  EXPECT_EQ(diag->hardware_id, "controller_node");
+  EXPECT_EQ(diag->message, "No new velocity command in 0.2 s: stopping");
+  parts_->reader.begin_cycle();
+  const auto group = parts_->reader.get_group_keys("diagnostics");
+  EXPECT_EQ(std::count(group.begin(), group.end(), "diagnostics.cmd_vel"), 1);
+  // The same on the topic "diagnostics".
+  const auto * array = diagnostics.get();
+  ASSERT_NE(array, nullptr);
+  ASSERT_EQ(array->status.size(), 1u);
+  EXPECT_EQ(array->status[0], *diag);
+
+  // Commands again: it moves and the diagnostic goes back to OK.
+  seen = drive(
+    *node, 500, [&](std::size_t, crom::Cycle &) {
+      propose(VelocitySource::CONTROLLER, command(0.5));
+    });
+  ASSERT_FALSE(speeds(seen).empty());
+  EXPECT_NEAR(speeds(seen).back(), 0.5, 1e-9);
+  diag = parts_->cmd_vel_diagnostic();
+  ASSERT_TRUE(diag);
+  EXPECT_EQ(diag->level, DiagnosticStatus::OK);
+  EXPECT_EQ(diag->message, "Receiving velocity commands");
+  array = diagnostics.get();
+  ASSERT_NE(array, nullptr);
+  ASSERT_EQ(array->status.size(), 1u);
+  EXPECT_EQ(array->status[0], *diag);
+  parts_->reader.begin_cycle();
+  const auto keys = parts_->reader.get_group_keys("diagnostics");
+  EXPECT_EQ(std::count(keys.begin(), keys.end(), "diagnostics.cmd_vel"), 1);
+}
+
+TEST_F(ControllerNodeTest, ZeroTimeoutDisablesIt)
+{
+  easynav::testing::LogCapture log;
+  auto node = with_timeout(0.0);
+  // One command and then nobody, for much longer than the default timeout.
+  const auto seen = drive(
+    *node, 900, [&](std::size_t n, crom::Cycle &) {
+      if (n == 1) {propose(VelocitySource::CONTROLLER, command(0.5));}
+    });
+  ASSERT_GT(seen.back().now - seen.front().now, crom::Duration::from_seconds(0.6));
+  EXPECT_EQ(stopped(seen, 1), std::nullopt) << "held for ever";
+  ASSERT_NE(cmd_vel_.get(), nullptr);
+  EXPECT_NEAR(cmd_vel_.get()->linear.x, 0.5, 1e-9);
+  EXPECT_FALSE(parts_->cmd_vel_diagnostic());
+  EXPECT_EQ(log.count({"No new velocity command"}, "ERROR"), 0u);
+}
+
+TEST_F(ControllerNodeTest, NegativeOrNonFiniteTimeoutsFailToConfigure)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  for (const std::string name : {"cmd_timeout", "cmd_vel_keepalive_period"}) {
+    for (const double bad : {-0.1, -1.0, inf, -inf}) {
+      easynav::testing::LogCapture log;
+      ControllerNode node(with_official_limits().set(name, bad).arguments());
+      EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure)) << name << bad;
+      EXPECT_EQ(node.state(), State::Unconfigured) << name << " = " << bad;
+      EXPECT_EQ(
+        log.count(
+          {"cmd_timeout (", "cmd_vel_keepalive_period (", "must be finite and >= 0"},
+          "ERROR"), 1u);
+
+      // Fixed, it configures.
+      node.param(name, 0.0).set(0.0);
+      EXPECT_TRUE(easynav::make_transition(node, crom::Transition::Configure)) << name;
+      EXPECT_EQ(node.state(), State::Inactive) << name << " = " << bad;
+    }
+  }
+}
+
+// ─── The keepalive (official ControllerNodeVelocityTest) ─────────────────────────────────────
+
+namespace
+{
+// The times between consecutive commands of `seen`, in seconds.
+template<typename Seen>
+std::vector<double> gaps(const std::vector<Seen> & seen)
+{
+  std::vector<double> between;
+  std::optional<crom::Time> last;
+  for (const auto & cycle : seen) {
+    if (!cycle.published) {continue;}
+    if (last) {between.push_back((cycle.now - *last).seconds());}
+    last = cycle.now;
+  }
+  return between;
+}
+}  // namespace
+
+TEST_F(ControllerNodeTest, WithoutAKeepaliveAHeldCommandIsNotRepublished)
+{
+  // The default: cmd_vel_keepalive_period is 0.
+  auto node = with_timeout(0.0);
+  auto seen = drive(
+    *node, 20, [&](std::size_t, crom::Cycle &) {
+      propose(VelocitySource::CONTROLLER, command(1.0));
+    });
+  ASSERT_NEAR(speeds(seen).back(), 1.0, 1e-9);
+  seen = drive(*node, 300, [](std::size_t, crom::Cycle &) {});
+  EXPECT_TRUE(speeds(seen).empty());
+  // And what was said stays good for its readers.
+  ASSERT_NE(cmd_vel_.get(), nullptr);
+  EXPECT_DOUBLE_EQ(cmd_vel_.get()->linear.x, 1.0);
+}
+
+TEST_F(ControllerNodeTest, KeepaliveRepublishesTheHeldCommand)
+{
+  auto node = active(
+    with_official_limits().set("cmd_timeout", 0.0).set("cmd_vel_keepalive_period", 0.05));
+  auto seen = drive(
+    *node, 700, [&](std::size_t, crom::Cycle &) {
+      propose(VelocitySource::CONTROLLER, command(1.0));
+    });
+  ASSERT_NEAR(speeds(seen).back(), 1.0, 1e-9);
+  const double held = speeds(seen).back();
+
+  // ~0.5 s with nothing new: republished every 0.05 s, not every cycle.
+  seen = drive(*node, 500, [](std::size_t, crom::Cycle &) {});
+  const auto sent = speeds(seen);
+  const double span = (seen.back().now - seen.front().now).seconds();
+  EXPECT_GE(sent.size(), 5u);
+  EXPECT_LE(sent.size(), static_cast<std::size_t>(span / 0.05) + 2) << "only when due";
+  for (const auto v : sent) {
+    EXPECT_DOUBLE_EQ(v, held);
+  }
+  for (const double gap : gaps(seen)) {
+    EXPECT_GE(gap, 0.05) << "not before it is due";
+  }
+}
+
+TEST_F(ControllerNodeTest, KeepalivePublishesZeroAtRest)
+{
+  auto node = active(with_official_limits().set("cmd_vel_keepalive_period", 0.05));
+  const auto seen = drive(*node, 300, [](std::size_t, crom::Cycle &) {});
+  const auto sent = speeds(seen);
+  EXPECT_GE(sent.size(), 3u);
+  ASSERT_TRUE(seen.front().published.has_value()) << "due from the first cycle";
+  for (const auto & cycle : seen) {
+    if (cycle.published) {
+      EXPECT_EQ(*cycle.published, Twist());
+    }
+  }
+  for (const double gap : gaps(seen)) {
+    EXPECT_GE(gap, 0.05);
+  }
+  EXPECT_FALSE(parts_->cmd_vel_diagnostic()) << "a keepalive is not a problem";
+}
+
+TEST_F(ControllerNodeTest, AtRestTheKeepaliveStillRepublishesTheRestampedZero)
+{
+  auto node = active(with_official_limits().set("cmd_vel_keepalive_period", 0.05));
+  const auto seen = drive(
+    *node, 300, [&](std::size_t, crom::Cycle & cycle) {
+      auto stop = command(0.0);
+      stop.header.stamp = easynav::to_stamp(cycle.now());
+      propose(VelocitySource::CONTROLLER, stop);
+    });
+  const auto sent = speeds(seen);
+  const double span = (seen.back().now - seen.front().now).seconds();
+  EXPECT_GE(sent.size(), 3u);
+  EXPECT_LE(sent.size(), static_cast<std::size_t>(span / 0.05) + 2) <<
+    "only when the keepalive is due";
+  for (const auto v : sent) {
+    EXPECT_DOUBLE_EQ(v, 0.0);
+  }
+}
+
+TEST_F(ControllerNodeTest, TheKeepaliveGoesOnAfterATimeoutAndWhilePausedOrInhibited)
+{
+  auto node = active(
+    with_controller().set("dummy.rt_freq", 100.0).set("cmd_timeout", 0.05)
+    .set("cmd_vel_keepalive_period", 0.02).set("robot_limits.max_linear_acc", 1e6)
+    .set("robot_limits.max_linear_decel", 1e6));
+  // A command that expires: the stop is said again and again.
+  auto seen = drive(
+    *node, 300, [&](std::size_t n, crom::Cycle &) {
+      if (n <= 10) {propose(VelocitySource::CONTROLLER, command(0.5));}
+    });
+  const auto stop = stopped(seen, 10);
+  ASSERT_TRUE(stop.has_value());
+  std::size_t zeros = 0;
+  for (std::size_t i = *stop; i < seen.size(); ++i) {
+    if (!seen[i].published) {continue;}
+    EXPECT_EQ(*seen[i].published, Twist()) << "timed out: never the stale command again";
+    ++zeros;
+  }
+  EXPECT_GE(zeros, 3u);
+
+  for (const bool paused : {true, false}) {
+    paused ? parts_->pause(true) : parts_->inhibit(true);
+    seen = drive(
+      *node, 150, [&](std::size_t, crom::Cycle &) {
+        propose(VelocitySource::CONTROLLER, command(0.5));
+      });
+    ASSERT_GE(speeds(seen).size(), 3u);
+    for (std::size_t i = 100; i < seen.size(); ++i) {
+      if (seen[i].published) {
+        EXPECT_EQ(*seen[i].published, Twist());
+      }
+    }
+    paused ? parts_->pause(false) : parts_->inhibit(false);
+  }
+}
+
+TEST_F(ControllerNodeTest, ReceiverDetectsThatCommandsStopped)
+{
+  // E.g. the RT cycle hangs: with a keepalive each command is good for twice its period.
+  auto node = active(with_official_limits().set("cmd_vel_keepalive_period", 0.05));
+  auto seen = drive(*node, 200, [](std::size_t, crom::Cycle &) {});
+  ASSERT_GE(speeds(seen).size(), 2u);
+  EXPECT_NE(cmd_vel_.get(), nullptr) << "commands keep arriving in time";
+
+  std::this_thread::sleep_for(300ms);  // No RT cycles.
+  EXPECT_EQ(cmd_vel_.get(), nullptr) << "the last command is not good any more";
+
+  // Cycles again: commands again.
+  seen = drive(*node, 100, [](std::size_t, crom::Cycle &) {});
+  EXPECT_NE(cmd_vel_.get(), nullptr);
+}
+
+TEST_F(ControllerNodeTest, AfterTheTimeStartsAgainTheKeepaliveIsDueAtOnce)
+{
+  auto node = active(
+    with_official_limits().set("cmd_timeout", 0.0).set("cmd_vel_keepalive_period", 2.0));
+  bool restarted = false;
+  const auto seen = drive(
+    *node, 150, [&](std::size_t n, crom::Cycle &) {
+      // Some 50 ms after the first keepalive, long before the next one.
+      if (n == 50 && !restarted) {
+        crom::clock::restart();
+        restarted = true;
+      }
+    });
+  const auto jumps = resets(seen);
+  ASSERT_EQ(jumps.size(), 1u);
+  ASSERT_TRUE(seen.front().published.has_value());
+  for (std::size_t i = 1; i < jumps.front(); ++i) {
+    EXPECT_FALSE(seen[i].published.has_value()) << "cycle " << i;
+  }
+  EXPECT_TRUE(seen[jumps.front()].published.has_value()) << "not a period of the time before";
 }
 
 // ─── Smoothing, end to end (official ControllerNodeVelocityTest) ─────────────────────────────

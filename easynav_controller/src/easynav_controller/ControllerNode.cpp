@@ -82,13 +82,6 @@ std::vector<std::pair<std::string, double RobotLimits::*>> limit_fields()
     {"min_turning_radius", &RobotLimits::min_turning_radius},
   };
 }
-
-/// @brief Whether every component of \p t is a finite number.
-bool is_finite(const crom::geometry_msgs::msg::Twist & t)
-{
-  return std::isfinite(t.linear.x) && std::isfinite(t.linear.y) && std::isfinite(t.linear.z) &&
-         std::isfinite(t.angular.x) && std::isfinite(t.angular.y) && std::isfinite(t.angular.z);
-}
 }  // namespace
 
 ControllerNode::ControllerNode(const NodeArguments & arguments)
@@ -114,6 +107,7 @@ ControllerNode::ControllerNode(const NodeArguments & arguments)
   NavState::register_printer<std::uint64_t>(
     [](const std::uint64_t & number) {return std::to_string(number);});
 
+  command_guard_.declare_parameters(*this);
   read_parameters();
 }
 
@@ -146,8 +140,7 @@ ControllerNode::on_configure()
   // Limits first: plugins query them while initializing.
   read_parameters();
 
-  if (!std::isfinite(cmd_timeout_) || cmd_timeout_ <= 0.0) {
-    error("Invalid parameter: cmd_timeout = %f (> 0)", cmd_timeout_);
+  if (!command_guard_.configure(*this)) {
     return false;
   }
   if (!std::isfinite(pose_max_age_) || pose_max_age_ <= 0.0) {
@@ -163,10 +156,13 @@ ControllerNode::on_configure()
   vel_pub_stamped_.reset();
   if (use_cmd_vel_stamped_) {
     vel_pub_stamped_.emplace(
-      connect_out<crom::geometry_msgs::msg::TwistStamped>("cmd_vel_stamped"));
+      connect_out<crom::geometry_msgs::msg::TwistStamped>(
+        "cmd_vel_stamped", command_guard_.options()));
   } else {
-    vel_pub_.emplace(connect_out<crom::geometry_msgs::msg::Twist>("cmd_vel"));
+    vel_pub_.emplace(
+      connect_out<crom::geometry_msgs::msg::Twist>("cmd_vel", command_guard_.options()));
   }
+  diagnostics_.emplace(*this);
 
   // The robot was left stopped (see stop_robot()): what is proposed or commanded in the
   // navigation state is of before.
@@ -174,13 +170,12 @@ ControllerNode::on_configure()
   smoother_.reset();
   mux_.reset(nav_state);
   last_smoother_step_.reset();
-  last_controller_cmd_.reset();
   if (nav_state.has(kCmdVel)) {
-    last_controller_cmd_ = nav_state.get<crom::geometry_msgs::msg::TwistStamped>(kCmdVel);
+    // Not a new command of the controller.
+    (void)command_guard_.is_new(nav_state.get<crom::geometry_msgs::msg::TwistStamped>(kCmdVel));
   }
   held_by_ = nullptr;
   following_controller_ = false;
-  last_fresh_.reset();
   last_published_zero_ = false;
 
   // The limits are asked through it, by plugins that apply deprecated ones while initializing.
@@ -193,12 +188,8 @@ ControllerNode::on_configure()
   // A timeout no longer than the period of the controller would expire every command.
   const double rate = get_rt_frequency();
   if (get_loaded_controller() != "" && std::isfinite(rate) && rate > 0.0 &&
-    cmd_timeout_ <= 1.0 / rate)
+    !command_guard_.check_controller_period(1.0 / rate, get_loaded_controller()))
   {
-    error(
-      "Invalid parameter: cmd_timeout = %f s must be longer than the period of controller "
-      "[%s] (%f s), or every command would time out", cmd_timeout_,
-      get_loaded_controller().c_str(), 1.0 / rate);
     return false;
   }
   // After the plugin: it may apply deprecated limits of its own.
@@ -234,6 +225,7 @@ ControllerNode::on_cleanup()
   controller_.release();
   vel_pub_.reset();
   vel_pub_stamped_.reset();
+  diagnostics_.reset();
   return true;
 }
 
@@ -254,7 +246,7 @@ ControllerNode::cycle_rt(crom::Cycle & cycle)
   auto controller_method = controller_.get();
   if (controller_method == nullptr) {return std::nullopt;}
   // The time started again (a simulator, a recording): the last command is of another time.
-  if (cycle.time_reset()) {last_controller_cmd_.reset();}
+  if (cycle.time_reset()) {command_guard_.forget_command();}
 
   // It computes only with a recent robot pose, and recent perceptions if asked for:
   // meanwhile nobody stands behind its last command (see publish_cmd_vel_rt()).
@@ -274,8 +266,7 @@ ControllerNode::cycle_rt(crom::Cycle & cycle)
   if (!nav_state.has(kCmdVel)) {return std::nullopt;}
   const auto & cmd = nav_state.get<crom::geometry_msgs::msg::TwistStamped>(kCmdVel);
   // New: another stamp or another value (a plugin may not stamp what it commands).
-  if (last_controller_cmd_ && cmd == *last_controller_cmd_) {return std::nullopt;}
-  last_controller_cmd_ = cmd;
+  if (!command_guard_.is_new(cmd)) {return std::nullopt;}
   velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd);
   return cmd;
 }
@@ -314,25 +305,14 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
   // The time started again: what was timed by the time before (both cycles of the rt loop,
   // one thread) is of another time.
   if (cycle.time_reset()) {
-    // The command that is followed is not cut by the jump: its timeout counts from it.
-    if (last_fresh_) {last_fresh_ = now;}
+    command_guard_.time_reset(now);
     last_smoother_step_.reset();
   }
 
+  // A proposal that is not finite is as none: the next source, or the last valid target.
+  const bool discarded = command_guard_.discard_non_finite(nav_state);
   // What was proposed since the last cycle, each once; paused or inhibited, a stop.
   auto selection = mux_.select(nav_state);
-
-  // A command that is not finite never reaches the robot: it is stopped instead.
-  if (!is_finite(selection.cmd.twist)) {
-    static crom::Throttle rarely(1s);
-    if (rarely()) {
-      error("A velocity command that is not finite was discarded: stopping");
-    }
-    selection.cmd.twist = crom::geometry_msgs::msg::Twist();
-    selection.smooth = true;
-    selection.fresh = true;
-    mux_.reset();
-  }
 
   // Whose command the robot follows: a new proposal says it; with none, the last one's.
   if (selection.choice != VelocityMux::Choice::NONE) {
@@ -355,21 +335,11 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
   }
 
   // Nobody stands behind a command that nobody renews: the robot is braked.
-  const bool expired = !selection.fresh && last_fresh_ &&
-    now - *last_fresh_ > crom::Duration::from_seconds(cmd_timeout_) &&
-    !is_zero(selection.cmd.twist);
-  if (selection.fresh) {
-    last_fresh_ = now;
-  }
-  if (expired) {
-    static crom::Throttle rarely(1s);
-    if (rarely()) {
-      warn(
-        "No velocity command for more than %.2f s: stopping the robot", cmd_timeout_);
-    }
-    selection.cmd.twist = crom::geometry_msgs::msg::Twist();
-    selection.smooth = true;
-    mux_.reset();
+  selection = command_guard_.supervise(selection, now);
+  // (The stop of a held controller is not somebody commanding again.)
+  if (command_guard_.report(nav_state, discarded, selection.fresh && !held) && diagnostics_) {
+    diagnostics_->report(*command_guard_.status());
+    diagnostics_->publish(now);
   }
 
   const double dt = last_smoother_step_ ?
@@ -381,7 +351,7 @@ ControllerNode::publish_cmd_vel_rt(crom::Cycle & cycle)
     const bool ramping = !smoother_.reached(selection.cmd.twist);
     // Controllers restamp their stop every cycle: a zero at rest is nothing new either
     const bool at_rest = last_published_zero_ && is_zero(selection.cmd.twist);
-    if ((!selection.fresh || at_rest) && !ramping) {
+    if ((!selection.fresh || at_rest) && !ramping && !command_guard_.keepalive_due(now)) {
       return;  // Nothing new, and the robot is already at the last target.
     }
     cmd.twist = smoother_.step(selection.cmd.twist, dt);
@@ -431,7 +401,6 @@ ControllerNode::read_parameters()
     limits, [&configured](const std::string & field) {return configured.count(field) > 0;});
 
   use_cmd_vel_stamped_ = param("use_cmd_vel_stamped", false).get();
-  cmd_timeout_ = param("cmd_timeout", 0.5).get();
   pose_max_age_ = param("pose_max_age", 0.5).get();
   perceptions_max_age_ = param("perceptions_max_age", 0.0).get();
 
@@ -448,6 +417,7 @@ ControllerNode::publish(const crom::geometry_msgs::msg::TwistStamped & cmd)
   if (vel_pub_) {
     vel_pub_->set(cmd.twist);
   }
+  command_guard_.published(to_time(cmd.header.stamp));
   last_published_zero_ = is_zero(cmd.twist);
 }
 
@@ -487,11 +457,11 @@ ControllerNode::stop_robot()
   // there is the stop, which is not a new one of the controller.
   NavState & nav_state = nav_state_.begin_rt();
   nav_state.set(kCmdVel, cmd);
-  last_controller_cmd_ = cmd;
 
   smoother_.reset();
   mux_.reset(nav_state);
-  last_fresh_.reset();
+  command_guard_.reset();
+  (void)command_guard_.is_new(cmd);  // Not a new command of the controller.
   last_smoother_step_.reset();
 }
 }  // namespace easynav
