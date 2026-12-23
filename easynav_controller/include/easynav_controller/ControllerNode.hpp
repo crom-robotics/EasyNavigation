@@ -106,7 +106,7 @@ public:
   /// @brief One real-time cycle of the controller: it computes, and its command is proposed.
   /// It does not compute while its robot pose or its perceptions are too old.
   /// @return The command proposed in this cycle: none if the controller gave none, or the
-  /// one it gave is not new (same stamp as the last one).
+  /// one it gave is not new (the same as the last one, stamp and value).
   std::optional<crom::geometry_msgs::msg::TwistStamped> cycle_rt(
     crom::Cycle & cycle);
 
@@ -181,7 +181,7 @@ private:
   // When the smoother last stepped, the last command of the controller that was taken as
   // new, and when somebody last proposed a command (time of the domain).
   std::optional<crom::Time> last_smoother_step_;
-  std::optional<crom::Time> last_controller_stamp_;
+  std::optional<crom::geometry_msgs::msg::TwistStamped> last_controller_cmd_;
 
   // Whether the command the robot follows is the controller's.
   bool following_controller_ {false};

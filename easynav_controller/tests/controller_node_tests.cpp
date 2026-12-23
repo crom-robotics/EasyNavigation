@@ -22,12 +22,14 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
 
 #include "crom/geometry_msgs/msg/twist.hpp"
 #include "crom/geometry_msgs/msg/twist_stamped.hpp"
+#include "crom/geometry_msgs/msg/vector3.hpp"
 #include "crom/nav_msgs/msg/odometry.hpp"
 
 #include "easynav_common/TFInfo.hpp"
@@ -36,10 +38,14 @@
 #include "easynav_common/testing/LogCapture.hpp"
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_controller/ControllerNode.hpp"
+#include "easynav_core/ControllerMethodBase.hpp"
+#include "easynav_core/RobotLimits.hpp"
 #include "easynav_core/VelocityCommand.hpp"
 
 using easynav::ControllerNode;
 using easynav::VelocitySource;
+using easynav::RobotLimits;
+using easynav::testing::in_cycles;
 using easynav::testing::in_rt_cycles;
 using easynav::testing::Parameters;
 using crom::geometry_msgs::msg::Twist;
@@ -121,6 +127,22 @@ struct Parts
   easynav::NavState reader;
 };
 
+// The controller of the tests that says which robot limits it was given (LimitsController.cpp).
+const char kLimitsController[] = "easynav_controller_tests/LimitsController";
+
+// A controller outside any node, to ask it for the robot limits.
+class LimitsReadingController : public easynav::ControllerMethodBase {};
+
+// The deprecated names of LimitsController, for LimitsReadingController.
+const easynav::LegacyRobotLimitNames kLegacy {
+  "old_max_speed", "", "old_max_turn", "old_max_acc", "", "", ""};
+
+bool finite(const Twist & t)
+{
+  return std::isfinite(t.linear.x) && std::isfinite(t.linear.y) && std::isfinite(t.linear.z) &&
+         std::isfinite(t.angular.x) && std::isfinite(t.angular.y) && std::isfinite(t.angular.z);
+}
+
 }  // namespace
 
 class ControllerNodeTest : public ::testing::Test
@@ -137,6 +159,62 @@ protected:
            .set("robot_limits.max_linear_vel", 1.0).set("robot_limits.max_linear_acc", 1.0)
            .set("robot_limits.max_linear_decel", 1.0).set("robot_limits.max_angular_vel", 2.0)
            .set("robot_limits.max_angular_acc", 4.0).set("robot_limits.max_angular_decel", 4.0);
+  }
+
+  // The limits of the official tests: 1 m/s, reached at 2 m/s2 and braked at 4 m/s2.
+  static Parameters with_official_limits()
+  {
+    return Parameters().set("controller_types", std::vector<std::string>{"dummy"})
+           .set("dummy.plugin", "easynav_controller/DummyController")
+           .set("robot_limits.max_linear_vel", 1.0).set("robot_limits.min_linear_vel", -0.2)
+           .set("robot_limits.max_angular_vel", 1.5).set("robot_limits.max_linear_acc", 2.0)
+           .set("robot_limits.max_linear_decel", 4.0).set("robot_limits.max_angular_acc", 3.0)
+           .set("robot_limits.max_angular_decel", 6.0);
+  }
+
+  // `parameters` with the controller "ctrl" that says which limits it was given.
+  static Parameters with_limits_reader(Parameters parameters = Parameters())
+  {
+    return parameters.set("controller_types", std::vector<std::string>{"ctrl"})
+           .set("ctrl.plugin", kLimitsController);
+  }
+
+  // Two aliases of the dummy controller: get_loaded_controller() tells them apart.
+  static Parameters two_controllers()
+  {
+    return Parameters().set("controller_types", std::vector<std::string>{"first_ctrl"})
+           .set("first_ctrl.plugin", "easynav_controller/DummyController")
+           .set("second_ctrl.plugin", "easynav_controller/DummyController");
+  }
+
+  // Changes "controller_types" while the node runs.
+  static void use_controller(ControllerNode & node, const std::string & alias)
+  {
+    node.param("controller_types", std::vector<std::string>{}).set(
+      std::vector<std::string>{alias});
+  }
+
+  // The limits the controller of the tests of an active `node` was given: while it
+  // initialized, with its deprecated names, and in an update.
+  struct Given
+  {
+    RobotLimits at_initialize;
+    RobotLimits in_update;
+  };
+  static Given limits_given(ControllerNode & node, Parts & parts)
+  {
+    in_rt_cycles(
+      node, [&](crom::Cycle & cycle) {
+        parts.pose(cycle.now());
+        (void)node.cycle_rt(cycle);
+      });
+    parts.reader.begin_cycle();
+    if (!parts.reader.has("test.limits")) {
+      ADD_FAILURE() << "the controller of the tests did not run";
+      return {};
+    }
+    return {parts.reader.get<RobotLimits>("test.limits_at_initialize"),
+      parts.reader.get<RobotLimits>("test.limits")};
   }
 
   std::unique_ptr<ControllerNode> active(const Parameters & parameters)
@@ -214,12 +292,42 @@ protected:
     return std::nullopt;
   }
 
-  // A node whose commands expire after `timeout` seconds and that brakes in one cycle.
+  // The linear velocity changes between consecutive commands of `seen` within `acc` speeding
+  // up and `decel` slowing down, over the time between them.
+  static void expect_within_limits(const std::vector<Seen> & seen, double acc, double decel)
+  {
+    const Seen * previous = nullptr;
+    for (const auto & cycle : seen) {
+      if (!cycle.published) {continue;}
+      if (previous != nullptr) {
+        const double from = previous->published->linear.x;
+        const double to = cycle.published->linear.x;
+        const double dt = (cycle.now - previous->now).seconds();
+        const bool slowing = std::abs(to) < std::abs(from);
+        EXPECT_LE(std::abs(to - from), (slowing ? decel : acc) * dt + 1e-6) <<
+          from << " -> " << to << " in " << dt << " s";
+      }
+      previous = &cycle;
+    }
+  }
+
+  // The linear velocities the robot was sent in `seen`.
+  static std::vector<double> speeds(const std::vector<Seen> & seen)
+  {
+    std::vector<double> sent;
+    for (const auto & cycle : seen) {
+      if (cycle.published) {sent.push_back(cycle.published->linear.x);}
+    }
+    return sent;
+  }
+
+  // A node whose commands expire after `timeout` seconds and that reaches any speed, and
+  // brakes, in one cycle however short.
   std::unique_ptr<ControllerNode> with_timeout(double timeout)
   {
     return active(
       with_controller().set("dummy.rt_freq", 100.0).set("cmd_timeout", timeout)
-      .set("robot_limits.max_linear_acc", 1000.0).set("robot_limits.max_linear_decel", 1000.0));
+      .set("robot_limits.max_linear_acc", 1e6).set("robot_limits.max_linear_decel", 1e6));
   }
 
   // How many of `published` say something.
@@ -268,13 +376,34 @@ TEST_F(ControllerNodeTest, TheRobotLimitsAreItsParameters)
   EXPECT_DOUBLE_EQ(limits.max_linear_vel, 1.0);
   EXPECT_DOUBLE_EQ(limits.min_linear_vel, -0.1);
   EXPECT_DOUBLE_EQ(limits.max_lateral_vel, 1.0) << "the lateral ones default to the linear";
+  EXPECT_DOUBLE_EQ(limits.max_lateral_acc, 1.0);
+  EXPECT_DOUBLE_EQ(limits.max_lateral_decel, 1.0);
   EXPECT_TRUE(node.is_robot_limit_configured("max_linear_vel"));
   EXPECT_FALSE(node.is_robot_limit_configured("max_lateral_vel"));
   EXPECT_FALSE(node.is_robot_limit_configured("no_such_limit"));
+  // Unless told otherwise, a ground robot that turns in place.
+  EXPECT_DOUBLE_EQ(limits.max_vertical_vel, 0.0);
+  EXPECT_DOUBLE_EQ(limits.min_turning_radius, 0.0);
+  EXPECT_FALSE(node.is_robot_limit_configured("max_vertical_vel"));
+  EXPECT_FALSE(node.is_robot_limit_configured("min_turning_radius"));
   // By default, the ones of RobotLimits, and none counts as configured.
   ControllerNode plain(Parameters().arguments());
   EXPECT_DOUBLE_EQ(plain.get_robot_limits().max_linear_vel, easynav::RobotLimits().max_linear_vel);
   EXPECT_FALSE(plain.is_robot_limit_configured("max_linear_vel"));
+
+  // Only some are given: one given with its default value counts as configured.
+  ControllerNode some(
+    Parameters().set("robot_limits.max_linear_vel", 0.8)
+    .set("robot_limits.max_angular_acc", RobotLimits().max_angular_acc).arguments());
+  EXPECT_TRUE(some.is_robot_limit_configured("max_linear_vel"));
+  EXPECT_TRUE(some.is_robot_limit_configured("max_angular_acc")) << "given, even if default";
+  EXPECT_FALSE(some.is_robot_limit_configured("min_linear_vel"));
+  EXPECT_FALSE(some.is_robot_limit_configured("max_linear_decel"));
+  // Changed while it is not configured: applied, and configured, when it is configured.
+  some.param("robot_limits.max_linear_decel", 0.0).set(3.0);
+  ASSERT_TRUE(easynav::make_transition(some, crom::Transition::Configure));
+  EXPECT_TRUE(some.is_robot_limit_configured("max_linear_decel"));
+  EXPECT_DOUBLE_EQ(some.get_robot_limits().max_linear_decel, 3.0);
 }
 
 TEST_F(ControllerNodeTest, ATimeoutNoLongerThanThePeriodOfTheControllerIsRefused)
@@ -300,19 +429,59 @@ TEST_F(ControllerNodeTest, ATimeoutNoLongerThanThePeriodOfTheControllerIsRefused
 
 TEST_F(ControllerNodeTest, LimitsThatMakeNoSenseRefuseTheConfiguration)
 {
-  for (const auto & [name, value] : std::vector<std::pair<std::string, double>>{
-    {"robot_limits.max_linear_vel", -1.0}, {"robot_limits.max_linear_acc", 0.0},
-    {"robot_limits.min_linear_vel", 0.5}, {"robot_limits.max_angular_decel", -2.0},
-    {"cmd_timeout", 0.0}, {"cmd_timeout", -1.0}, {"pose_max_age", 0.0},
-    {"pose_max_age", -0.5}, {"pose_max_age", std::numeric_limits<double>::infinity()},
-    {"perceptions_max_age", -0.1},
-    {"perceptions_max_age", std::numeric_limits<double>::infinity()}})
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  // (parameter, a value that makes no sense, one that does)
+  struct Case
   {
-    ControllerNode node(with_controller().set(name, value).arguments());
+    std::string name;
+    double bad;
+    double good;
+  };
+  const std::vector<Case> cases {
+    {"robot_limits.max_linear_vel", -1.0, 0.5},
+    {"robot_limits.min_linear_vel", 0.5, -0.1}, {"robot_limits.min_linear_vel", 0.1, -0.1},
+    {"robot_limits.max_angular_vel", -1.0, 0.5}, {"robot_limits.max_angular_vel", inf, 0.5},
+    {"robot_limits.max_linear_acc", 0.0, 0.5}, {"robot_limits.max_linear_decel", -1.0, 0.5},
+    {"robot_limits.max_angular_acc", 0.0, 0.5}, {"robot_limits.max_angular_decel", -2.0, 0.5},
+    // A holonomic robot.
+    {"robot_limits.max_lateral_vel", -0.1, 0.5}, {"robot_limits.max_lateral_acc", 0.0, 0.5},
+    {"robot_limits.max_lateral_decel", -inf, 0.5},
+    // An aerial one, and one that does not turn in place.
+    {"robot_limits.max_vertical_vel", -0.1, 0.5}, {"robot_limits.max_vertical_vel", inf, 0.5},
+    {"robot_limits.max_vertical_acc", 0.0, 0.5}, {"robot_limits.max_vertical_decel", -1.0, 0.5},
+    {"robot_limits.min_turning_radius", -2.0, 0.5}, {"robot_limits.min_turning_radius", inf, 0.5},
+    {"cmd_timeout", 0.0, 0.5}, {"cmd_timeout", -1.0, 0.5}, {"cmd_timeout", -0.1, 0.5},
+    {"cmd_timeout", inf, 0.5},
+    {"pose_max_age", 0.0, 0.5}, {"pose_max_age", -0.5, 0.5}, {"pose_max_age", inf, 0.5},
+    {"perceptions_max_age", -0.1, 0.0}, {"perceptions_max_age", inf, 0.0}};
+  for (const auto & [name, bad, good] : cases) {
+    ControllerNode node(with_controller().set(name, bad).arguments());
     EXPECT_FALSE(easynav::make_transition(node,
-      crom::Transition::Configure)) << name << " = " << value;
+      crom::Transition::Configure)) << name << " = " << bad;
     EXPECT_EQ(node.state(), State::Unconfigured);
     EXPECT_EQ(node.get_loaded_controller(), "") << "nothing is left loaded";
+    // Corrected, the same node is configured.
+    node.param(name, 0.0).set(good);
+    EXPECT_TRUE(easynav::make_transition(node,
+      crom::Transition::Configure)) << name << " = " << good << " after " << bad;
+    EXPECT_EQ(node.state(), State::Inactive);
+    EXPECT_EQ(node.get_loaded_controller(), "dummy");
+  }
+
+  // What is not a number is refused before: CROM takes no such parameter, and there is no
+  // node to configure.
+  for (const std::string name : {"robot_limits.max_linear_vel", "robot_limits.max_angular_decel",
+      "robot_limits.max_lateral_decel", "robot_limits.max_vertical_vel",
+      "robot_limits.min_turning_radius", "cmd_timeout", "pose_max_age", "perceptions_max_age"})
+  {
+    try {
+      ControllerNode node(with_controller().set(name, nan).arguments());
+      ADD_FAILURE() << name << " = NaN was taken";
+    } catch (const std::exception & e) {
+      EXPECT_NE(std::string(e.what()).find("'" + name + "'"), std::string::npos) << e.what();
+      EXPECT_NE(std::string(e.what()).find("not a number"), std::string::npos) << e.what();
+    }
   }
 }
 
@@ -354,7 +523,9 @@ TEST_F(ControllerNodeTest, CommandsBeyondTheLimitsAreCutDownToThem)
 
 TEST_F(ControllerNodeTest, WithNothingNewAndTheRobotAtItsTargetNothingIsPublished)
 {
-  auto node = active(with_controller().set("robot_limits.max_linear_acc", 1000.0));
+  auto node = active(
+    with_controller().set("robot_limits.max_linear_acc", 1000.0)
+    .set("robot_limits.max_linear_decel", 4.0));
   // Nobody ever proposed: nothing to say.
   auto published = run(*node, 5, [](crom::Cycle &) {});
   for (const auto & twist : published) {
@@ -367,11 +538,37 @@ TEST_F(ControllerNodeTest, WithNothingNewAndTheRobotAtItsTargetNothingIsPublishe
       stop.header.stamp = easynav::to_stamp(cycle.now());
       propose(VelocitySource::CONTROLLER, stop);
     });
-  std::size_t said = 0;
+  EXPECT_LE(said(published), 1u);
+
+  // Moving, and then its controller stops it, restamping the stop in every cycle: the
+  // braking ramp is said, it ends in an exact zero, and then nothing more.
+  const auto restamped = [&](double vx) {
+      return [&, vx](crom::Cycle & cycle) {
+               auto cmd = command(vx);
+               cmd.header.stamp = easynav::to_stamp(cycle.now());
+               propose(VelocitySource::CONTROLLER, cmd);
+             };
+    };
+  published = run(*node, 20, restamped(0.5));
+  ASSERT_TRUE(published.back().has_value());
+  ASSERT_NEAR(published.back()->linear.x, 0.5, 1e-9);
+  published = run(*node, 300, restamped(0.0));  // 125 ms at 4 m/s2
+  ASSERT_GT(said(published), 2u) << "the braking ramp is published";
+  std::size_t zeros = 0;
+  std::optional<Twist> last;
   for (const auto & twist : published) {
-    said += twist.has_value() ? 1 : 0;
+    if (!twist) {continue;}
+    zeros += *twist == Twist() ? 1 : 0;
+    last = twist;
   }
-  EXPECT_LE(said, 1u);
+  EXPECT_EQ(*last, Twist());
+  EXPECT_EQ(zeros, 1u) << "one zero, then quiet";
+  EXPECT_FALSE(published.back().has_value());
+
+  // And it moves again as soon as there is a command.
+  published = run(*node, 2, restamped(0.3));
+  ASSERT_TRUE(published.back().has_value());
+  EXPECT_GT(published.back()->linear.x, 0.0);
 }
 
 TEST_F(ControllerNodeTest, AnOverrideIsPublishedAsItIsAndWinsOverEverybody)
@@ -430,12 +627,45 @@ TEST_F(ControllerNodeTest, ACommandThatIsNotFiniteNeverReachesTheRobot)
     });
   for (const auto & twist : published) {
     if (twist) {
-      EXPECT_TRUE(std::isfinite(twist->linear.x) && std::isfinite(twist->angular.z));
+      EXPECT_TRUE(finite(*twist));
     }
   }
   ASSERT_TRUE(cmd_vel_.get() != nullptr);
   EXPECT_DOUBLE_EQ(cmd_vel_.get()->linear.x, 0.0) << "stopped instead";
   EXPECT_GE(log.count({"not finite was discarded"}, "ERROR"), 1u);
+
+  // In any axis, of any source: a good command, and then one that is not finite.
+  const auto axes = {&Twist::linear, &Twist::angular};
+  const auto components = {
+    &crom::geometry_msgs::msg::Vector3::x, &crom::geometry_msgs::msg::Vector3::y,
+    &crom::geometry_msgs::msg::Vector3::z};
+  for (const auto source :
+    {VelocitySource::CONTROLLER, VelocitySource::TAKEOVER, VelocitySource::OVERRIDE})
+  {
+    for (const auto axis : axes) {
+      for (const auto component : components) {
+        for (const double value : {nan, inf, -inf}) {
+          bool good = true;
+          const auto sent = run(
+            *node, 2, [&](crom::Cycle &) {
+              auto cmd = command(0.3);
+              if (!good) {
+                cmd.twist.*axis.*component = value;
+              }
+              good = false;
+              propose(source, cmd);
+            });
+          for (const auto & twist : sent) {
+            if (twist) {
+              EXPECT_TRUE(finite(*twist));
+            }
+          }
+          ASSERT_NE(cmd_vel_.get(), nullptr);
+          EXPECT_EQ(*cmd_vel_.get(), Twist()) << "stopped instead";
+        }
+      }
+    }
+  }
 }
 
 TEST_F(ControllerNodeTest, WhenNobodyRenewsTheCommandTheRobotIsBraked)
@@ -782,6 +1012,26 @@ TEST_F(ControllerNodeTest, TheCommandOfThePluginIsProposedWhenItIsNew)
       node->publish_cmd_vel_rt(cycle);
     }, 3);
   EXPECT_NEAR(cmd_vel_.get()->linear.x, 0.4, 1e-9);
+
+  // So is another value with the stamp of the last one (a plugin that does not stamp its
+  // commands); the same value again is not.
+  const crom::Time stamp = crom::Time::from_nanoseconds(1'000'000'000);
+  const std::vector<std::pair<double, bool>> commands {
+    {0.4, true}, {0.4, false}, {0.3, true}, {0.3, false}, {0.3, false}, {0.4, true}};
+  std::size_t i = 0;
+  in_rt_cycles(
+    *node, [&](crom::Cycle & cycle) {
+      parts_->pose(cycle.now());
+      parts_->plugin_commands(commands[i].first, stamp);
+      const auto proposed = node->cycle_rt(cycle);
+      EXPECT_EQ(proposed.has_value(), commands[i].second) << "command " << i;
+      if (proposed) {
+        EXPECT_DOUBLE_EQ(proposed->twist.linear.x, commands[i].first);
+      }
+      node->publish_cmd_vel_rt(cycle);
+      ++i;
+    }, commands.size());
+  EXPECT_NEAR(cmd_vel_.get()->linear.x, 0.4, 1e-9);
 }
 
 TEST_F(ControllerNodeTest, WithoutAControllerNothingIsComputedNorProposed)
@@ -870,6 +1120,18 @@ TEST_F(ControllerNodeTest, DeactivatedOrShutDownTheRobotIsBrakedAndTheLastWordIs
       {VelocitySource::CONTROLLER, VelocitySource::TAKEOVER, VelocitySource::OVERRIDE})
     {
       EXPECT_FALSE(parts.pending(source));
+    }
+
+    if (shut_down) {
+      // Its controller is released: a new command in the navigation state is not proposed.
+      EXPECT_EQ(node.get_loaded_controller(), "");
+      in_cycles(
+        robot, [&](crom::Cycle & cycle) {
+          parts.pose(cycle.now());
+          parts.plugin_commands(0.5, cycle.now());
+          EXPECT_FALSE(node.cycle_rt(cycle).has_value());
+        });
+      EXPECT_FALSE(parts.pending(VelocitySource::CONTROLLER));
     }
   }
 }
@@ -1336,4 +1598,545 @@ TEST_F(ControllerNodeTest, ACommandAfterTheJumpRestartsTheTimeout)
   // And it expires cmd_timeout after it.
   EXPECT_GT(seen[*stop].now - seen[jump].now, timeout);
   EXPECT_LE(seen[*stop - 1].now - seen[jump].now, timeout);
+}
+
+// ─── The command timeout (official CommandGuardTest and ControllerNodeVelocityTest) ──────────
+
+TEST_F(ControllerNodeTest, AHeldNonZeroTargetIsZeroedAfterTheTimeout)
+{
+  const crom::Duration timeout = crom::Duration::from_seconds(0.3);
+  auto node = with_timeout(0.3);
+  auto seen = drive(
+    *node, 500, [&](std::size_t n, crom::Cycle &) {
+      if (n <= 10) {propose(VelocitySource::CONTROLLER, command(0.5));}
+    });
+  // Kept up to the timeout, counted from the last command, and braked right after it.
+  auto stop = stopped(seen, 10);
+  ASSERT_TRUE(stop.has_value());
+  EXPECT_GT(seen[*stop].now - seen[9].now, timeout);
+  EXPECT_LE(seen[*stop - 1].now - seen[9].now, timeout);
+  for (std::size_t i = 10; i < seen.size(); ++i) {
+    // Followed without a word until then, and stopped without one after.
+    EXPECT_EQ(seen[i].published.has_value(), i == *stop) << "cycle " << i;
+  }
+
+  // A new command ends it, and the timeout counts again from it.
+  seen = drive(
+    *node, 500, [&](std::size_t n, crom::Cycle &) {
+      if (n == 1) {propose(VelocitySource::CONTROLLER, command(0.3));}
+    });
+  stop = stopped(seen, 1);
+  ASSERT_TRUE(stop.has_value());
+  ASSERT_GT(*stop, 1u);
+  std::optional<Twist> followed;
+  for (std::size_t i = 0; i < *stop; ++i) {
+    if (seen[i].published) {followed = seen[i].published;}
+  }
+  ASSERT_TRUE(followed.has_value());
+  EXPECT_NEAR(followed->linear.x, 0.3, 1e-9);
+  EXPECT_GT(seen[*stop].now - seen[0].now, timeout);
+  EXPECT_LE(seen[*stop - 1].now - seen[0].now, timeout);
+}
+
+TEST_F(ControllerNodeTest, AnySourceKeepsTheCommandAlive)
+{
+  const crom::Duration timeout = crom::Duration::from_seconds(0.3);
+  const crom::Duration later = crom::Duration::from_seconds(0.2);
+  auto node = with_timeout(0.3);
+  // The controller, 200 ms later a takeover, 200 ms later an override, and then nobody.
+  const std::vector<std::pair<VelocitySource, double>> script {
+    {VelocitySource::CONTROLLER, 0.5}, {VelocitySource::TAKEOVER, 0.1},
+    {VelocitySource::OVERRIDE, 0.2}};
+  std::optional<crom::Time> last;
+  std::size_t proposals = 0, last_cycle = 0;
+  const auto seen = drive(
+    *node, 900, [&](std::size_t n, crom::Cycle & cycle) {
+      if (proposals == script.size() || (last && cycle.now() - *last < later)) {return;}
+      propose(script[proposals].first, command(script[proposals].second));
+      ++proposals;
+      last = cycle.now();
+      last_cycle = n - 1;
+    });
+  ASSERT_EQ(proposals, script.size());
+  // Each one started the count again: the robot went on until cmd_timeout after the last.
+  const auto stop = stopped(seen, 1);
+  ASSERT_TRUE(stop.has_value());
+  ASSERT_GT(*stop, last_cycle);
+  ASSERT_TRUE(seen[last_cycle].published.has_value());
+  EXPECT_DOUBLE_EQ(seen[last_cycle].published->linear.x, 0.2) << "an override, as it is";
+  for (std::size_t i = last_cycle + 1; i < *stop; ++i) {
+    EXPECT_FALSE(seen[i].published.has_value()) << "cycle " << i;
+  }
+  EXPECT_GT(seen[*stop].now - seen[last_cycle].now, timeout);
+  EXPECT_LE(seen[*stop - 1].now - seen[last_cycle].now, timeout);
+}
+
+TEST_F(ControllerNodeTest, TheDefaultTimeoutStopsAStaleCommand)
+{
+  // cmd_timeout: half a second unless told otherwise.
+  auto node = active(
+    with_controller().set("robot_limits.max_linear_acc", 1e6)
+    .set("robot_limits.max_linear_decel", 1e6));
+  const auto seen = drive(
+    *node, 900, [&](std::size_t n, crom::Cycle &) {
+      if (n == 1) {propose(VelocitySource::CONTROLLER, command(0.5));}
+    });
+  const auto stop = stopped(seen, 1);
+  ASSERT_TRUE(stop.has_value());
+  ASSERT_GT(*stop, 1u);
+  const crom::Duration timeout = crom::Duration::from_seconds(0.5);
+  EXPECT_GT(seen[*stop].now - seen[0].now, timeout);
+  EXPECT_LE(seen[*stop - 1].now - seen[0].now, timeout);
+}
+
+TEST_F(ControllerNodeTest, ReconfigurationStartsWithNoTimeoutState)
+{
+  const crom::Duration timeout = crom::Duration::from_seconds(0.05);
+  for (const bool reconfigured : {false, true}) {
+    auto node = with_timeout(0.05);
+    // A command that expired.
+    auto seen = drive(
+      *node, 200, [&](std::size_t n, crom::Cycle &) {
+        if (n <= 10) {propose(VelocitySource::CONTROLLER, command(0.5));}
+      });
+    ASSERT_TRUE(stopped(seen, 10).has_value());
+
+    ASSERT_TRUE(easynav::make_transition(*node, crom::Transition::Deactivate));
+    if (reconfigured) {
+      ASSERT_TRUE(easynav::make_transition(*node, crom::Transition::Cleanup));
+      ASSERT_TRUE(easynav::make_transition(*node, crom::Transition::Configure));
+    }
+    ASSERT_TRUE(easynav::make_transition(*node, crom::Transition::Activate));
+    (void)cmd_vel_.updated();
+    ASSERT_NE(cmd_vel_.get(), nullptr);
+    ASSERT_EQ(*cmd_vel_.get(), Twist()) << "the stop of the deactivation";
+
+    // Nothing of before: at rest, with nothing to say for longer than the timeout.
+    seen = drive(*node, 100, [](std::size_t, crom::Cycle &) {});
+    EXPECT_GT(seen.back().now - seen.front().now, timeout);
+    EXPECT_TRUE(speeds(seen).empty());
+
+    // It commands again, and its command expires as any other, counted from it.
+    seen = drive(
+      *node, 200, [&](std::size_t n, crom::Cycle &) {
+        if (n <= 10) {propose(VelocitySource::CONTROLLER, command(0.5));}
+      });
+    ASSERT_TRUE(seen[9].published.has_value());
+    EXPECT_NEAR(seen[9].published->linear.x, 0.5, 1e-9);
+    const auto stop = stopped(seen, 10);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_GT(seen[*stop].now - seen[9].now, timeout);
+    EXPECT_LE(seen[*stop - 1].now - seen[9].now, timeout);
+    node.reset();
+  }
+}
+
+// ─── Smoothing, end to end (official ControllerNodeVelocityTest) ─────────────────────────────
+
+TEST_F(ControllerNodeTest, ControllerAskingToStopDeadIsBrakedWithinTheDecelerationLimit)
+{
+  // What makes a robot "stick": its controller jumps from its speed to zero.
+  auto node = active(with_official_limits());
+  auto seen = drive(
+    *node, 400, [&](std::size_t, crom::Cycle &) {
+      propose(VelocitySource::CONTROLLER, command(0.6));  // 300 ms at 2 m/s2
+    });
+  ASSERT_FALSE(speeds(seen).empty());
+  ASSERT_DOUBLE_EQ(speeds(seen).back(), 0.6);
+  expect_within_limits(seen, 2.0, 4.0);
+
+  seen = drive(
+    *node, 300, [&](std::size_t, crom::Cycle &) {
+      propose(VelocitySource::CONTROLLER, command(0.0));  // 150 ms at 4 m/s2
+    });
+  const auto sent = speeds(seen);
+  ASSERT_GT(sent.size(), 3u);
+  EXPECT_GT(sent.front(), 0.0) << "it must not stop dead in one step";
+  EXPECT_DOUBLE_EQ(sent.back(), 0.0);
+  for (std::size_t i = 1; i < sent.size(); ++i) {
+    EXPECT_LE(sent[i], sent[i - 1]);
+  }
+  expect_within_limits(seen, 2.0, 4.0);
+}
+
+TEST_F(ControllerNodeTest, KeepsRampingWithoutNewCommandsAndThenStopsPublishing)
+{
+  // (Within cmd_timeout, half a second: with no timeout a node is not configured.)
+  const crom::Duration timeout = crom::Duration::from_seconds(0.5);
+  auto node = active(with_official_limits());
+  // A single command, and then no new ones: 100 ms at 2 m/s2.
+  const auto seen = drive(
+    *node, 300, [&](std::size_t n, crom::Cycle &) {
+      if (n == 1) {propose(VelocitySource::CONTROLLER, command(0.2));}
+    });
+  // (A ramp nobody renews ends when the smoother is within its tolerance of the target.)
+  std::optional<std::size_t> reached;
+  for (std::size_t i = 0; i < seen.size() && !reached; ++i) {
+    if (seen[i].published && std::abs(seen[i].published->linear.x - 0.2) < 1e-6) {reached = i;}
+  }
+  ASSERT_TRUE(reached.has_value()) << "the ramp still reaches it";
+  ASSERT_GT(*reached, 3u);
+  double previous = 0.0;
+  for (std::size_t i = 0; i <= *reached; ++i) {
+    ASSERT_TRUE(seen[i].published.has_value()) << "cycle " << i << ": it keeps ramping";
+    EXPECT_GE(seen[i].published->linear.x, previous);
+    previous = seen[i].published->linear.x;
+  }
+  expect_within_limits(seen, 2.0, 4.0);
+  // Target reached and nothing new: nothing else is published.
+  std::size_t quiet = 0;
+  for (std::size_t i = *reached + 1; i < seen.size(); ++i) {
+    if (seen[i].now - seen[0].now > timeout) {break;}
+    EXPECT_FALSE(seen[i].published.has_value()) << "cycle " << i;
+    ++quiet;
+  }
+  EXPECT_GT(quiet, 20u);
+}
+
+TEST_F(ControllerNodeTest, TakeoverIsPreferredAndSmoothedThenControlReturns)
+{
+  auto node = active(with_official_limits());
+  auto seen = drive(
+    *node, 300, [&](std::size_t, crom::Cycle &) {
+      propose(VelocitySource::CONTROLLER, command(0.4));
+    });
+  ASSERT_FALSE(speeds(seen).empty());
+  ASSERT_DOUBLE_EQ(speeds(seen).back(), 0.4);
+
+  // A takeover (a recovery backing up) wins over the controller, within the limits.
+  seen = drive(
+    *node, 300, [&](std::size_t, crom::Cycle &) {
+      propose(VelocitySource::CONTROLLER, command(0.4));
+      propose(VelocitySource::TAKEOVER, command(-0.2));
+    });
+  auto sent = speeds(seen);
+  ASSERT_GT(sent.size(), 3u);
+  EXPECT_GT(sent.front(), 0.0) << "smoothed: no jump to the command of the takeover";
+  EXPECT_DOUBLE_EQ(sent.back(), -0.2);
+  expect_within_limits(seen, 2.0, 4.0);
+
+  // The takeover ends: the command of the controller applies again, also in a ramp.
+  seen = drive(
+    *node, 400, [&](std::size_t, crom::Cycle &) {
+      propose(VelocitySource::CONTROLLER, command(0.4));
+    });
+  sent = speeds(seen);
+  ASSERT_GT(sent.size(), 3u);
+  EXPECT_LE(sent.front(), 0.0) << "no sign jump: through zero first";
+  EXPECT_DOUBLE_EQ(sent.back(), 0.4);
+  expect_within_limits(seen, 2.0, 4.0);
+}
+
+TEST_F(ControllerNodeTest, PublishesTheVerticalVelocityWithinItsLimits)
+{
+  auto node = active(
+    with_official_limits().set("robot_limits.max_vertical_vel", 0.6)
+    .set("robot_limits.max_vertical_acc", 1.0));
+  auto up = command(0.0);
+  up.twist.linear.z = 2.0;
+  const auto seen = drive(
+    *node, 800, [&](std::size_t, crom::Cycle &) {propose(VelocitySource::CONTROLLER, up);});
+  const Seen * previous = nullptr;
+  std::size_t sent = 0;
+  for (const auto & cycle : seen) {
+    if (!cycle.published) {continue;}
+    ++sent;
+    EXPECT_LE(cycle.published->linear.z, 0.6 + 1e-12);
+    if (previous != nullptr) {
+      const double dt = (cycle.now - previous->now).seconds();
+      const double dz = cycle.published->linear.z - previous->published->linear.z;
+      EXPECT_GE(dz, 0.0);
+      EXPECT_LE(dz, 1.0 * dt + 1e-6) << "max_vertical_acc";
+    }
+    previous = &cycle;
+  }
+  ASSERT_GT(sent, 10u);
+  EXPECT_NEAR(previous->published->linear.z, 0.6, 1e-9) << "max_vertical_vel";
+}
+
+// ─── The robot limits (official ControllerNodeVelocityTest) ──────────────────────────────────
+
+TEST_F(ControllerNodeTest, SetRobotLimitsAppliesToTheSmoother)
+{
+  auto node = active(with_official_limits());
+  auto limits = node->get_robot_limits();
+  limits.max_linear_vel = 0.3;
+  node->set_robot_limits(limits);
+  EXPECT_DOUBLE_EQ(node->get_robot_limits().max_linear_vel, 0.3);
+
+  const auto published = run(
+    *node, 300, [&](crom::Cycle &) {propose(VelocitySource::CONTROLLER, command(5.0));});
+  ASSERT_TRUE(published.back().has_value());
+  EXPECT_DOUBLE_EQ(published.back()->linear.x, 0.3);
+}
+
+TEST_F(ControllerNodeTest, ControllerPluginsQueryTheRobotLimitsFromTheNode)
+{
+  auto node = active(with_limits_reader(with_official_limits()));
+  const auto given = limits_given(*node, *parts_);
+  for (const auto & limits : {given.at_initialize, given.in_update}) {
+    EXPECT_DOUBLE_EQ(limits.max_linear_vel, 1.0);
+    EXPECT_DOUBLE_EQ(limits.min_linear_vel, -0.2);
+    EXPECT_DOUBLE_EQ(limits.max_angular_vel, 1.5);
+    EXPECT_DOUBLE_EQ(limits.max_linear_acc, 2.0);
+    EXPECT_DOUBLE_EQ(limits.max_linear_decel, 4.0);
+    EXPECT_DOUBLE_EQ(limits.max_angular_acc, 3.0);
+    EXPECT_DOUBLE_EQ(limits.max_angular_decel, 6.0);
+  }
+
+  // Outside a controller node (a plain component of a test), the defaults.
+  crom::Component plain("plain_parent", "/", Parameters().arguments());
+  LimitsReadingController orphan;
+  orphan.initialize(plain, "limits_reader");
+  EXPECT_DOUBLE_EQ(orphan.get_robot_limits().max_linear_vel, RobotLimits().max_linear_vel);
+}
+
+TEST_F(ControllerNodeTest, ConfiguredLateralLimitsAreTheirOwn)
+{
+  auto node = active(
+    with_limits_reader(with_official_limits()).set("robot_limits.max_lateral_vel", 0.3)
+    .set("robot_limits.max_lateral_decel", RobotLimits().max_lateral_decel));
+  const auto given = limits_given(*node, *parts_);
+  for (const auto & limits : {given.at_initialize, given.in_update}) {
+    EXPECT_DOUBLE_EQ(limits.max_lateral_vel, 0.3);
+    EXPECT_DOUBLE_EQ(limits.max_lateral_acc, 2.0) << "not configured: max_linear_acc";
+    EXPECT_DOUBLE_EQ(limits.max_lateral_decel, RobotLimits().max_lateral_decel) <<
+      "given, even if default";
+  }
+  EXPECT_DOUBLE_EQ(node->get_robot_limits().max_lateral_vel, 0.3);
+  EXPECT_TRUE(node->is_robot_limit_configured("max_lateral_vel"));
+  EXPECT_TRUE(node->is_robot_limit_configured("max_lateral_decel"));
+  EXPECT_FALSE(node->is_robot_limit_configured("max_lateral_acc"));
+
+  // Zero: a robot that cannot move sideways.
+  ControllerNode diff(with_official_limits().set("robot_limits.max_lateral_vel", 0.0).arguments());
+  EXPECT_TRUE(easynav::make_transition(diff, crom::Transition::Configure));
+  EXPECT_EQ(diff.state(), State::Inactive);
+  EXPECT_DOUBLE_EQ(diff.get_robot_limits().max_lateral_vel, 0.0);
+}
+
+TEST_F(ControllerNodeTest, ConfiguredVerticalLimitsAndTurningRadiusReachThePlugins)
+{
+  auto node = active(
+    with_limits_reader(with_official_limits()).set("robot_limits.max_vertical_vel", 1.5)
+    .set("robot_limits.max_vertical_acc", 0.8).set("robot_limits.max_vertical_decel", 1.2)
+    .set("robot_limits.min_turning_radius", 4.5));
+  const auto given = limits_given(*node, *parts_);
+  for (const auto & limits : {given.at_initialize, given.in_update, node->get_robot_limits()}) {
+    EXPECT_DOUBLE_EQ(limits.max_vertical_vel, 1.5);
+    EXPECT_DOUBLE_EQ(limits.max_vertical_acc, 0.8);
+    EXPECT_DOUBLE_EQ(limits.max_vertical_decel, 1.2);
+    EXPECT_DOUBLE_EQ(limits.min_turning_radius, 4.5);
+  }
+  EXPECT_TRUE(node->is_robot_limit_configured("min_turning_radius"));
+  EXPECT_TRUE(node->is_robot_limit_configured("max_vertical_vel"));
+}
+
+TEST_F(ControllerNodeTest, ReconfigureRestoresTheConfiguredLimits)
+{
+  // Limits changed with set_robot_limits() (deprecated values) last until the next configure.
+  ControllerNode node(with_official_limits().arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  auto limits = node.get_robot_limits();
+  limits.max_linear_vel = 0.1;
+  node.set_robot_limits(limits);
+  EXPECT_DOUBLE_EQ(node.get_robot_limits().max_linear_vel, 0.1);
+
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup));
+  EXPECT_DOUBLE_EQ(node.get_robot_limits().max_linear_vel, 0.1) << "until it is configured";
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  EXPECT_DOUBLE_EQ(node.get_robot_limits().max_linear_vel, 1.0);
+}
+
+TEST_F(ControllerNodeTest, ZeroVelocityLimitsAreValid)
+{
+  // A robot that cannot reverse, or that only turns in place.
+  ControllerNode node(
+    with_official_limits().set("robot_limits.max_linear_vel", 0.0)
+    .set("robot_limits.min_linear_vel", 0.0).set("robot_limits.max_angular_vel", 0.0)
+    .set("robot_limits.max_linear_acc", 1e-6).arguments());
+  EXPECT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  EXPECT_EQ(node.state(), State::Inactive);
+  EXPECT_DOUBLE_EQ(node.get_robot_limits().max_linear_vel, 0.0);
+}
+
+// ─── Deprecated limits of a controller (official ControllerNodeVelocityTest) ─────────────────
+
+TEST_F(ControllerNodeTest, DeprecatedLimitsApplyWhenRobotLimitsAreNotConfigured)
+{
+  ControllerNode node(
+    with_limits_reader().set("ctrl.old_max_speed", 0.8).set("ctrl.old_max_acc", 1.5).arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  // What the node enforces (the smoother), since its controller initialized.
+  EXPECT_DOUBLE_EQ(node.get_robot_limits().max_linear_vel, 0.8);
+  EXPECT_DOUBLE_EQ(node.get_robot_limits().max_linear_acc, 1.5);
+  EXPECT_FALSE(node.param_given("ctrl.old_max_turn"));
+
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  Parts parts(node);
+  const auto given = limits_given(node, parts);
+  for (const auto & limits : {given.at_initialize, given.in_update, node.get_robot_limits()}) {
+    EXPECT_DOUBLE_EQ(limits.max_linear_vel, 0.8);
+    EXPECT_DOUBLE_EQ(limits.max_linear_acc, 1.5);
+    EXPECT_DOUBLE_EQ(limits.max_angular_vel, RobotLimits().max_angular_vel) <<
+      "not configured under its old name either: default";
+  }
+}
+
+TEST_F(ControllerNodeTest, DeprecatedLinearLimitsReachTheUnconfiguredLateralOnes)
+{
+  ControllerNode node(
+    with_limits_reader().set("ctrl.old_max_speed", 0.8).set("ctrl.old_max_acc", 1.5)
+    .set("robot_limits.max_lateral_acc", 0.2).arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  Parts parts(node);
+  const auto given = limits_given(node, parts);
+  for (const auto & limits : {given.at_initialize, given.in_update, node.get_robot_limits()}) {
+    EXPECT_DOUBLE_EQ(limits.max_lateral_vel, 0.8);
+    EXPECT_DOUBLE_EQ(limits.max_lateral_acc, 0.2) << "configured: kept";
+  }
+}
+
+TEST_F(ControllerNodeTest, RobotLimitsTakePrecedenceOverDeprecatedOnes)
+{
+  ControllerNode node(
+    with_limits_reader().set("robot_limits.max_linear_vel", 0.6).set("ctrl.old_max_speed", 0.8)
+    .set("ctrl.old_max_turn", 2.0).arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  Parts parts(node);
+  const auto given = limits_given(node, parts);
+  for (const auto & limits : {given.at_initialize, given.in_update, node.get_robot_limits()}) {
+    EXPECT_DOUBLE_EQ(limits.max_linear_vel, 0.6) << "both given: the new one wins";
+    EXPECT_DOUBLE_EQ(limits.max_angular_vel, 2.0) << "only the old one given: applied";
+  }
+}
+
+TEST_F(ControllerNodeTest, DeprecatedLimitsSurviveReconfiguration)
+{
+  ControllerNode node(with_limits_reader().set("ctrl.old_max_speed", 0.8).arguments());
+  Parts parts(node);
+  for (int i = 0; i < 3; ++i) {
+    // Configuring reads "robot_limits" again, and the controller applies its own again.
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure)) << "round " << i;
+    EXPECT_DOUBLE_EQ(node.get_robot_limits().max_linear_vel, 0.8) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate)) << "round " << i;
+    const auto given = limits_given(node, parts);
+    EXPECT_DOUBLE_EQ(given.at_initialize.max_linear_vel, 0.8) << "round " << i;
+    EXPECT_DOUBLE_EQ(given.in_update.max_linear_vel, 0.8) << "round " << i;
+    EXPECT_DOUBLE_EQ(node.get_robot_limits().max_linear_vel, 0.8) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Deactivate)) << "round " << i;
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup)) << "round " << i;
+  }
+}
+
+TEST_F(ControllerNodeTest, DeprecatedLimitsOutsideAControllerNode)
+{
+  crom::Component plain(
+    "plain_legacy_parent", "/", Parameters().set("ctrl.old_max_speed", 0.8).arguments());
+  LimitsReadingController controller;
+  controller.initialize(plain, "ctrl");
+  const auto limits = controller.get_robot_limits(kLegacy);
+  EXPECT_DOUBLE_EQ(limits.max_linear_vel, 0.8);
+  EXPECT_DOUBLE_EQ(limits.max_linear_acc, RobotLimits().max_linear_acc) << "not given";
+  EXPECT_DOUBLE_EQ(limits.max_angular_vel, RobotLimits().max_angular_vel);
+}
+
+// ─── Its life cycle and its controllers (official ControllerNodeTestCase) ────────────────────
+
+TEST_F(ControllerNodeTest, controller_change_takes_effect_after_cleanup_and_configure)
+{
+  ControllerNode node(two_controllers().arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  EXPECT_EQ(node.get_loaded_controller(), "first_ctrl");
+
+  // Changed while it is configured: nothing happens until it is configured again.
+  use_controller(node, "second_ctrl");
+  EXPECT_EQ(node.get_loaded_controller(), "first_ctrl");
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup));
+  ASSERT_EQ(node.state(), State::Unconfigured);
+  EXPECT_EQ(node.get_loaded_controller(), "");
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_EQ(node.state(), State::Inactive);
+  EXPECT_EQ(node.get_loaded_controller(), "second_ctrl");
+
+  // And the new one computes.
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  ASSERT_EQ(node.state(), State::Active);
+  Parts parts(node);
+  in_rt_cycles(
+    node, [&](crom::Cycle & cycle) {
+      parts.pose(cycle.now());
+      parts.plugin_commands(0.4, cycle.now());
+      EXPECT_TRUE(node.cycle_rt(cycle).has_value());
+      EXPECT_EQ(node.held_by(), nullptr);
+    });
+}
+
+TEST_F(ControllerNodeTest, controller_change_while_unconfigured_and_switch_back)
+{
+  ControllerNode node(two_controllers().arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup));
+  ASSERT_EQ(node.state(), State::Unconfigured);
+
+  use_controller(node, "second_ctrl");
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_EQ(node.state(), State::Inactive);
+  EXPECT_EQ(node.get_loaded_controller(), "second_ctrl");
+
+  // Back to the first one: its parameters were read before and must not clash.
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup));
+  use_controller(node, "first_ctrl");
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_EQ(node.state(), State::Inactive);
+  EXPECT_EQ(node.get_loaded_controller(), "first_ctrl");
+}
+
+TEST_F(ControllerNodeTest, controller_parameters_keep_runtime_value_after_cleanup)
+{
+  ControllerNode node(two_controllers().set("first_ctrl.cycle_time_rt", 0.5).arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  EXPECT_DOUBLE_EQ(node.param("first_ctrl.cycle_time_rt", 0.0).get(), 0.5);
+  node.param("first_ctrl.cycle_time_rt", 0.0).set(0.9);
+
+  // Its parameters stay after a cleanup, and the next load of the controller uses them.
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup));
+  ASSERT_EQ(node.state(), State::Unconfigured);
+  EXPECT_EQ(
+    node.param("first_ctrl.plugin", std::string()).get(), "easynav_controller/DummyController");
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_EQ(node.state(), State::Inactive);
+  EXPECT_EQ(node.get_loaded_controller(), "first_ctrl");
+  EXPECT_DOUBLE_EQ(node.param("first_ctrl.cycle_time_rt", 0.0).get(), 0.9);
+}
+
+TEST_F(ControllerNodeTest, failed_configure_can_be_retried_with_another_controller)
+{
+  ControllerNode node(
+    Parameters().set("controller_types", std::vector<std::string>{"broken_ctrl"})
+    .set("broken_ctrl.plugin", "easynav_controller/NoSuchController")
+    .set("first_ctrl.plugin", "easynav_controller/DummyController").arguments());
+  EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_EQ(node.state(), State::Unconfigured);
+  EXPECT_EQ(node.get_loaded_controller(), "");
+
+  use_controller(node, "first_ctrl");
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_EQ(node.state(), State::Inactive);
+  EXPECT_EQ(node.get_loaded_controller(), "first_ctrl");
+}
+
+TEST_F(ControllerNodeTest, lifecycle_shutdown_from_inactive)
+{
+  // Without a controller, as official, and with one.
+  for (const auto & parameters : {Parameters(), with_controller()}) {
+    ControllerNode node(parameters.arguments());
+    ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+    ASSERT_EQ(node.state(), State::Inactive);
+    easynav::make_transition(node, crom::Transition::Shutdown);
+    EXPECT_EQ(node.state(), State::Finalized);
+    EXPECT_EQ(node.get_loaded_controller(), "");
+  }
 }

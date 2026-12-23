@@ -174,17 +174,20 @@ ControllerNode::on_configure()
   smoother_.reset();
   mux_.reset(nav_state);
   last_smoother_step_.reset();
-  last_controller_stamp_.reset();
+  last_controller_cmd_.reset();
   if (nav_state.has(kCmdVel)) {
-    last_controller_stamp_ =
-      to_time(nav_state.get<crom::geometry_msgs::msg::TwistStamped>(kCmdVel).header.stamp);
+    last_controller_cmd_ = nav_state.get<crom::geometry_msgs::msg::TwistStamped>(kCmdVel);
   }
   held_by_ = nullptr;
   following_controller_ = false;
   last_fresh_.reset();
   last_published_zero_ = false;
 
-  if (!controller_.configure()) {
+  // The limits are asked through it, by plugins that apply deprecated ones while initializing.
+  const auto owned = [this](ControllerMethodBase & controller) {
+      controller.set_robot_limits_provider(this);
+    };
+  if (!controller_.configure(owned)) {
     return false;
   }
   // A timeout no longer than the period of the controller would expire every command.
@@ -197,9 +200,6 @@ ControllerNode::on_configure()
       "[%s] (%f s), or every command would time out", cmd_timeout_,
       get_loaded_controller().c_str(), 1.0 / rate);
     return false;
-  }
-  for (const auto & controller : controller_.get_all()) {
-    controller->set_robot_limits_provider(this);
   }
   // After the plugin: it may apply deprecated limits of its own.
   const auto invalid = invalid_robot_limits(get_robot_limits());
@@ -253,8 +253,8 @@ ControllerNode::cycle_rt(crom::Cycle & cycle)
   // it is released meanwhile.
   auto controller_method = controller_.get();
   if (controller_method == nullptr) {return std::nullopt;}
-  // The time started again (a simulator, a recording): the last stamp is of another time.
-  if (cycle.time_reset()) {last_controller_stamp_.reset();}
+  // The time started again (a simulator, a recording): the last command is of another time.
+  if (cycle.time_reset()) {last_controller_cmd_.reset();}
 
   // It computes only with a recent robot pose, and recent perceptions if asked for:
   // meanwhile nobody stands behind its last command (see publish_cmd_vel_rt()).
@@ -273,9 +273,9 @@ ControllerNode::cycle_rt(crom::Cycle & cycle)
   controller_method->internal_update_rt(cycle, nav_state);
   if (!nav_state.has(kCmdVel)) {return std::nullopt;}
   const auto & cmd = nav_state.get<crom::geometry_msgs::msg::TwistStamped>(kCmdVel);
-  const crom::Time stamp = to_time(cmd.header.stamp);
-  if (last_controller_stamp_ && stamp == *last_controller_stamp_) {return std::nullopt;}
-  last_controller_stamp_ = stamp;
+  // New: another stamp or another value (a plugin may not stamp what it commands).
+  if (last_controller_cmd_ && cmd == *last_controller_cmd_) {return std::nullopt;}
+  last_controller_cmd_ = cmd;
   velocity_command::propose(nav_state, VelocitySource::CONTROLLER, cmd);
   return cmd;
 }
@@ -487,7 +487,7 @@ ControllerNode::stop_robot()
   // there is the stop, which is not a new one of the controller.
   NavState & nav_state = nav_state_.begin_rt();
   nav_state.set(kCmdVel, cmd);
-  last_controller_stamp_ = to_time(cmd.header.stamp);
+  last_controller_cmd_ = cmd;
 
   smoother_.reset();
   mux_.reset(nav_state);
