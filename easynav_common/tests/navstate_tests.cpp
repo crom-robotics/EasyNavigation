@@ -13,6 +13,8 @@
 // limitations under the License.
 
 #include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -22,6 +24,7 @@
 
 #include "gtest/gtest.h"
 
+#include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/types/NavState.hpp"
 
 using easynav::NavState;
@@ -430,6 +433,84 @@ TEST(NavStateTest, AKeyCountsHowOftenItWasSet)
   EXPECT_THROW(goals.set("goals", 9.5), std::runtime_error);
   EXPECT_EQ(planner.changes("goals"), 4u);
   EXPECT_EQ(planner.changes("path"), 0u);
+}
+
+TEST(NavStateTest, AnyThreadUsesItWhileLoopsOfCromRun)
+{
+  // As EasyNav has it: stages of loops that CROM runs in threads of its own, each with its
+  // view, and somebody who looks and writes from outside meanwhile.
+  easynav::testing::Domain domain;
+  crom::Component node("node", "/", easynav::testing::Parameters().arguments());
+  NavState state;
+  NavState fast = state.view("node");
+  NavState slow = state.view("node");
+  NavState outside = state.view("outside");
+  int fast_steps = 0, slow_steps = 0, slow_seen_by_fast = 0, fast_seen_by_slow = 0;
+
+  auto fast_schedule = crom::Schedule::every(std::chrono::milliseconds(1));
+  fast_schedule.max_cycles(300).handle_signals(false);
+  crom::Loop fast_loop("fast", fast_schedule);
+  fast_loop.add(
+    node, [&](crom::Cycle &) {
+      fast.begin_cycle();
+      fast.set("fast", ++fast_steps);
+      // A key made while the loops run, and one the two loops write (one owner, two views).
+      fast.set("fast." + std::to_string(fast_steps % 7), fast_steps);
+      fast.set("both", fast_steps);
+      if (fast.has("slow")) {slow_seen_by_fast = fast.get<int>("slow");}
+    }).cycle("rt");
+  auto slow_schedule = crom::Schedule::every(std::chrono::milliseconds(3));
+  slow_schedule.handle_signals(false);
+  crom::Loop slow_loop("slow", slow_schedule);
+  slow_loop.add(
+    node, [&](crom::Cycle &) {
+      slow.begin_cycle();
+      slow.set("slow", ++slow_steps);
+      slow.set("both", -slow_steps);
+      if (slow.has("fast")) {fast_seen_by_slow = slow.get<int>("fast");}
+      (void)slow.debug_string();
+    }).cycle("slow");
+
+  std::atomic<bool> done {false};
+  int outside_steps = 0, fast_seen_outside = 0;
+  std::string failure;
+  std::thread somebody([&] {
+      try {
+        while (!done) {
+          outside.begin_cycle();
+          outside.set("outside", ++outside_steps);
+          if (outside.has("fast")) {fast_seen_outside = outside.get<int>("fast");}
+          (void)outside.debug_string();
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+      } catch (const std::exception & e) {
+        failure = e.what();
+      }
+    });
+  crom::RunReports reports;
+  std::string run_failure;
+  try {
+    reports = crom::run(node, {}, {&fast_loop, &slow_loop});
+  } catch (const std::exception & e) {
+    run_failure = e.what();
+  }
+  done = true;
+  somebody.join();
+
+  EXPECT_EQ(run_failure, "");
+  EXPECT_EQ(failure, "");
+  ASSERT_EQ(reports.loops.size(), 2u);
+  EXPECT_EQ(reports.loops[0].whole.steps, 300u);
+  EXPECT_EQ(fast_steps, 300) << "no step of a loop was refused the state";
+  EXPECT_GT(slow_steps, 20);
+  EXPECT_GT(slow_seen_by_fast, 20);
+  EXPECT_GT(fast_seen_by_slow, 100);
+  EXPECT_GT(outside_steps, 20);
+  EXPECT_GT(fast_seen_outside, 100);
+  outside.begin_cycle();
+  EXPECT_EQ(outside.get<int>("fast"), 300);
+  EXPECT_EQ(outside.changes("both"), static_cast<std::uint64_t>(fast_steps + slow_steps));
+  EXPECT_EQ(outside.changes("fast.3"), 43u);
 }
 
 TEST(NavStateTest, TwoStatesShareNothing)
