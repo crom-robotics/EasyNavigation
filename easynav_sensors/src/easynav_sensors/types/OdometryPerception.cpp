@@ -63,6 +63,13 @@ void OdometryPerceptionHandler::set_perception(NavState & nav_state, bool usable
   nav_state.set(odom_ns_key_, perception_data_->data);
 }
 
+void OdometryPerceptionHandler::add_inputs(crom::Inputs & inputs)
+{
+  if (odom_in_) {
+    inputs.add(odom_in_);
+  }
+}
+
 bool OdometryPerceptionHandler::cycle_rt(
   [[maybe_unused]] crom::Cycle & cycle)
 {

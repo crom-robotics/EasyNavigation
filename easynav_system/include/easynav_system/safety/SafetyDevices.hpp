@@ -43,7 +43,7 @@ namespace easynav::safety
  * by its publisher. A publisher with no name that appears while another with no name is silent
  * takes its place: it is the same device, started again.
  *
- * Used from one loop, the real-time one: it never waits, and allocates nothing once warm.
+ * Used from one chain, the real-time one: it never waits, and allocates nothing once warm.
  */
 class SafetyDevices
 {

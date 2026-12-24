@@ -40,7 +40,7 @@ namespace easynav::safety
  * published, corrected by CROM if who publishes it has a clock of its own. The stamp in the
  * header of the status is not looked at.
  *
- * Used from one loop, the real-time one: it never waits, and allocates nothing once warm.
+ * Used from one chain, the real-time one: it never waits, and allocates nothing once warm.
  */
 class SafetyChannelMonitor
 {

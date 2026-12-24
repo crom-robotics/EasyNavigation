@@ -24,7 +24,7 @@ namespace easynav
 {
 
 /// @brief SCHED_FIFO priority the safety mode checks the system allows on configure (CROM
-/// chooses the one the real-time loop runs with).
+/// chooses the one the real-time chain runs with).
 constexpr int kRealTimePriority = 80;
 
 /// @brief Gives the calling thread SCHED_FIFO \p priority.

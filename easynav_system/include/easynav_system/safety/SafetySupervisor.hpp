@@ -59,14 +59,14 @@ inline constexpr char kSafetyStatusTopic[] = "easynav_safety_status";
  *   mode): "robot_limits" may not exceed them.
  * - "safety.mode" (default false) makes EasyNav stricter: "safety.plc_limits.*", the command
  *   keepalive and timeout, and real-time scheduling (checked on configure, and required of
- *   the real-time loop) are required, and reconfiguration requests are rejected.
+ *   the real-time chain) are required, and reconfiguration requests are rejected.
  * - "safety.lock_memory" (default false, any mode): the process memory is locked before
  *   EasyNav is activated, with or without real time (in real time CROM locks it anyway); if
  *   RLIMIT_MEMLOCK does not allow it, configuring fails.
  * - "safety.heartbeat.period" (s, default 0: off; required in safety mode): a Heartbeat is
- *   published on "easynav_heartbeat" from the real-time loop, so it stops if that loop does;
+ *   published on "easynav_heartbeat" from the real-time chain, so it stops if that chain does;
  *   each one is good for two periods.
- * - "safety.rt_monitor.*": the real-time loop is watched by CROM, not here. A cycle that ends
+ * - "safety.rt_monitor.*": the real-time chain is watched by CROM, not here. A cycle that ends
  *   more than "max_period_factor" periods (default 2.0) after it had to start is late: CROM
  *   counts it and says it. (Cycles slower than the period start later and later, until CROM
  *   skips one: their lateness adds up.) In safety mode, "max_late_cycles" (default 10) late
@@ -135,18 +135,18 @@ public:
     return last_pose_stale_ ? &pose_status_ : nullptr;
   }
 
-  /// @brief In every real-time cycle, with what CROM counts of its loop so far: tells late
+  /// @brief In every real-time cycle, with what CROM counts of its chain so far: tells late
   /// cycles, and that they are over. @return Whether rt_status() changed.
   bool watch_rt_loop(NavState & nav_state, std::uint64_t late, std::uint64_t skipped);
 
   /// @brief The period of the heartbeat. None: no heartbeat.
   [[nodiscard]] std::optional<std::chrono::nanoseconds> heartbeat_period() const;
 
-  /// @brief The rate of its stage. Without a heartbeat, one a loop can always give: beat()
+  /// @brief The rate of its stage. Without a heartbeat, one a chain can always give: beat()
   /// does nothing then.
   [[nodiscard]] double heartbeat_rate() const;
 
-  /// @brief One heartbeat, at \p now, from the real-time loop. Nothing without a period.
+  /// @brief One heartbeat, at \p now, from the real-time chain. Nothing without a period.
   void beat(crom::Time now);
 
   /// @brief How long a real-time cycle of \p period may take before it is late.
@@ -158,12 +158,12 @@ public:
   /// @brief ...among this many of the last ones stop EasyNav.
   [[nodiscard]] std::uint32_t late_cycles_window() const {return late_cycles_window_;}
 
-  /// @brief The real-time loop ended as \p rt says, with no cycle running any more: what
+  /// @brief The real-time chain ended as \p rt says, with no cycle running any more: what
   /// CROM counted of it (late, skipped) is told in "diagnostics.rt_cycle". If its late cycles
   /// stopped it (safety mode), it is an ERROR. @return Why EasyNav must stop, or empty.
   std::string on_rt_loop_ended(NavState & nav_state, const crom::RunReport & rt);
 
-  /// @brief What it last said of the real-time loop ("diagnostics.rt_cycle"); null: nothing.
+  /// @brief What it last said of the real-time chain ("diagnostics.rt_cycle"); null: nothing.
   [[nodiscard]] const crom::diagnostic_msgs::msg::DiagnosticStatus * rt_status() const
   {
     return rt_reported_ ? &rt_status_ : nullptr;
@@ -211,7 +211,7 @@ private:
   /// @return Whether what it reports changed.
   bool check_pose_age(NavState & nav_state, crom::Time now);
 
-  // Safety channel: received and applied in the real-time loop. Not a declared input of its
+  // Safety channel: received and applied in the real-time chain. Not a declared input of its
   // stage: CROM holds a stage whose input expired, and this one has to run to stop the robot.
   double safety_status_timeout_ {0.0};
   crom::In<crom::easynav_interfaces::msg::SafetyStatus> safety_status_in_;
@@ -221,18 +221,18 @@ private:
   bool tell_channel_again_ {false};
   Status channel_status_;
 
-  // Heartbeat: published from the real-time loop only, once active.
+  // Heartbeat: published from the real-time chain only, once active.
   double heartbeat_period_ {0.0};
   crom::easynav_interfaces::msg::Heartbeat heartbeat_;
   crom::Out<crom::easynav_interfaces::msg::Heartbeat> heartbeat_out_;
 
-  // Age of the robot pose, checked from the real-time loop.
+  // Age of the robot pose, checked from the real-time chain.
   double max_pose_age_ {1.0};
   crom::Duration max_pose_age_limit_ {std::chrono::seconds(1)};
   std::optional<bool> last_pose_stale_;
   Status pose_status_;
 
-  // Late real-time cycles: CROM counts them and reacts; told here when the loop ends.
+  // Late real-time cycles: CROM counts them and reacts; told here when the chain ends.
   double max_period_factor_ {2.0};
   std::uint32_t max_late_cycles_ {10};
   std::uint32_t late_cycles_window_ {10};

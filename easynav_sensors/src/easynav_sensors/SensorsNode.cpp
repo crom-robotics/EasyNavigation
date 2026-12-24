@@ -187,19 +187,14 @@ SensorsNode::on_configure()
   return true;
 }
 
-std::vector<std::string>
-SensorsNode::input_topics()
+crom::Inputs
+SensorsNode::inputs()
 {
-  std::vector<std::string> topics;
-  // A copy: the value of a parameter lasts as long as what gave it.
-  const std::vector<std::string> sensors = param("sensors", std::vector<std::string>{}).get();
-  for (const auto & sensor : sensors) {
-    const std::string topic = param(sensor + ".topic", std::string()).get();
-    if (!topic.empty() && std::find(topics.begin(), topics.end(), topic) == topics.end()) {
-      topics.push_back(topic);
-    }
+  crom::Inputs inputs;
+  for (const auto & handler : handler_list_) {
+    handler->add_inputs(inputs);
   }
-  return topics;
+  return inputs;
 }
 
 std::shared_ptr<PerceptionBase>

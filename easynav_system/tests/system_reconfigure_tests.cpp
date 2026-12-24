@@ -59,7 +59,7 @@ protected:
     easynav::RobotGeometryRegistry::getInstance()->set_geometry(easynav::RobotGeometry{});
   }
 
-  // EasyNav with the dummy plugin of every kind, the three loops at 100 per second, and
+  // EasyNav with the dummy plugin of every kind, the chains and activities at 100 per second, and
   // these parameters of single nodes ("node:name:=value").
   static std::vector<std::string> arguments(const std::vector<std::string> & of_nodes = {})
   {

@@ -107,6 +107,7 @@ public:
   /// Here, the handler must reserve memory to store the perception data
   /// and create any Subscription or similar objects to read the data.
   void on_initialize() override;
+  void add_inputs(crom::Inputs & inputs) override;
 
   /// @brief Run one real-time sensor processing cycle: the latest odometry that arrived
   /// becomes its perception.

@@ -309,6 +309,10 @@ public:
   /// input it reads the sensor from.
   virtual void on_initialize() {}
 
+  /// \brief Adds the inputs it reads its sensor from, once opened (on_initialize()): what
+  /// wakes the system when new data comes (CROM D-162).
+  virtual void add_inputs([[maybe_unused]] crom::Inputs & inputs) {}
+
   /// @brief Run one real-time sensor processing cycle.
   /// Called by the SensorsNode in each of its real-time cycles. Here the handler reads its
   /// input (there are no callbacks: what arrived is looked at now) and updates its

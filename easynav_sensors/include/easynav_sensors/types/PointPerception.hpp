@@ -322,6 +322,7 @@ public:
   static constexpr std::size_t kCloudCapacity = 16 * 1024 * 1024;
 
   void on_initialize() override;
+  void add_inputs(crom::Inputs & inputs) override;
   bool cycle_rt(crom::Cycle & cycle) override;
 
   /// \brief Its perception, as it is now, under the name of the sensor: a PointPerception.

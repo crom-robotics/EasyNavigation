@@ -21,9 +21,10 @@
 
 /// EasyNav: `system_main --ros-args --params-file <parameters>`.
 ///
-/// One process with the seven components of EasyNav and its three loops. It runs until it is
-/// told to stop (Ctrl+C, a shutdown of the life cycle of /system_node) or until it cannot go
-/// on, and leaves the robot stopped. `crom ps` shows every stage with its rate while it runs.
+/// One process with the seven components of EasyNav, its chains and its activities. It runs
+/// until it is told to stop (Ctrl+C, a shutdown of the life cycle of /system_node) or until it
+/// cannot go on, and leaves the robot stopped. `crom ps` shows every step with its rate while
+/// it runs.
 int main()
 {
   try {

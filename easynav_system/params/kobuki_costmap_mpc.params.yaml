@@ -92,9 +92,9 @@ system_node:
       inscribed_radius: 0.25
       height: 0.5
     use_real_time: true
-    # The three loops: real time (rt_freq), fast (freq: supervision, sensors, goals) and
-    # slow (slow_freq: localizer, maps, planner, recovery), so that heavy work never delays
-    # the fast one. A plugin cannot ask more than the loop that runs it.
+    # The rates: the real-time chain (rt_freq), the activities (freq: supervision, sensors,
+    # goals) and the slow chain (slow_freq: localizer, maps, planner, recovery), so that heavy
+    # work never delays the rest. A plugin cannot ask more than the chain that runs it.
     rt_freq: 200.0
     freq: 200.0
     slow_freq: 10.0

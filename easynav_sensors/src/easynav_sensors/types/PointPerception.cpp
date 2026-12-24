@@ -72,6 +72,17 @@ void PointPerceptionHandler::on_initialize()
   tf_.emplace(get_component().tf(kRealTimeCycle));
 }
 
+void PointPerceptionHandler::add_inputs(crom::Inputs & inputs)
+{
+  // The one it opened, of a cloud or of a scan.
+  if (cloud_in_) {
+    inputs.add(cloud_in_);
+  }
+  if (scan_in_) {
+    inputs.add(scan_in_);
+  }
+}
+
 bool PointPerceptionHandler::cycle_rt(
   [[maybe_unused]] crom::Cycle & cycle)
 {

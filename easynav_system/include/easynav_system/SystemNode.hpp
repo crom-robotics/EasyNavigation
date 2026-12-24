@@ -127,12 +127,12 @@ public:
   /// @brief The name of the cycles of this node that tell the planner the goals changed.
   static constexpr char kGoalsWatchCycle[] = "goals_watch";
 
-  /// @brief The name of the cycles of this node that check, first in the real-time loop,
+  /// @brief The name of the cycles of this node that check, first in the real-time chain,
   /// what the rest of the cycle counts on (the age of the robot pose).
   static constexpr char kSafetyCycle[] = "safety";
 
   /// @brief The name of the cycles of this node that publish the heartbeat, on
-  /// safety::kHeartbeatTopic, from the real-time loop.
+  /// safety::kHeartbeatTopic, from the real-time chain.
   static constexpr char kHeartbeatCycle[] = "heartbeat";
 
   /// @brief The name of the cycles of this node that tell the navigation state as text, on
@@ -300,8 +300,8 @@ private:
   void tell_nav_state(crom::Cycle & cycle);
 
   // What new data raises in the chains, made again with them for each run: perceptions and
-  // pose in the real-time chain, new goals in the slow one; and new data of a sensor (CROM
-  // D-156), which wakes the real-time chain for the sensors.
+  // pose in the real-time chain, new goals in the slow one; and new data on the inputs of the
+  // sensors (CROM D-156, D-162), which wakes the real-time chain for them.
   crom::TopicTrigger sensor_data_;
   crom::Trigger perceptions_;
   crom::Trigger pose_;
@@ -330,7 +330,7 @@ private:
   // Kept across cleanup and configure: the mission is not lost.
   std::unique_ptr<GoalManager> goal_manager_;
 
-  // How many times the goals had been set when the slow loop last looked: a change makes
+  // How many times the goals had been set when the slow chain last looked: a change makes
   // the planner plan at once.
   std::uint64_t goals_seen_ {0};
   crom::Out<crom::std_msgs::msg::String> nav_state_out_;
@@ -384,18 +384,18 @@ private:
     crom::Component & node,
     const crom::ParamSetting & setting);
 
-  // Written by the stage of the recovery system (the slow loop) and read by that same
-  // stage, which ends the run; then by run(), once no loop runs. No two threads at once.
+  // Written by the stage of the recovery system (the slow chain) and read by that same
+  // stage, which ends the run; then by run(), once no chain runs. No two threads at once.
   std::optional<ReconfigureRequest> pending_reconfigure_;
 
-  // Leaves a reconfiguration to be applied between cycles, without ending the loops.
+  // Leaves a reconfiguration to be applied between cycles, without ending the chains.
   void ask_reconfigure(ReconfigureRequest request);
   // Between cycles: applies the pending one if EasyNav is active; if not, it waits until it is.
   void apply_pending_reconfigure();
   // Whether every node and parameter of `changes` exists; says which does not.
   bool are_known(const std::vector<ParameterChange> & changes, const std::string & reason);
 
-  // What a loop cannot change while it runs, and its values in the run in progress.
+  // What a chain cannot change while it runs, and its values in the run in progress.
   using FixedParameters = std::map<std::string, crom::ParamValue>;
   FixedParameters fixed_parameters();
   bool check_fixed_parameters();

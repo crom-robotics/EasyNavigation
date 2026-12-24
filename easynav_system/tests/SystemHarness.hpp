@@ -76,8 +76,8 @@ enum class Plugins
   TEST,   ///< Those of TestPlugins.cpp: they do what the test asks, and say what they found.
 };
 
-/// The command line of EasyNav with a plugin of each kind (named "dummy"), its three loops
-/// at 100 Hz without asking for real time, and these parameters of single nodes
+/// The command line of EasyNav with a plugin of each kind (named "dummy"), its chains and
+/// activities at 100 Hz without asking for real time, and these parameters of single nodes
 /// ("node:name:=value").
 inline std::vector<std::string> arguments(
   const std::vector<std::string> & of_nodes = {}, Plugins plugins = Plugins::DUMMY)

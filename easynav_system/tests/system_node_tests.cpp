@@ -55,7 +55,7 @@ protected:
     easynav::RobotGeometryRegistry::getInstance()->set_geometry(easynav::RobotGeometry{});
   }
 
-  // EasyNav with the dummy plugin of every kind, and loops slow enough to count their
+  // EasyNav with the dummy plugin of every kind, and chains slow enough to count their
   // cycles: the three at 100 per second, without asking for real time.
   static Parameters dummies()
   {
@@ -109,7 +109,7 @@ TEST_F(SystemNodeTest, LaunchedInANamespaceAllOfItGoesThere)
   {
     EXPECT_EQ(node->node_namespace(), "/robot1") << node->name();
   }
-  // The navigation state as text, at the rate of the slow loop: told in a short run.
+  // The navigation state as text, at the rate of the slow chain: told in a short run.
   crom::Component outside("outside", "/", Parameters().arguments());
   auto mine = outside.connect_in<crom::std_msgs::msg::String>("/robot1/easynav_navstate");
   auto root = outside.connect_in<crom::std_msgs::msg::String>("/easynav_navstate");
@@ -272,7 +272,7 @@ TEST_F(SystemNodeTest, ItRunsItsActivitiesAndChainsWithEveryStepAtItsRate)
   SystemNode system(with_rates);
   auto seen = system.nav_state().view("test");
   easynav::testing::LogCapture log;
-  // 100 cycles of the loop that is not real-time: one second.
+  // 100 cycles of the chain that is not real-time: one second.
   const auto result = system.run(100);
   EXPECT_TRUE(result.ok) << result.reason;
   EXPECT_EQ(result.reason, "");
@@ -285,7 +285,7 @@ TEST_F(SystemNodeTest, ItRunsItsActivitiesAndChainsWithEveryStepAtItsRate)
   EXPECT_NEAR(static_cast<double>(result.sense.steps), 100.0, 3.0);
 
   // The slow chain ran next to them for the same second: localizer, maps, the watch of the
-  // goals (in every cycle of the loop), planner, recovery, and the navigation state as text
+  // goals (in every cycle of the chain), planner, recovery, and the navigation state as text
   // (5 Hz by default).
   ASSERT_EQ(result.slow.stages.size(), 6u);
   const auto & slow = result.slow.stages;
@@ -314,7 +314,7 @@ TEST_F(SystemNodeTest, ItRunsItsActivitiesAndChainsWithEveryStepAtItsRate)
   EXPECT_EQ(rt[3].held, 0u) << "it is the node that decides, looking at the navigation state";
   EXPECT_EQ(log.count({"The controller does not compute: it has no robot pose"}), 1u);
   EXPECT_FALSE(st::look(seen).has("cmd_vel.proposal.controller")) << "nothing was proposed";
-  // The recovery system and the command, in every cycle of the loop: nothing to configure.
+  // The recovery system and the command, in every cycle of the chain: nothing to configure.
   EXPECT_NEAR(static_cast<double>(rt[4].steps), static_cast<double>(rt[1].steps), 2.0);
   EXPECT_NEAR(static_cast<double>(rt[5].steps), static_cast<double>(rt[1].steps), 2.0);
   EXPECT_FALSE(result.rt.whole.realtime.has_value()) << "it was not asked for";

@@ -97,7 +97,20 @@ SystemNode::SystemNode(const NodeArguments & arguments)
   const auto follow = [this](auto & node) {
       node.follow(*this, [&node](crom::Transition t) {return node.on_transition(t);});
     };
-  follow(*sensors_node_);
+  // The inputs of the sensors exist while they are configured: the trigger of their data
+  // watches them then, and nothing before they go (CROM D-162).
+  sensors_node_->follow(
+    *this, [this](crom::Transition t) {
+      // Before the chains are made there is no trigger yet: it takes the inputs there are.
+      if (sensor_data_ && (t == crom::Transition::Cleanup || t == crom::Transition::Shutdown)) {
+        sensor_data_.watch(crom::Inputs());
+      }
+      const bool done = sensors_node_->on_transition(t);
+      if (sensor_data_ && done && t == crom::Transition::Configure) {
+        sensor_data_.watch(sensors_node_->inputs());
+      }
+      return done;
+    });
   follow(*maps_manager_node_);
   follow(*localizer_node_);
   follow(*planner_node_);
@@ -429,12 +442,11 @@ SystemNode::add_rt_steps(crom::Activity & rt)
     .raises(perceptions_);
   // New data of a sensor wakes the chain for them at once, also between its cycles (CROM
   // D-156): from a reading to the command that reacts to it no longer waits for the next
-  // cycle. As many times for data as the chain has cycles, besides those of the clock.
-  const auto topics = sensors.input_topics();
-  if (!topics.empty() && topics.size() <= crom::kMostTopics) {
-    sensor_data_ = rt.trigger("sensor_data", topics);
-    sense.on(sensor_data_);
-  }
+  // cycle. As many times for data as the chain has cycles, besides those of the clock. On
+  // the inputs of the sensors, whatever topics they read (D-162): those there are now, and
+  // those of each new configuration (see the constructor).
+  sensor_data_ = rt.trigger_on_ports("sensor_data", sensors.inputs());
+  sense.on(sensor_data_);
 
   rt.add(localizer, *this, &SystemNode::locate_rt)
   .cycle(kRealTimeCycle)

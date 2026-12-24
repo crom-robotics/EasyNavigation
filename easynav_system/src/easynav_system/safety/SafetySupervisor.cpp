@@ -62,7 +62,7 @@ constexpr std::size_t kPoseMessageSize = 160;
 constexpr std::size_t kRtMessageSize = 200;
 constexpr std::size_t kChannelMessageSize = 200;
 constexpr std::size_t kDeviceNameSize = 64;
-// The stage of a heartbeat that is off (Hz): slower than any loop.
+// The stage of a heartbeat that is off (Hz): slower than any chain.
 constexpr double kIdleRate = 0.001;
 
 std::chrono::nanoseconds nanoseconds(double seconds)
@@ -618,7 +618,7 @@ SafetySupervisor::on_rt_loop_ended(NavState & nav_state, const crom::RunReport &
   if (!stopped) {
     return "";
   }
-  // The heartbeat ends with the loop: the last one says why.
+  // The heartbeat ends with the chain: the last one says why.
   late_cycles_ = rt.deadline_misses;
   too_many_late_since_beat_ = true;
   if (node_ != nullptr) {

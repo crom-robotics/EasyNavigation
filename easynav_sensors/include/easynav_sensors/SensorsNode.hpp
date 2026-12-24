@@ -94,10 +94,9 @@ public:
   /// NavState), or nullptr if no such sensor is configured.
   [[nodiscard]] std::shared_ptr<PerceptionBase> get_perception(const std::string & sensor);
 
-  /// @brief The topics of its sensors, as the configuration names them, each once: what the
-  /// system wakes the sensors for when new data comes (CROM D-156). Read from the parameters,
-  /// so it is known before the node is configured.
-  [[nodiscard]] std::vector<std::string> input_topics();
+  /// @brief The inputs of its sensors, once configured (none before): what the system wakes
+  /// the sensors for when new data comes, whatever topics they read (CROM D-162).
+  [[nodiscard]] crom::Inputs inputs();
 
 protected:
   bool on_configure();

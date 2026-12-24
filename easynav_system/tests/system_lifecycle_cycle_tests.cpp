@@ -129,7 +129,7 @@ TEST_F(SystemLifecycleCycleTest, AllPrimaryTransitionsRepeatedly)
   ASSERT_TRUE(easynav::make_transition(system, Transition::Configure));
   ASSERT_TRUE(easynav::make_transition(system, Transition::Activate));
 
-  // After all of it, its three loops run as the first time.
+  // After all of it, its chains and activities run as the first time.
   const auto result = system.run(50);
   EXPECT_TRUE(result.ok) << result.reason;
   EXPECT_EQ(result.supervise.steps, 50u);
