@@ -154,9 +154,9 @@ public:
     /// real-time one; the fast one (supervision, sensors, goals); the slow one (localizer,
     /// maps, the watch of the goals, planner, recovery, the navigation state as text), so
     /// that heavy work never delays the fast one.
-    crom::SequenceReport rt;
-    crom::SequenceReport nort;
-    crom::SequenceReport slow;
+    crom::ChainReport rt;
+    crom::ChainReport nort;
+    crom::ChainReport slow;
   };
 
   /// @param arguments The command line every component of EasyNav takes its parameters

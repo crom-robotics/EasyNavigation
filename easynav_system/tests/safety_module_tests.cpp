@@ -984,7 +984,7 @@ struct Plc
 // Runs `step` as a stage of a real-time loop of `hz`, every `period`, for `cycles` cycles
 // of the loop: as SystemNode runs the heartbeat.
 template<typename Step>
-crom::SequenceReport in_a_loop(
+crom::ChainReport in_a_loop(
   crom::Component & node, double hz, std::uint64_t cycles, std::chrono::nanoseconds period,
   Step && step)
 {
