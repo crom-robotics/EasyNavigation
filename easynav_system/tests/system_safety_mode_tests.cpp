@@ -286,7 +286,7 @@ TEST_F(SystemSafetyModeTest, SafetyModeDoesNotRunWithoutRealTimeScheduling)
     log.count({"Invalid parameter: safety.mode requires real-time scheduling"}, "ERROR");
   EXPECT_FALSE(result.ok);
   EXPECT_EQ(result.reason, "Unable to configure EasyNav");
-  EXPECT_EQ(result.nort.whole.steps, 0u) << "no cycle ran";
+  EXPECT_EQ(result.supervise.steps, 0u) << "no cycle ran";
   EXPECT_EQ(told, 1u);
 }
 
@@ -310,10 +310,10 @@ TEST_F(SystemSafetyModeTest, LockMemoryThatCannotBeDoneDoesNotStart)
   }
   EXPECT_FALSE(asked.ok) << "in any mode";
   EXPECT_EQ(asked.reason, "Unable to configure EasyNav");
-  EXPECT_EQ(asked.nort.whole.steps, 0u);
+  EXPECT_EQ(asked.supervise.steps, 0u);
   EXPECT_EQ(told, 1u);
   EXPECT_TRUE(unasked.ok) << unasked.reason;
-  EXPECT_EQ(unasked.nort.whole.steps, 5u);
+  EXPECT_EQ(unasked.supervise.steps, 5u);
 }
 
 TEST_F(SystemSafetyModeTest, SafetyModeRejectsReconfigurationRequests)

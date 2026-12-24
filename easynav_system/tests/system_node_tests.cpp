@@ -232,7 +232,7 @@ TEST_F(SystemNodeTest, ParametersThatMakeNoSenseAreAllToldAndNothingRuns)
     const auto result = system.run(5);
     EXPECT_FALSE(result.ok) << item.told;
     EXPECT_EQ(result.reason, "Invalid parameters") << item.told;
-    EXPECT_EQ(result.nort.whole.steps, 0u) << item.told;
+    EXPECT_EQ(result.supervise.steps, 0u) << item.told;
     EXPECT_GE(log.count({item.told}, "ERROR"), 1u) << item.told;
   }
 }
@@ -258,7 +258,7 @@ TEST_F(SystemNodeTest, AStageCannotRunMoreOftenThanItsLoop)
     log.count({"controller_node", "rt_freq = 150.0 Hz: above rt_freq = 100.0 Hz"}, "ERROR"), 1u);
 }
 
-TEST_F(SystemNodeTest, ItRunsItsThreeLoopsWithEveryStageAtItsRate)
+TEST_F(SystemNodeTest, ItRunsItsActivitiesAndChainsWithEveryStepAtItsRate)
 {
   auto with_rates = arguments();
   for (const std::string override : {"planner_node:dummy.freq:=10.0",
@@ -277,17 +277,14 @@ TEST_F(SystemNodeTest, ItRunsItsThreeLoopsWithEveryStageAtItsRate)
   EXPECT_TRUE(result.ok) << result.reason;
   EXPECT_EQ(result.reason, "");
 
-  // The fast loop: system, sensors and goals.
-  ASSERT_EQ(result.nort.stages.size(), 3u);
-  EXPECT_EQ(result.nort.whole.steps, 100u);
-  const auto & nort = result.nort.stages;
-  // The first cycle is the one that configures and activates: the system runs in all of
-  // them, and those that follow it from the next one.
-  EXPECT_EQ(nort[0].steps, 100u);
-  EXPECT_NEAR(static_cast<double>(nort[1].steps), 100.0, 2.0);
-  EXPECT_NEAR(static_cast<double>(nort[2].steps), 100.0, 2.0);
+  // The activities at freq, each in its thread: the supervision ends the run after its 100
+  // cycles; the goals and the sensors ran next to it, as often.
+  EXPECT_EQ(result.supervise.steps, 100u);
+  EXPECT_EQ(result.supervise.stop, crom::Stop::MaxCycles);
+  EXPECT_NEAR(static_cast<double>(result.goals.steps), 100.0, 3.0);
+  EXPECT_NEAR(static_cast<double>(result.sense.steps), 100.0, 3.0);
 
-  // The slow loop ran next to it for the same second: localizer, maps, the watch of the
+  // The slow chain ran next to them for the same second: localizer, maps, the watch of the
   // goals (in every cycle of the loop), planner, recovery, and the navigation state as text
   // (5 Hz by default).
   ASSERT_EQ(result.slow.stages.size(), 6u);
@@ -302,7 +299,7 @@ TEST_F(SystemNodeTest, ItRunsItsThreeLoopsWithEveryStageAtItsRate)
   EXPECT_NEAR(static_cast<double>(slow[4].steps), 10.0 * slow_seconds, 3.0);
   EXPECT_NEAR(static_cast<double>(slow[5].steps), 5.0 * slow_seconds, 2.0);
 
-  // The real-time loop ran next to it for the same second: safety, sensors, localizer,
+  // The real-time chain ran next to them for the same second: safety, sensors, localizer,
   // controller, recovery, command, heartbeat (which is off: its stage hardly runs).
   ASSERT_EQ(result.rt.stages.size(), 7u);
   const auto & rt = result.rt.stages;
@@ -543,7 +540,7 @@ TEST_F(SystemNodeTest, AShutdownRequestedByTheRecoverySystemEndsItWithItsReason)
   EXPECT_FALSE(result.ok);
   EXPECT_EQ(result.reason, "the map is gone") << "the first reason is the one kept";
   EXPECT_TRUE(system.is_shutdown_requested());
-  EXPECT_GT(result.nort.stages[0].steps, 2u);
+  EXPECT_GT(result.supervise.steps, 2u);
   EXPECT_EQ(system.state(), State::Finalized);
 }
 

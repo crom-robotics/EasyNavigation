@@ -147,6 +147,14 @@ public:
    */
   void update(crom::Cycle & cycle, NavState & nav_state);
 
+  /// @brief Its outputs, which the activity that runs update() names (CROM D-161: in a
+  /// component with several activities, the one that writes an output owns it).
+  crom::Out<crom::easynav_interfaces::msg::NavigationControl> & control_output()
+  {
+    return control_out_;
+  }
+  crom::Out<crom::easynav_interfaces::msg::GoalManagerInfo> & info_output() {return info_out_;}
+
   /// @brief (Re)reads the parameters (on every configure: the GoalManager outlives cleanup)
   /// and leaves the tolerances in the NavState.
   void read_parameters(NavState & nav_state);

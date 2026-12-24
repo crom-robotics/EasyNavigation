@@ -339,12 +339,12 @@ SystemNode::check_system_parameters()
 bool
 SystemNode::check_heartbeat_rate()
 {
-  // The heartbeat comes from the real-time loop: no more often than its cycles.
+  // The heartbeat comes from the real-time chain: no more often than its cycles.
   const auto heartbeat = safety_.heartbeat_period();
   if (heartbeat && *heartbeat < crom::Schedule::hz(rt_freq_).period()) {
     error(
       "Invalid parameter: safety.heartbeat.period = %f s: shorter than the period of "
-      "rt_freq = %.1f Hz, the loop that publishes it",
+      "rt_freq = %.1f Hz, the chain that publishes it",
       std::chrono::duration<double>(*heartbeat).count(), rt_freq_);
     return false;
   }
@@ -352,30 +352,30 @@ SystemNode::check_heartbeat_rate()
 }
 
 bool
-SystemNode::check_stage_rates()
+SystemNode::check_step_rates()
 {
   bool valid = true;
-  // The loop that runs a stage: rt_freq, or slow_freq for the slow one.
+  // The chain that runs a step: rt_freq, or slow_freq for the slow one.
   auto check = [&](const char * node, const char * which, double rate, bool realtime) {
-      const double loop = realtime ? rt_freq_ : slow_freq_;
+      const double chain = realtime ? rt_freq_ : slow_freq_;
       // (A rate that is no number at all is told by the plugin that reads it.)
-      if (std::isfinite(rate) && rate > loop) {
+      if (std::isfinite(rate) && rate > chain) {
         error(
           "Invalid parameter: %s runs its plugin at %s = %.1f Hz: above %s = %.1f Hz, the "
-          "loop that runs it", node, which, rate, realtime ? "rt_freq" : "slow_freq", loop);
+          "chain that runs it", node, which, rate, realtime ? "rt_freq" : "slow_freq", chain);
         valid = false;
       }
     };
   check("localizer_node", "rt_freq", localizer_node_->get_rt_frequency(), true);
   check("controller_node", "rt_freq", controller_node_->get_rt_frequency(), true);
   // The most often a plugin runs for new data: no less than its own rate, no more than its
-  // loop (0: no limit but the loop).
+  // chain (0: no limit but the chain).
   auto check_most = [&](const char * node, double most, double rate) {
       if (most == 0.0) {return;}
       if (!std::isfinite(most) || most < rate || most > rt_freq_) {
         error(
           "Invalid parameter: %s runs its plugin at most rt_max_freq = %.1f Hz: it must be "
-          "between its rt_freq = %.1f Hz and rt_freq = %.1f Hz of the loop that runs it (0: no "
+          "between its rt_freq = %.1f Hz and rt_freq = %.1f Hz of the chain that runs it (0: no "
           "limit)", node, most, rate, rt_freq_);
         valid = false;
       }
@@ -403,49 +403,49 @@ SystemNode::supervise(crom::Cycle & cycle)
 }
 
 void
-SystemNode::add_rt_stages(crom::Activity & rt)
+SystemNode::add_rt_steps(crom::Activity & rt)
 {
   auto & sensors = *sensors_node_;
   auto & localizer = *localizer_node_;
   auto & controller = *controller_node_;
   auto & recovery = *recovery_node_;
   // The rates are part of the configuration: CROM asks for them each time EasyNav is
-  // activated. A plugin that gives no limit runs for new data as often as the loop.
+  // activated. A plugin that gives no limit runs for new data as often as the chain.
   const auto most = [this](double rate) {return rate > 0.0 ? rate : rt_freq_;};
 
-  // Every stage has its rate. Besides it, new data makes what follows run at once, in the
+  // Every step has its rate. Besides it, new data makes what follows run at once, in the
   // same cycle: the sensors say "perceptions", the localizer says "pose".
   perceptions_ = rt.trigger("perceptions");
   pose_ = rt.trigger("pose");
 
   // Safety first: what it finds (a protective stop of the safety channel, a robot pose too
-  // old to move with) holds for the whole cycle. Nothing it waits for ever holds this stage.
+  // old to move with) holds for the whole cycle. Nothing it waits for ever holds this step.
   rt.add(*this, &SystemNode::check_safety_rt)
   .cycle(kSafetyCycle);
 
-  // The stages of the sensors and the localizer are theirs; what they raise is told here.
+  // The steps of the sensors and the localizer are theirs; what they raise is told here.
   auto & sense = rt.add(sensors, *this, &SystemNode::sense_rt)
     .cycle(kRealTimeCycle)
-    .raises(*perceptions_);
-  // New data of a sensor wakes the loop for them at once, also between its cycles (CROM D-156):
-  // from a reading to the command that reacts to it no longer waits for the next cycle. As
-  // many times for data as the loop has cycles, besides those of the clock.
+    .raises(perceptions_);
+  // New data of a sensor wakes the chain for them at once, also between its cycles (CROM
+  // D-156): from a reading to the command that reacts to it no longer waits for the next
+  // cycle. As many times for data as the chain has cycles, besides those of the clock.
   const auto topics = sensors.input_topics();
   if (!topics.empty() && topics.size() <= crom::kMostTopics) {
     sensor_data_ = rt.trigger("sensor_data", topics);
-    sense.on(*sensor_data_);
+    sense.on(sensor_data_);
   }
 
   rt.add(localizer, *this, &SystemNode::locate_rt)
   .cycle(kRealTimeCycle)
   .hz([&localizer] {return localizer.get_rt_frequency();})
-  .on(*perceptions_).at_most([&localizer, most] {return most(localizer.get_rt_max_frequency());})
-  .raises(*pose_);
+  .on(perceptions_).at_most([&localizer, most] {return most(localizer.get_rt_max_frequency());})
+  .raises(pose_);
 
   rt.add(controller, &ControllerNode::cycle_rt)
   .cycle(kRealTimeCycle)
   .hz([&controller] {return controller.get_rt_frequency();})
-  .on(*perceptions_).on(*pose_)
+  .on(perceptions_).on(pose_)
   .at_most([&controller, most] {return most(controller.get_rt_max_frequency());});
 
   // The recovery system may take over or override the command before it is published: in
@@ -457,27 +457,33 @@ SystemNode::add_rt_stages(crom::Activity & rt)
   rt.add(controller, &ControllerNode::publish_cmd_vel_rt)
   .cycle(ControllerNode::kCommandCycle);
 
-  // The heartbeat is of this loop: if its cycles stop, so does the heartbeat.
+  // The heartbeat is of this chain: if its cycles stop, so does the heartbeat.
   rt.add(*this, &SystemNode::beat_rt)
   .cycle(kHeartbeatCycle)
   .hz([this] {return safety_.heartbeat_rate();});
 }
 
 void
-SystemNode::add_main_stages(crom::Activity & main)
+SystemNode::add_activities(std::optional<std::uint64_t> max_cycles)
 {
-  main.add(*this, &SystemNode::supervise)
-  .cycle(kSuperviseCycle);
-
-  main.add(*sensors_node_, &SensorsNode::cycle);
-
-  // The receiver of the aborts is this stage's: the mission is touched only here.
-  main.add(*this, crom::Inputs(*abort_receiver_), &SystemNode::follow_goals)
-  .cycle(kGoalsCycle);
+  // The work at freq that needs no order: each an activity of its node, in its thread.
+  auto supervision = crom::hz(freq_);
+  if (max_cycles) {
+    supervision.max_cycles(*max_cycles);
+  }
+  activity(kSuperviseCycle, supervision, &SystemNode::supervise);
+  // The receiver of the aborts and the outputs of the goals are this activity's: the mission
+  // is touched only here.
+  activity(
+    kGoalsCycle,
+    crom::hz(freq_).inputs(*abort_receiver_)
+    .outputs(goal_manager_->control_output(), goal_manager_->info_output()),
+    &SystemNode::follow_goals);
+  sensors_node_->activity(kSenseCycle, crom::hz(freq_), &SensorsNode::cycle);
 }
 
 void
-SystemNode::add_slow_stages(crom::Activity & slow)
+SystemNode::add_slow_steps(crom::Activity & slow)
 {
   auto & localizer = *localizer_node_;
   auto & maps = *maps_manager_node_;
@@ -494,11 +500,11 @@ SystemNode::add_slow_stages(crom::Activity & slow)
   goals_ = slow.trigger("goals");
   slow.add(*this, &SystemNode::watch_goals)
   .cycle(kGoalsWatchCycle)
-  .raises(*goals_);
+  .raises(goals_);
 
   slow.add(planner, &PlannerNode::cycle)
   .hz([&planner] {return planner.get_frequency();})
-  .on(*goals_);
+  .on(goals_);
 
   // Last: the recovery system diagnoses what the cycle above just produced.
   slow.add(recovery, &RecoveryManagerNode::cycle)
@@ -514,7 +520,7 @@ void
 SystemNode::sense_rt(crom::Cycle & cycle)
 {
   if (sensors_node_->cycle_rt(cycle)) {
-    perceptions_->raise();
+    perceptions_.raise();
   }
 }
 
@@ -522,7 +528,7 @@ void
 SystemNode::locate_rt(crom::Cycle & cycle)
 {
   localizer_node_->cycle_rt(cycle);
-  pose_->raise();
+  pose_.raise();
 }
 
 void
@@ -545,7 +551,7 @@ SystemNode::watch_goals(crom::Cycle &)
 {
   if (const auto changes = watched_.changes("goals"); changes != goals_seen_) {
     goals_seen_ = changes;
-    goals_->raise();
+    goals_.raise();
   }
 }
 
@@ -587,7 +593,7 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
 
   // Before anything runs: what is wrong in the configuration is told, all of it.
   const bool parameters_valid = check_system_parameters();
-  if (!parameters_valid || !check_stage_rates()) {
+  if (!parameters_valid || !check_step_rates()) {
     result.ok = false;
     result.reason = "Invalid parameters";
     return result;
@@ -633,34 +639,34 @@ SystemNode::run(std::optional<std::uint64_t> max_cycles)
     return result;
   }
 
-  // The loops run until something ends them; a reconfiguration does not (see
+  // It runs until something ends it; a reconfiguration does not (see
   // ask_reconfigure()). Not at all if the program was already asked to stop (Ctrl-C).
   std::string failure;
   if (crom::ok()) {
     fixed_while_running_ = fixed_parameters();
-    run_loops(max_cycles, realtime, result, failure);
+    run_once(max_cycles, realtime, result, failure);
     fixed_while_running_.reset();
   }
   // A request nobody applied is not left for a later run.
   pending_reconfigure_.reset();
 
-  // However the loops ended, the robot is left stopped: the controller brakes it when it
+  // However the run ended, the robot is left stopped: the controller brakes it when it
   // is shut down.
   if (state() != crom::State::Finalized) {
     make_transition(*this, crom::Transition::Shutdown);
   }
 
   if (result.rt.whole.realtime) {
-    info("The real-time loop ran with priority %d", *result.rt.whole.realtime);
+    info("The real-time chain ran with priority %d", *result.rt.whole.realtime);
   } else if (realtime && failure.empty()) {
     warn(
-      "The real-time loop ran without real-time scheduling: the system does not allow it "
+      "The real-time chain ran without real-time scheduling: the system does not allow it "
       "(ulimit -r, ulimit -l)");
   }
   if (result.rt.whole.allocations > 0) {
     // The first cycles make what the others use: a few are always there.
     info(
-      "The real-time loop allocated memory %" PRIu64 " times in %" PRIu64 " cycles",
+      "The real-time chain allocated memory %" PRIu64 " times in %" PRIu64 " cycles",
       result.rt.whole.allocations, result.rt.whole.steps);
   }
   if (failure.empty() && is_shutdown_requested()) {
@@ -700,20 +706,19 @@ SystemNode::make_abort_mailbox()
 }
 
 void
-SystemNode::run_loops(
+SystemNode::run_once(
   std::optional<std::uint64_t> max_cycles, bool realtime, Result & result, std::string & failure)
 {
-  // Its ends are of these loops: a run after this one makes others.
+  // Its ends are of this run: a run after this one makes others.
   make_abort_mailbox();
-  // Three chains (activities of several steps), each in a thread CROM makes; nobody here
-  // writes a thread (D-87). When one ends, the others end with it.
+  // The real-time chain: its steps in a fixed order, each at its rate, in real time.
   auto rt_schedule = crom::Schedule::hz(rt_freq_);
   if (realtime) {
     // In safety mode, real time or nothing runs.
     rt_schedule.realtime(
       safety_.is_safety_mode() ? crom::Realtime::Required : crom::Realtime::IfPermitted);
   }
-  // A stage held for want of fresh data is never silent: which input, and since when.
+  // A step held for want of fresh data is never silent: which input, and since when.
   rt_schedule.on_stale(crom::Miss::Warn, 15);
   // A cycle that takes too long is late: CROM counts it and says it. In safety mode, too
   // many late ones end the run, and EasyNav with it.
@@ -727,27 +732,26 @@ SystemNode::run_loops(
   // whatever made it so, never an allocation that kept the deadline.
   rt_schedule.on_alloc(crom::Miss::Warn);
   crom::Activity rt("rt", rt_schedule);
-  add_rt_stages(rt);
-  auto main_schedule = crom::Schedule::hz(freq_);
-  if (max_cycles) {
-    main_schedule.max_cycles(*max_cycles);
-  }
-  crom::Activity main("main", main_schedule);
-  add_main_stages(main);
-  // The slow work in a chain of its own: it never delays the others.
-  crom::Activity slow("slow", crom::Schedule::hz(slow_freq_));
-  add_slow_stages(slow);
+  add_rt_steps(rt);
+  // The slow work in a chain of its own: it never delays the rest.
+  crom::Activity slow("slow", crom::hz(slow_freq_));
+  add_slow_steps(slow);
 
   try {
-    // This thread drives the life cycle, asked from outside from here on (`crom lifecycle
-    // set`): no step of any loop is in progress while a transition is made, and a loop in
-    // real time never waits for one.
-    const auto reports = crom::run(*this, rt, main, slow);
+    // The activities of this node and of the sensors, and the two chains, each in a thread
+    // CROM makes; nobody here writes a thread (D-87, D-161). When one ends, all end. This
+    // thread drives the life cycle of EasyNav, asked from outside from here on (`crom
+    // lifecycle set`): no step is in progress while a transition is made, and the real-time
+    // chain never waits for one.
+    add_activities(max_cycles);
+    const auto reports = crom::run(*this, *sensors_node_, rt, slow);
+    result.supervise = reports.activities[0];
+    result.goals = reports.activities[1];
+    result.sense = reports.activities[2];
     result.rt = reports.chains[0];
-    result.nort = reports.chains[1];
-    result.slow = reports.chains[2];
-    // What CROM counted of the real-time loop: late cycles that ended the run end EasyNav.
-    // No loop runs now: the view and the diagnostics of the safety stage are free.
+    result.slow = reports.chains[1];
+    // What CROM counted of the real-time chain: late cycles that ended the run end EasyNav.
+    // Nothing runs now: the view and the diagnostics of the safety step are free.
     failure = safety_.on_rt_loop_ended(nav_state_.begin_rt(), result.rt.whole);
     if (const auto * status = safety_.rt_status(); status != nullptr && diagnostics_) {
       diagnostics_->report(*status);
@@ -773,8 +777,8 @@ SystemNode::get_shutdown_reason() const
 void
 SystemNode::abort_mission(const std::string & reason)
 {
-  // Asked from the loop of the recovery system (slow or real time): sent to the goals
-  // stage, the only one that touches the mission. Never waits.
+  // Asked from a chain of the recovery system (slow or real time): sent to the goals
+  // activity, the only one that touches the mission. Never waits.
   crom::std_msgs::msg::String message;
   message.data = reason;
   if (!abort_sender_ || !abort_sender_->send(message)) {
@@ -864,7 +868,7 @@ SystemNode::ask_reconfigure(ReconfigureRequest request)
   if (asked) {
     return;
   }
-  // Done by CROM between cycles, with no step in progress and every loop in its place: what
+  // Done by CROM between cycles, with no step in progress and every chain in its place: what
   // is asked from outside meanwhile (a shutdown) waits for it.
   when_quiet([this] {apply_pending_reconfigure();});
 }
@@ -913,7 +917,7 @@ SystemNode::are_known(const std::vector<ParameterChange> & changes, const std::s
 SystemNode::FixedParameters
 SystemNode::fixed_parameters()
 {
-  // The rate and the deadline of a loop, and whether it runs in real time, are CROM's to
+  // The rate and the deadline of a chain, and whether it runs in real time, are CROM's to
   // keep for as long as it runs.
   static const std::vector<std::string> names {
     "rt_freq", "freq", "slow_freq", "use_real_time", "safety.mode", "safety.lock_memory",
@@ -1041,7 +1045,7 @@ SystemNode::apply_reconfigure(ReconfigureRequest request)
       original_parameters_.emplace(value.node + "/" + value.setting.name(), value);
     }
   }
-  // No step is in progress: the view of the goals stage is free, and what it says is this
+  // No step is in progress: the view of the goals activity is free, and what it says is this
   // node's.
   nav_state_.begin().set(kReconfiguredKey, get_reconfigured_parameters());
   return true;
@@ -1075,7 +1079,7 @@ SystemNode::restart_with(const std::vector<ParameterChange> & changes)
   // Up again, all of EasyNav or nothing; its rates are checked as when it starts.
   try {
     return all_set && check_system_parameters() &&
-           make_transition(*this, crom::Transition::Configure) && check_stage_rates() &&
+           make_transition(*this, crom::Transition::Configure) && check_step_rates() &&
            make_transition(*this, crom::Transition::Activate);
   } catch (const std::exception & e) {
     error("EasyNav could not be configured again: %s", e.what());

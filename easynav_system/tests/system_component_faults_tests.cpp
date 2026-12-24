@@ -582,7 +582,7 @@ TEST_P(SlowLoopHangTest, TheOtherLoopsGoOnAndTheRobotKeepsBeingCommanded)
   EXPECT_GE(hung.steps, 2u);
   EXPECT_GE(hung.max_step, 500ms);
   EXPECT_LT(result.rt.whole.max_step, 250ms) << "no real-time cycle waited for it";
-  EXPECT_LT(result.nort.whole.max_step, 250ms) << "nor one of the main loop";
+  EXPECT_LT(result.supervise.max_step, 250ms) << "nor one of the supervision";
   EXPECT_GT(result.rt.whole.steps, 10u * hung.steps);
   EXPECT_GT(result.rt.stages.at(kControllerStage).steps, 5u * hung.steps);
 }

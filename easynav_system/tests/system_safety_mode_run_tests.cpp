@@ -159,7 +159,7 @@ TEST_F(SystemSafetyModeRunTest, SafetyModeRunsInRealTime)
   system.set_system_check(fits());
   const auto result = system.run(20);
   EXPECT_TRUE(result.ok) << result.reason;
-  EXPECT_EQ(result.nort.whole.steps, 20u);
+  EXPECT_EQ(result.supervise.steps, 20u);
   EXPECT_TRUE(result.rt.whole.realtime.has_value()) << "required, not just tried";
 }
 

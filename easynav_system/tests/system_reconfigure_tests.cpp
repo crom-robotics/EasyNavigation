@@ -119,7 +119,7 @@ TEST_F(SystemReconfigureTest, NothingIsChangedUnlessARecoverySystemAsks)
   easynav::testing::LogCapture log;
   const auto result = system.run(40);
   EXPECT_TRUE(result.ok) << result.reason;
-  EXPECT_EQ(result.nort.whole.steps, 40u);
+  EXPECT_EQ(result.supervise.steps, 40u);
   EXPECT_DOUBLE_EQ(speed_of(system), 1.0);
   EXPECT_TRUE(system.get_reconfigured_parameters().empty());
   EXPECT_FALSE(system.is_reconfigure_pending());
@@ -142,7 +142,7 @@ TEST_F(SystemReconfigureTest, AParameterAskedForIsSetAndEasyNavRunsOnWithIt)
     << "once: the new recovery manager sees it is already changed";
   EXPECT_FALSE(system.is_reconfigure_pending());
   // The same loops ran before and after it, up to the cycles they were given.
-  EXPECT_EQ(result.nort.whole.steps, 80u);
+  EXPECT_EQ(result.supervise.steps, 80u);
   // The recovery system was made again: its count started afresh.
   const auto manager = std::dynamic_pointer_cast<easynav::DummyRecoveryManager>(
     system.recovery_node().get_recovery_manager());
@@ -179,7 +179,7 @@ TEST_F(SystemReconfigureTest, WhatALoopKeepsWhileItRunsIsRefusedAndEasyNavGoesOn
       1u) << name;
     EXPECT_EQ(log.count({"Reconfiguring EasyNav"}, "WARN"), 0u) << name << ": undisturbed";
     EXPECT_TRUE(system.get_reconfigured_parameters().empty()) << name;
-    EXPECT_EQ(result.nort.whole.steps, 80u) << name;
+    EXPECT_EQ(result.supervise.steps, 80u) << name;
   }
 }
 
@@ -308,7 +308,7 @@ TEST_F(SystemReconfigureTest, ARequestForANodeThatIsNotOfEasyNavChangesNothing)
   EXPECT_FALSE(system.is_reconfigure_pending());
   const auto result = system.run(20);
   EXPECT_TRUE(result.ok) << result.reason;
-  EXPECT_EQ(result.nort.whole.steps, 20u) << "EasyNav was never taken down";
+  EXPECT_EQ(result.supervise.steps, 20u) << "EasyNav was never taken down";
   EXPECT_DOUBLE_EQ(speed_of(system), 1.0) << "all or nothing";
   EXPECT_TRUE(system.get_reconfigured_parameters().empty());
   EXPECT_TRUE(told_changed(system).empty());
@@ -443,7 +443,7 @@ TEST_F(SystemReconfigureTest, AValueEasyNavCannotBeConfiguredWithIsUndone)
   EXPECT_DOUBLE_EQ(speed_of(system), 1.0) << "running again with what it had";
   EXPECT_TRUE(system.get_reconfigured_parameters().empty());
   EXPECT_EQ(log.count({"Reconfiguration failed, restoring the previous values"}, "ERROR"), 1u);
-  EXPECT_GT(result.nort.whole.steps, 0u) << "and it ran on after that";
+  EXPECT_GT(result.supervise.steps, 0u) << "and it ran on after that";
 }
 
 TEST_F(SystemReconfigureTest, ARateThatDoesNotFitItsLoopIsUndoneToo)

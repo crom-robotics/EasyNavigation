@@ -944,7 +944,7 @@ TEST_F(NavStateTextTest, ARateItCannotHaveIsRefusedBeforeAnythingRuns)
     const auto result = system.run(5);
     EXPECT_FALSE(result.ok) << wrong;
     EXPECT_EQ(result.reason, "Invalid parameters") << wrong;
-    EXPECT_EQ(result.nort.whole.steps, 0u) << wrong;
+    EXPECT_EQ(result.supervise.steps, 0u) << wrong;
     EXPECT_EQ(log.count({"Invalid parameter", "nav_state_freq"}, "ERROR"), 1u) << wrong;
     EXPECT_EQ(system.state(), State::Unconfigured) << "nothing was even configured";
   }

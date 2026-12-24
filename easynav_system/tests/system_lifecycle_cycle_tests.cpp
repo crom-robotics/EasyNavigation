@@ -132,7 +132,7 @@ TEST_F(SystemLifecycleCycleTest, AllPrimaryTransitionsRepeatedly)
   // After all of it, its three loops run as the first time.
   const auto result = system.run(50);
   EXPECT_TRUE(result.ok) << result.reason;
-  EXPECT_EQ(result.nort.whole.steps, 50u);
+  EXPECT_EQ(result.supervise.steps, 50u);
   EXPECT_GE(value_of<int>(seen, "test.controller.updates"), 2);
   EXPECT_GE(value_of<int>(seen, "test.planner.updates"), 2);
   EXPECT_EQ(value_of<int>(seen, "test.recovery.instance"), 1) << "none of the others ever ran";

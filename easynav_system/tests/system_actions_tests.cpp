@@ -189,7 +189,7 @@ TEST_F(SystemActionsTest, ShutdownRequestWithoutCyclesEndsFinalized)
   const auto result = system_.run();
   EXPECT_FALSE(result.ok);
   EXPECT_EQ(result.reason, "broken");
-  EXPECT_LE(result.nort.whole.steps, 2u);
+  EXPECT_LE(result.supervise.steps, 2u);
   for (crom::Component * node : std::initializer_list<crom::Component *>{&system_,
       &system_.controller_node(), &system_.localizer_node(), &system_.maps_manager_node(),
       &system_.planner_node(), &system_.recovery_node(), &system_.sensors_node()})

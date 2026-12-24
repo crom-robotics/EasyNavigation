@@ -88,10 +88,10 @@ TEST_F(SystemRtAllocationTest, APluginThatAllocatesIsCountedAndSaidAndStopsNothi
   LogCapture log;
   const auto result = run(watched(), 100, 3);
   EXPECT_TRUE(result.ok) << result.reason;
-  EXPECT_EQ(result.rt.whole.stop, crom::Stop::Together) << "it ended with the main loop";
+  EXPECT_EQ(result.rt.whole.stop, crom::Stop::Together) << "it ended with the supervision";
   EXPECT_GT(result.rt.whole.allocations, 3 * (result.rt.whole.steps - 10));
   EXPECT_FALSE(log.find({kSaid}).empty());
-  EXPECT_FALSE(log.find({"The real-time loop allocated memory"}, "INFO").empty());
+  EXPECT_FALSE(log.find({"The real-time chain allocated memory"}, "INFO").empty());
 }
 
 TEST_F(SystemRtAllocationTest, NorInSafetyModeWhileItKeepsItsDeadline)
@@ -102,7 +102,7 @@ TEST_F(SystemRtAllocationTest, NorInSafetyModeWhileItKeepsItsDeadline)
   LogCapture log;
   const auto result = run(safe(watched()), 100, 3);
   EXPECT_TRUE(result.ok) << result.reason;
-  EXPECT_EQ(result.nort.whole.steps, 100u) << "to the end";
+  EXPECT_EQ(result.supervise.steps, 100u) << "to the end";
   EXPECT_GT(result.rt.whole.allocations, 3 * (result.rt.whole.steps - 10));
   EXPECT_FALSE(log.find({kSaid}).empty());
 }

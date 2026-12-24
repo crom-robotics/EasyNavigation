@@ -50,7 +50,7 @@ namespace easynav
 /**
  * @class SystemNode
  * @brief EasyNav as a whole: the component "system_node", the six nodes it puts together,
- * the navigation state they share and the three loops that run them.
+ * the navigation state they share, and what runs them: three activities and two chains.
  *
  * **One life cycle.** EasyNav is configured, activated, deactivated and shut down as one:
  * every node is a CROM component, this one leads the group (`crom lifecycle set
@@ -62,18 +62,19 @@ namespace easynav
  * **One navigation state.** What the nodes and their plugins share is in the navigation
  * state (NavState), by key: the pose of the robot, the maps, the goals, the path, the
  * command. Each key is a shared state of CROM: reading it never waits and never copies, and
- * a step works on the values there were when it began, whatever another loop writes
+ * a step works on the values there were when it began, whatever another thread writes
  * meanwhile. It is told as text on "easynav_navstate" while somebody reads it. Topics are
  * for what comes from outside and goes outside: sensors, goals, the command, what a person
  * looks at.
  *
- * **Three loops, with the schedule in sight.** run() builds three loops of stages, each
- * loop in a thread CROM makes, each stage a kind of cycles of one of the components at its
- * own rate. CROM keeps the rates without drift, counts every cycle that ran, was late or
- * was skipped, and traces when each stage ran: `crom ps` and `crom trace` show the
- * schedule EasyNav really keeps.
+ * **The schedule in sight (CROM D-161).** run() gives CROM what runs, each in a thread CROM
+ * makes: activities, a step of one node at its rate, for the work that needs no order; and
+ * chains, steps of several nodes that run one after the other in every cycle, each at its
+ * own rate, where the order matters. CROM keeps the rates without drift, counts every cycle
+ * that ran, was late or was skipped, and traces when each step ran: `crom ps` and
+ * `crom trace` show the schedule EasyNav really keeps.
  *
- *     rt, in real time ("use_real_time"), "rt_freq" times per second:
+ *     the chain rt, in real time ("use_real_time"), "rt_freq" times per second:
  *       /system_node:safety      every cycle     may the robot move? (safety channel, robot pose)
  *       /system_node:heartbeat   its period      "easynav_heartbeat", if it has a period
  *       /sensors_node:rt         every cycle     the sensors are read     raises "perceptions"
@@ -82,12 +83,13 @@ namespace easynav
  *       /recovery_node:rt        every cycle     the recovery system has its say
  *       /controller_node:cmd_vel every cycle     the command is selected, smoothed, sent
  *
- *     main, "freq" times per second:
- *       /system_node:supervise   every cycle     supervision
- *       /sensors_node            every cycle     points for whoever looks
- *       /system_node:goals       every cycle     goals: requests, progress, arrival
+ *     activities, "freq" times per second, each in its thread:
+ *       /system_node:supervise   supervision
+ *       /system_node:goals       goals: requests, progress, arrival
+ *       /sensors_node:sense      points for whoever looks
  *
- *     slow, "slow_freq" times per second (work that takes long never delays the others):
+ *     the chain slow, "slow_freq" times per second (work that takes long never delays the
+ *     others; the recovery system looks at what the steps before it just made):
  *       /localizer_node          <loc>.freq      localization that is not real-time
  *       /maps_manager_node       <map>.freq      the maps
  *       /system_node:goals_watch every cycle     new goals?               raises "goals"
@@ -98,12 +100,12 @@ namespace easynav
  * A real-time cycle has a deadline ("safety.rt_monitor.max_period_factor" periods): CROM
  * counts the late ones and says them, and in safety mode too many of them end the run.
  *
- * Every stage runs when the schedule says, and three of them also at once when there is
+ * Every step runs when the schedule says, and three of them also at once when there is
  * something new to work on (triggers of CROM: in the same cycle and in order, never a
  * callback): the localizer when a sensor has new data ("<sensor>.trigger", true by
  * default), the controller then and whenever the localizer ran, and the planner when the
  * goals change. "<plugin>.rt_max_freq" is the most often the localizer or the controller
- * run that way (0: as often as the loop).
+ * run that way (0: as often as their chain).
  *
  * It is also what the recovery system asks things of (SystemActions).
  *
@@ -113,12 +115,14 @@ namespace easynav
 class SystemNode : public crom::Component, public SystemActions
 {
 public:
-  /// @brief The name of the cycles of this node that attend the goals.
+  /// @brief The name of the activity of this node that attends the goals.
   static constexpr char kGoalsCycle[] = "goals";
 
-  /// @brief The name of the cycles of this node that supervise the run (its main cycles
-  /// drive the life cycle of EasyNav: see run()).
+  /// @brief The name of the activity of this node that supervises the run.
   static constexpr char kSuperviseCycle[] = "supervise";
+
+  /// @brief The name of the activity of the sensors node that reads its sensors at freq.
+  static constexpr char kSenseCycle[] = "sense";
 
   /// @brief The name of the cycles of this node that tell the planner the goals changed.
   static constexpr char kGoalsWatchCycle[] = "goals_watch";
@@ -150,12 +154,16 @@ public:
     bool ok {true};
     /// Why it ended otherwise.
     std::string reason;
-    /// What each loop did: the sequence as a whole and each of its stages, in order. The
-    /// real-time one; the fast one (supervision, sensors, goals); the slow one (localizer,
-    /// maps, the watch of the goals, planner, recovery, the navigation state as text), so
-    /// that heavy work never delays the fast one.
+    /// What each activity did, each in a thread of its own at freq: the supervision and the
+    /// goals of this node, and the reading of the sensors.
+    crom::RunReport supervise;
+    crom::RunReport goals;
+    crom::RunReport sense;
+    /// What each chain did, as a whole and each of its steps, in order: the real-time one
+    /// (safety, sensors, localizer, controller, recovery, command, heartbeat) and the slow
+    /// one (localizer, maps, the watch of the goals, planner, recovery, the navigation state
+    /// as text), so that heavy work never delays the rest.
     crom::ChainReport rt;
-    crom::ChainReport nort;
     crom::ChainReport slow;
   };
 
@@ -168,11 +176,10 @@ public:
   SystemNode & operator=(const SystemNode &) = delete;
 
   /**
-   * @brief Runs EasyNav: configures it, activates it and runs its three loops until it is
-   * told to stop (SIGINT, SIGTERM, a shutdown of its life cycle, a request of the recovery
-   * system), and then leaves the robot stopped.
-   * @param max_cycles For tests: ends after this many cycles of the loop that is not
-   * real-time.
+   * @brief Runs EasyNav: configures it, activates it and runs its activities and its two
+   * chains until it is told to stop (SIGINT, SIGTERM, a shutdown of its life cycle, a request
+   * of the recovery system), and then leaves the robot stopped.
+   * @param max_cycles For tests: ends after this many cycles of the supervision.
    */
   Result run(std::optional<std::uint64_t> max_cycles = std::nullopt);
 
@@ -263,26 +270,27 @@ private:
   // Checks the parameters of this node; reports every invalid one.
   bool check_system_parameters();
 
-  // A stage cannot run more often than its loop: reports every rate that would.
-  bool check_stage_rates();
+  // A step cannot run more often than its chain: reports every rate that would.
+  bool check_step_rates();
 
-  // Nor can the heartbeat, which comes from the real-time loop. Once configured.
+  // Nor can the heartbeat, which comes from the real-time chain. Once configured.
   bool check_heartbeat_rate();
 
   // The step of the supervision cycles of this node.
   void supervise(crom::Cycle & cycle);
 
-  // The stages of the three loops, each run by CROM in a thread of its own (D-87): the
-  // real-time one at rt_freq, the main one at freq (supervision, sensors, goals) and the
-  // slow one at slow_freq (the plugins whose work takes long).
-  void add_rt_stages(crom::Activity & rt);
-  void add_main_stages(crom::Activity & main);
-  void add_slow_stages(crom::Activity & slow);
+  // What runs, each in a thread CROM makes (D-87, D-161): two chains, whose steps run in a
+  // fixed order, the real-time one at rt_freq and the slow one at slow_freq (the plugins
+  // whose work takes long); and, at freq, the activities whose work needs no order: the
+  // supervision and the goals of this node, and the reading of the sensors.
+  void add_rt_steps(crom::Activity & rt);
+  void add_slow_steps(crom::Activity & slow);
+  void add_activities(std::optional<std::uint64_t> max_cycles);
 
-  // The steps of the stages, each a method (D-157). In the real-time loop: safety, the
-  // stages of the sensors and the localizer (which raise perceptions and pose), and the
-  // heartbeat. In the main loop: the goals. In the slow loop: the watch of the goals and the
-  // navigation state as text, for whoever reads it.
+  // The steps of this node, each a method (D-157). In the real-time chain: safety, the steps
+  // of the sensors and the localizer (which raise perceptions and pose), and the heartbeat.
+  // As activities: the supervision and the goals. In the slow chain: the watch of the goals
+  // and the navigation state as text, for whoever reads it.
   void check_safety_rt(crom::Cycle & cycle);
   void sense_rt(crom::Cycle & cycle);
   void locate_rt(crom::Cycle & cycle);
@@ -291,25 +299,25 @@ private:
   void watch_goals(crom::Cycle & cycle);
   void tell_nav_state(crom::Cycle & cycle);
 
-  // What new data raises in the loops, made again with them for each run: perceptions and
-  // pose in the real-time loop, new goals in the slow one.
-  // New data of a sensor (CROM D-156): it wakes the real-time loop for the sensors.
-  std::optional<crom::TopicTrigger> sensor_data_;
-  std::optional<crom::Trigger> perceptions_;
-  std::optional<crom::Trigger> pose_;
-  std::optional<crom::Trigger> goals_;
+  // What new data raises in the chains, made again with them for each run: perceptions and
+  // pose in the real-time chain, new goals in the slow one; and new data of a sensor (CROM
+  // D-156), which wakes the real-time chain for the sensors.
+  crom::TopicTrigger sensor_data_;
+  crom::Trigger perceptions_;
+  crom::Trigger pose_;
+  crom::Trigger goals_;
 
   // The navigation state: one for the whole of EasyNav, given to every node. It outlives a
   // reconfiguration, so the last pose, the mission and the maps do too.
   NavState state_;
-  // The views of this node: of its goals stage (main loop) and its safety stage (real-time
-  // loop), and of the two stages it has in the slow loop, which watch the goals and tell the
-  // state as text.
+  // The views of this node: of its goals activity and its safety step (real-time chain), and
+  // of the two steps it has in the slow chain, which watch the goals and tell the state as
+  // text.
   NodeNavState nav_state_ {"system_node"};
   NavState watched_ {state_.view("system_node")};
   NavState told_ {state_.view("system_node")};
-  // The safety diagnostics on "diagnostics": said by the safety stage, and when the loops
-  // end. Between the first configure and the end.
+  // The safety diagnostics on "diagnostics": said by the safety step, and when the run
+  // ends. Between the first configure and the end.
   std::optional<Diagnostics> diagnostics_;
 
   std::unique_ptr<ControllerNode> controller_node_;
@@ -334,17 +342,17 @@ private:
   double slow_freq_ {10.0};
   double nav_state_freq_ {5.0};
 
-  // Set by request_shutdown(): the loops end, and the reason is told.
+  // Set by request_shutdown(): the run ends, and the reason is told.
   std::atomic<bool> shutdown_requested_ {false};
   std::string shutdown_reason_;
   mutable std::mutex shutdown_reason_mutex_;
 
-  // A mission abort asked by the recovery system, from its loop (slow or real time), to
-  // the goals stage, which applies it in its own loop: the mission is only touched from
+  // A mission abort asked by the recovery system, from its chain (slow or real time), to the
+  // goals activity, which applies it in its own steps: the mission is only touched from
   // there. A mailbox of CROM: sending never waits, not even in real time, and nothing is
   // lost in silence (D-87).
-  // Made again for each run of the loops (make_abort_mailbox()): its receiver is of the
-  // loop it was given to.
+  // Made again for each run (make_abort_mailbox()): its receiver is of the activity it was
+  // given to.
   std::optional<crom::Mailbox<crom::std_msgs::msg::String>> aborts_;
   std::optional<crom::MailboxSender<crom::std_msgs::msg::String>> abort_sender_;
   std::optional<crom::MailboxReceiver<crom::std_msgs::msg::String>> abort_receiver_;
@@ -360,8 +368,8 @@ private:
     bool restore {false};
     std::string reason;
   };
-  // One run of the three loops, from active to whatever ends it.
-  void run_loops(
+  // One run of its activities and chains, from active to whatever ends it.
+  void run_once(
     std::optional<std::uint64_t> max_cycles, bool realtime, Result & result,
     std::string & failure);
   // With no cycle running: applies the request, or leaves everything as it was.
