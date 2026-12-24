@@ -17,6 +17,7 @@
 /// reconfiguration of EasyNav (active -> inactive -> unconfigured -> inactive -> active).
 
 #include <chrono>
+#include <limits>
 #include <string>
 #include <thread>
 #include <utility>
@@ -59,7 +60,15 @@ protected:
   void set_robot_x(double x) {mine_.set("test.robot_pose", robot_at(x));}
 
   // The x of the robot pose every node finds now.
-  double robot_x() {return look(seen_).get<Odometry>("robot_pose").pose.pose.position.x;}
+  // NaN until the localizer has left a pose: under load its first cycle may come after
+  // EasyNav is active, and a wait for the pose must not end in an exception.
+  double robot_x()
+  {
+    if (!look(seen_).has("robot_pose")) {
+      return std::numeric_limits<double>::quiet_NaN();
+    }
+    return seen_.get<Odometry>("robot_pose").pose.pose.position.x;
+  }
 
   Mission mission() {return value_of<Mission>(seen_, "navigation_state", Mission::IDLE);}
 
