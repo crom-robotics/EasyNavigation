@@ -141,8 +141,11 @@ TEST_F(SystemReconfigureTest, AParameterAskedForIsSetAndEasyNavRunsOnWithIt)
     log.count({"Reconfiguring EasyNav: the dummy recovery manager was told to"}, "WARN"), 1u)
     << "once: the new recovery manager sees it is already changed";
   EXPECT_FALSE(system.is_reconfigure_pending());
-  // The same loops ran before and after it, up to the cycles they were given.
-  EXPECT_EQ(result.supervise.steps, 80u);
+  // The same activities and chains ran before and after it, up to the cycles they were given
+  // (a cycle of the supervision while EasyNav was being configured again runs no step).
+  EXPECT_EQ(result.supervise.stop, crom::Stop::MaxCycles);
+  EXPECT_GE(result.supervise.steps, 75u);
+  EXPECT_LE(result.supervise.steps, 80u);
   // The recovery system was made again: its count started afresh.
   const auto manager = std::dynamic_pointer_cast<easynav::DummyRecoveryManager>(
     system.recovery_node().get_recovery_manager());
