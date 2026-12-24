@@ -128,7 +128,7 @@ private:
 
   /// \brief pointer to the subscription object
   // Read in the real-time cycle: no callbacks.
-  std::optional<crom::In<crom::nav_msgs::msg::Odometry>> odom_in_;
+  crom::In<crom::nav_msgs::msg::Odometry> odom_in_;
 
   /// \brief NavState key to store the odometry value (defaults to sensor name)
   std::string odom_ns_key_;

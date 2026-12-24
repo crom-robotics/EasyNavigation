@@ -158,15 +158,15 @@ ControllerNode::on_configure()
     return false;
   }
 
-  vel_pub_.reset();
-  vel_pub_stamped_.reset();
+  vel_pub_ = {};
+  vel_pub_stamped_ = {};
   if (use_cmd_vel_stamped_) {
-    vel_pub_stamped_.emplace(
+    vel_pub_stamped_ =
       connect_out<crom::geometry_msgs::msg::TwistStamped>(
-        "cmd_vel_stamped", command_guard_.options()));
+        "cmd_vel_stamped", command_guard_.options());
   } else {
-    vel_pub_.emplace(
-      connect_out<crom::geometry_msgs::msg::Twist>("cmd_vel", command_guard_.options()));
+    vel_pub_ =
+      connect_out<crom::geometry_msgs::msg::Twist>("cmd_vel", command_guard_.options());
   }
   diagnostics_.emplace(*this);
 
@@ -230,8 +230,8 @@ bool
 ControllerNode::on_cleanup()
 {
   controller_.release();
-  vel_pub_.reset();
-  vel_pub_stamped_.reset();
+  vel_pub_ = {};
+  vel_pub_stamped_ = {};
   diagnostics_.reset();
   return true;
 }
@@ -457,10 +457,10 @@ void
 ControllerNode::publish(const crom::geometry_msgs::msg::TwistStamped & cmd)
 {
   if (vel_pub_stamped_) {
-    vel_pub_stamped_->set(cmd);
+    vel_pub_stamped_.set(cmd);
   }
   if (vel_pub_) {
-    vel_pub_->set(cmd.twist);
+    vel_pub_.set(cmd.twist);
   }
   command_guard_.published(to_time(cmd.header.stamp));
   last_published_zero_ = is_zero(cmd.twist);

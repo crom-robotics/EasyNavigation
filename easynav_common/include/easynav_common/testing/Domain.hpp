@@ -80,9 +80,8 @@ crom::RunReport in_cycles(crom::Component & component, Step && step, std::uint64
   return component.run(schedule, crom::Inputs(), step);
 }
 
-/// @brief Like in_cycles(), in the real-time cycles of a component (its cycles
-/// kRealTimeCycle): what keeps the transforms of `component.tf(kRealTimeCycle)`. They follow
-/// the life cycle of the component, so it is made active first if it is not.
+/// @brief Like in_cycles(), in an activity of a component called kRealTimeCycle: what keeps
+/// the transforms of `component.tf(kRealTimeCycle)`. It is made active first if it is not.
 template<typename Step>
 crom::RunReport in_rt_cycles(crom::Component & component, Step && step, std::uint64_t cycles = 1)
 {
@@ -91,7 +90,8 @@ crom::RunReport in_rt_cycles(crom::Component & component, Step && step, std::uin
   }
   auto schedule = crom::Schedule::every(std::chrono::milliseconds(1));
   schedule.max_cycles(cycles).handle_signals(false);
-  return component.run_as(kRealTimeCycle, schedule, crom::Inputs(), step);
+  component.activity(kRealTimeCycle, schedule, std::forward<Step>(step));
+  return crom::run(component).activities.at(0);
 }
 
 /// @brief The value of a parameter as a command line gives it.

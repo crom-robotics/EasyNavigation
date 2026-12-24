@@ -178,7 +178,7 @@ SystemNode::on_configure()
   configure_robot_geometry();
 
   if (nav_state_freq_ > 0.0 && !nav_state_out_) {
-    nav_state_out_.emplace(connect_out<crom::std_msgs::msg::String>(kNavStateTopic));
+    nav_state_out_ = connect_out<crom::std_msgs::msg::String>(kNavStateTopic);
   }
   if (!diagnostics_) {
     diagnostics_.emplace(*this);
@@ -403,7 +403,7 @@ SystemNode::supervise(crom::Cycle & cycle)
 }
 
 void
-SystemNode::add_rt_stages(crom::Loop & rt)
+SystemNode::add_rt_stages(crom::Activity & rt)
 {
   auto & sensors = *sensors_node_;
   auto & localizer = *localizer_node_;
@@ -464,7 +464,7 @@ SystemNode::add_rt_stages(crom::Loop & rt)
 }
 
 void
-SystemNode::add_main_stages(crom::Loop & main)
+SystemNode::add_main_stages(crom::Activity & main)
 {
   main.add(*this, &SystemNode::supervise)
   .cycle(kSuperviseCycle);
@@ -477,7 +477,7 @@ SystemNode::add_main_stages(crom::Loop & main)
 }
 
 void
-SystemNode::add_slow_stages(crom::Loop & slow)
+SystemNode::add_slow_stages(crom::Activity & slow)
 {
   auto & localizer = *localizer_node_;
   auto & maps = *maps_manager_node_;
@@ -571,13 +571,13 @@ void
 SystemNode::tell_nav_state(crom::Cycle &)
 {
   // Only while somebody reads it: making the text is not free.
-  if (nav_state_freq_ <= 0.0 || !nav_state_out_ || nav_state_out_->readers() == 0) {
+  if (nav_state_freq_ <= 0.0 || !nav_state_out_ || nav_state_out_.readers() == 0) {
     return;
   }
   told_.begin_cycle();
   crom::std_msgs::msg::String text;
   text.data = told_.debug_string();
-  nav_state_out_->set(text);
+  nav_state_out_.set(text);
 }
 
 SystemNode::Result
@@ -705,8 +705,8 @@ SystemNode::run_loops(
 {
   // Its ends are of these loops: a run after this one makes others.
   make_abort_mailbox();
-  // Three loops, each in a thread CROM makes; nobody here writes a thread (D-87). When one
-  // ends, the others end with it.
+  // Three chains (activities of several steps), each in a thread CROM makes; nobody here
+  // writes a thread (D-87). When one ends, the others end with it.
   auto rt_schedule = crom::Schedule::hz(rt_freq_);
   if (realtime) {
     // In safety mode, real time or nothing runs.
@@ -726,28 +726,26 @@ SystemNode::run_loops(
   // (system_main watches them). In safety mode too: what stops EasyNav is a cycle that is late,
   // whatever made it so, never an allocation that kept the deadline.
   rt_schedule.on_alloc(crom::Miss::Warn);
-  crom::Loop rt("rt", rt_schedule);
+  crom::Activity rt("rt", rt_schedule);
   add_rt_stages(rt);
   auto main_schedule = crom::Schedule::hz(freq_);
   if (max_cycles) {
     main_schedule.max_cycles(*max_cycles);
   }
-  crom::Loop main("main", main_schedule);
+  crom::Activity main("main", main_schedule);
   add_main_stages(main);
-  // The slow work in a loop of its own: it never delays the others.
-  crom::Loop slow("slow", crom::Schedule::hz(slow_freq_));
+  // The slow work in a chain of its own: it never delays the others.
+  crom::Activity slow("slow", crom::Schedule::hz(slow_freq_));
   add_slow_stages(slow);
 
   try {
     // This thread drives the life cycle, asked from outside from here on (`crom lifecycle
     // set`): no step of any loop is in progress while a transition is made, and a loop in
     // real time never waits for one.
-    const auto reports = crom::run(
-      *this, {}, {&rt, &main, &slow}, crom::State::Active,
-      [this](crom::Transition transition) {return on_transition(transition);});
-    result.rt = reports.loops[0];
-    result.nort = reports.loops[1];
-    result.slow = reports.loops[2];
+    const auto reports = crom::run(*this, rt, main, slow);
+    result.rt = reports.chains[0];
+    result.nort = reports.chains[1];
+    result.slow = reports.chains[2];
     // What CROM counted of the real-time loop: late cycles that ended the run end EasyNav.
     // No loop runs now: the view and the diagnostics of the safety stage are free.
     failure = safety_.on_rt_loop_ended(nav_state_.begin_rt(), result.rt.whole);

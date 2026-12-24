@@ -511,14 +511,14 @@ public:
   {
     perception_data_ = std::make_shared<DummyPerception>();
     perception_data_->content = "initialized";
-    in_.emplace(
-      get_component().connect_in<crom::std_msgs::msg::String>(parameter("topic", "")));
+    in_ =
+      get_component().connect_in<crom::std_msgs::msg::String>(parameter("topic", ""));
   }
 
   bool cycle_rt(crom::Cycle & cycle) override
   {
-    if (in_->updated()) {
-      if (const auto * msg = in_->get()) {
+    if (in_.updated()) {
+      if (const auto * msg = in_.get()) {
         perception_data_->content = msg->data;
         perception_data_->stamp = cycle.now();
         perception_data_->valid = true;
@@ -544,7 +544,7 @@ public:
 
 private:
   std::shared_ptr<DummyPerception> perception_data_;
-  std::optional<crom::In<crom::std_msgs::msg::String>> in_;
+  crom::In<crom::std_msgs::msg::String> in_;
 };
 
 }  // namespace

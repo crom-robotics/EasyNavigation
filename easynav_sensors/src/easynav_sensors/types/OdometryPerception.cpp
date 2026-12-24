@@ -39,7 +39,7 @@ void OdometryPerceptionHandler::on_initialize()
   }
 
   // Read in the real-time cycle: nothing happens when a message arrives.
-  odom_in_.emplace(get_component().connect_in<crom::nav_msgs::msg::Odometry>(topic));
+  odom_in_ = get_component().connect_in<crom::nav_msgs::msg::Odometry>(topic);
 
   odom_ns_key_ = parameter("nav_state_key", get_sensor_name());
   if (odom_ns_key_.empty()) {
@@ -68,8 +68,8 @@ bool OdometryPerceptionHandler::cycle_rt(
 {
   bool arrived = false;
   // What arrived since the last cycle, if anything: the latest one.
-  if (odom_in_->updated()) {
-    if (const auto * msg = odom_in_->get()) {
+  if (odom_in_.updated()) {
+    if (const auto * msg = odom_in_.get()) {
       perception_data_->stamp = to_time(msg->header.stamp);
       perception_data_->frame_id = msg->header.frame_id;
       perception_data_->data = *msg;

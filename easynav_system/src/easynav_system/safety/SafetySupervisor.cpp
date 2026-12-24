@@ -97,8 +97,8 @@ SafetySupervisor::check_system(crom::Component & node)
     latched.depth = 1;
     latched.reliable = true;
     latched.transient_local = true;
-    configuration_out_.emplace(
-      node.connect_out<crom::std_msgs::msg::String>("easynav_configuration", latched));
+    configuration_out_ =
+      node.connect_out<crom::std_msgs::msg::String>("easynav_configuration", latched);
   }
 
   std::vector<std::string> errors;
@@ -188,7 +188,7 @@ SafetySupervisor::check_system(crom::Component & node)
   // Each heartbeat is good for two periods: who reads it sees when EasyNav stops. The last
   // ones are kept, so that a reader that drains them finds no gap in their sequence. Its
   // memory is reserved whole, as real time needs. Made again on every configure.
-  heartbeat_out_.reset();
+  heartbeat_out_ = {};
   if (std::isfinite(heartbeat_period_) && heartbeat_period_ > 0.0 &&
     heartbeat_period_ <= kLongestPeriod)
   {
@@ -198,20 +198,20 @@ SafetySupervisor::check_system(crom::Component & node)
     options.capacity = 512;
     options.history = kHeartbeatsKept;
     options.valid_for = nanoseconds(2.0 * heartbeat_period_);
-    heartbeat_out_.emplace(
-      node.connect_out<Heartbeat>(kHeartbeatTopic, options.as_fixed()));
+    heartbeat_out_ =
+      node.connect_out<Heartbeat>(kHeartbeatTopic, options.as_fixed());
   }
   heartbeat_.safety_mode = safety_mode_;
 
   // Made again on every configure: what was received before is forgotten.
-  safety_status_in_.reset();
+  safety_status_in_ = {};
   if (std::isfinite(safety_status_timeout_) && safety_status_timeout_ > 0.0) {
     channel_.configure(safety_status_timeout_);
     crom::Options options;
     options.depth = 1;
     options.reliable = true;
     try {
-      safety_status_in_.emplace(node.connect_in<SafetyStatus>(kSafetyStatusTopic, options));
+      safety_status_in_ = node.connect_in<SafetyStatus>(kSafetyStatusTopic, options);
     } catch (const crom::Error & e) {
       errors.push_back(
         std::string("safety.status.timeout: unable to listen to ") + kSafetyStatusTopic + ": " +
@@ -325,7 +325,7 @@ SafetySupervisor::on_configured(const Nodes & nodes, NavState & nav_state)
   if (configuration_out_) {
     crom::std_msgs::msg::String msg;
     msg.data = "# SHA-256: " + hash + "\n" + dump;
-    configuration_out_->set(msg);
+    configuration_out_.set(msg);
   }
 
   // What was checked and signed is what runs.
@@ -383,11 +383,11 @@ SafetySupervisor::listen_to_channel(crom::Time now)
 {
   try {
     // The latest of each device: none hides what another says.
-    safety_status_in_->drain(
+    safety_status_in_.drain(
       [&](const SafetyStatus & status, const crom::SampleInfo & sample) {
         channel_.received(status, sample.writer, sample.stamp, now);
       });
-    if (safety_status_in_->get() == nullptr) {
+    if (safety_status_in_.get() == nullptr) {
       channel_.expired();  // Its publisher says how long it is good for ("valid_for").
     }
   } catch (const std::exception & e) {
@@ -509,7 +509,7 @@ SafetySupervisor::beat(crom::Time now)
   heartbeat_.late_cycles = late_cycles_;
   late_since_beat_ = false;
   too_many_late_since_beat_ = false;
-  heartbeat_out_->set(heartbeat_);
+  heartbeat_out_.set(heartbeat_);
 }
 
 double

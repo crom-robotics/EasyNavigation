@@ -123,9 +123,10 @@ protected:
     for (int tries = 0; tries < 100 && total.steps < n; ++tries) {
       auto schedule = crom::Schedule::every(period);
       schedule.deadline(deadline).max_cycles(n - total.steps).handle_signals(false);
-      const auto report = node_->run_as(
-        easynav::kRealTimeCycle, schedule, crom::Inputs(),
-        [this](crom::Cycle & cycle) {step(cycle);});
+      node_->activity(easynav::kRealTimeCycle, schedule, [this](crom::Cycle & cycle) {
+          step(cycle);
+        });
+      const auto report = crom::run(*node_).activities.at(0);
       total.steps += report.steps;
       total.deadline_misses += report.deadline_misses;
       total.max_step = std::max(total.max_step, report.max_step);
@@ -210,11 +211,12 @@ TEST_F(FaultyControllerTest, TheCommandIsLeftInTheNavStateStampedWithItsCycle)
   in_cycles(*node_, [](crom::Cycle &) {});
   auto schedule = crom::Schedule::every(1ms);
   schedule.max_cycles(3).handle_signals(false);
-  node_->run_as(
-    easynav::kRealTimeCycle, schedule, crom::Inputs(), [&](crom::Cycle & cycle) {
+  node_->activity(
+    easynav::kRealTimeCycle, schedule, [&](crom::Cycle & cycle) {
       now = cycle.now();
       step(cycle);
     });
+  crom::run(*node_);
   EXPECT_DOUBLE_EQ(command().twist.linear.x, 0.3);
   EXPECT_DOUBLE_EQ(command().twist.angular.z, 0.2);
   EXPECT_EQ(easynav::to_time(command().header.stamp), now);

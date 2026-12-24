@@ -990,10 +990,9 @@ crom::SequenceReport in_a_loop(
 {
   auto schedule = crom::Schedule::hz(hz);
   schedule.max_cycles(cycles).handle_signals(false);
-  crom::Loop rt("rt", schedule);
+  crom::Activity rt("rt", schedule);
   rt.add(node, step).cycle("heartbeat").every(period);
-  return crom::run(
-    node, {}, {&rt}, crom::State::Active, [](crom::Transition) {return true;}).loops.at(0);
+  return crom::run(node, rt).chains.at(0);
 }
 
 }  // namespace
@@ -1215,15 +1214,14 @@ TEST_F(SafetyModuleTest, ALoopWithItsDeadlineAndReactionEndsWhenItsCyclesAreLate
       .deadline(s.supervisor.rt_deadline(schedule.period()))
       .on_miss(
         crom::Miss::Stop, s.supervisor.max_late_cycles(), s.supervisor.late_cycles_window());
-      crom::Loop rt("rt", schedule);
+      crom::Activity rt("rt", schedule);
       crom::Component looper("looper", "/", Parameters().arguments());
       rt.add(
         looper, [&](crom::Cycle & cycle) {
           if (cycle.number() >= 10) {std::this_thread::sleep_for(blocked_from_the_tenth);}
         })
       .cycle("work");
-      return crom::run(
-        looper, {}, {&rt}, crom::State::Active, [](crom::Transition) {return true;}).loops.at(0);
+      return crom::run(looper, rt).chains.at(0);
     };
 
   // On time: it runs to its end, and there is nothing to tell.

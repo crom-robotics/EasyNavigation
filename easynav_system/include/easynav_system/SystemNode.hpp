@@ -187,7 +187,7 @@ public:
    * code of the other nodes after it (going up) or before it (going down).
    * @return Whether it accepts the transition.
    */
-  bool on_transition(crom::Transition transition);
+  bool on_transition(crom::Transition transition) override;
 
   /// @brief Whether a shutdown was requested (see request_shutdown()).
   [[nodiscard]] bool is_shutdown_requested() const {return shutdown_requested_;}
@@ -275,9 +275,9 @@ private:
   // The stages of the three loops, each run by CROM in a thread of its own (D-87): the
   // real-time one at rt_freq, the main one at freq (supervision, sensors, goals) and the
   // slow one at slow_freq (the plugins whose work takes long).
-  void add_rt_stages(crom::Loop & rt);
-  void add_main_stages(crom::Loop & main);
-  void add_slow_stages(crom::Loop & slow);
+  void add_rt_stages(crom::Activity & rt);
+  void add_main_stages(crom::Activity & main);
+  void add_slow_stages(crom::Activity & slow);
 
   // The steps of the stages, each a method (D-157). In the real-time loop: safety, the
   // stages of the sensors and the localizer (which raise perceptions and pose), and the
@@ -325,7 +325,7 @@ private:
   // How many times the goals had been set when the slow loop last looked: a change makes
   // the planner plan at once.
   std::uint64_t goals_seen_ {0};
-  std::optional<crom::Out<crom::std_msgs::msg::String>> nav_state_out_;
+  crom::Out<crom::std_msgs::msg::String> nav_state_out_;
   // What the recovery system asks things of: this node, for as long as it lives.
   std::shared_ptr<SystemActions> actions_;
 

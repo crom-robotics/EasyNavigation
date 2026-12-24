@@ -194,8 +194,8 @@ private:
 
   // One of the two, by "use_cmd_vel_stamped". Written by the real-time loop, and by
   // stop_robot() in a transition, when no step of it runs (CROM D-87): one voice, no lock.
-  std::optional<crom::Out<crom::geometry_msgs::msg::TwistStamped>> vel_pub_stamped_;
-  std::optional<crom::Out<crom::geometry_msgs::msg::Twist>> vel_pub_;
+  crom::Out<crom::geometry_msgs::msg::TwistStamped> vel_pub_stamped_;
+  crom::Out<crom::geometry_msgs::msg::Twist> vel_pub_;
 
   VelocityMux mux_;
   VelocitySmoother smoother_;

@@ -480,7 +480,7 @@ TEST(NavStateTest, AnyThreadUsesItWhileLoopsOfCromRun)
 
   auto fast_schedule = crom::Schedule::every(std::chrono::milliseconds(1));
   fast_schedule.max_cycles(300).handle_signals(false);
-  crom::Loop fast_loop("fast", fast_schedule);
+  crom::Activity fast_loop("fast", fast_schedule);
   fast_loop.add(
     node, [&](crom::Cycle &) {
       fast.begin_cycle();
@@ -492,7 +492,7 @@ TEST(NavStateTest, AnyThreadUsesItWhileLoopsOfCromRun)
     }).cycle("rt");
   auto slow_schedule = crom::Schedule::every(std::chrono::milliseconds(3));
   slow_schedule.handle_signals(false);
-  crom::Loop slow_loop("slow", slow_schedule);
+  crom::Activity slow_loop("slow", slow_schedule);
   slow_loop.add(
     node, [&](crom::Cycle &) {
       slow.begin_cycle();
@@ -521,7 +521,7 @@ TEST(NavStateTest, AnyThreadUsesItWhileLoopsOfCromRun)
   crom::RunReports reports;
   std::string run_failure;
   try {
-    reports = crom::run(node, {}, {&fast_loop, &slow_loop});
+    reports = crom::run(node, fast_loop, slow_loop);
   } catch (const std::exception & e) {
     run_failure = e.what();
   }
@@ -530,8 +530,8 @@ TEST(NavStateTest, AnyThreadUsesItWhileLoopsOfCromRun)
 
   EXPECT_EQ(run_failure, "");
   EXPECT_EQ(failure, "");
-  ASSERT_EQ(reports.loops.size(), 2u);
-  EXPECT_EQ(reports.loops[0].whole.steps, 300u);
+  ASSERT_EQ(reports.chains.size(), 2u);
+  EXPECT_EQ(reports.chains[0].whole.steps, 300u);
   EXPECT_EQ(fast_steps, 300) << "no step of a loop was refused the state";
   EXPECT_GT(slow_steps, 20);
   EXPECT_GT(slow_seen_by_fast, 20);

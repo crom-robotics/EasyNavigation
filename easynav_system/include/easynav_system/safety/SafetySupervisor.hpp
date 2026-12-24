@@ -120,7 +120,7 @@ public:
   bool cycle_rt(NavState & nav_state, crom::Time now);
 
   /// @brief Whether the safety channel is listened to ("safety.status.timeout" > 0).
-  [[nodiscard]] bool is_safety_status_enabled() const {return safety_status_in_.has_value();}
+  [[nodiscard]] bool is_safety_status_enabled() const {return safety_status_in_.connected();}
 
   /// @brief What it last said of the safety channel ("diagnostics.safety_status"); null:
   /// nothing yet.
@@ -214,7 +214,7 @@ private:
   // Safety channel: received and applied in the real-time loop. Not a declared input of its
   // stage: CROM holds a stage whose input expired, and this one has to run to stop the robot.
   double safety_status_timeout_ {0.0};
-  std::optional<crom::In<crom::easynav_interfaces::msg::SafetyStatus>> safety_status_in_;
+  crom::In<crom::easynav_interfaces::msg::SafetyStatus> safety_status_in_;
   SafetyDevices channel_;
   // What was last told of it, and whether it is to be told again (EasyNav was activated).
   std::optional<SafetyDevices::Evaluation> last_channel_;
@@ -224,7 +224,7 @@ private:
   // Heartbeat: published from the real-time loop only, once active.
   double heartbeat_period_ {0.0};
   crom::easynav_interfaces::msg::Heartbeat heartbeat_;
-  std::optional<crom::Out<crom::easynav_interfaces::msg::Heartbeat>> heartbeat_out_;
+  crom::Out<crom::easynav_interfaces::msg::Heartbeat> heartbeat_out_;
 
   // Age of the robot pose, checked from the real-time loop.
   double max_pose_age_ {1.0};
@@ -249,7 +249,7 @@ private:
   crom::Component * node_ {nullptr};
   std::string namespace_;
   /// @brief Latched: whoever comes later still reads the last configuration.
-  std::optional<crom::Out<crom::std_msgs::msg::String>> configuration_out_;
+  crom::Out<crom::std_msgs::msg::String> configuration_out_;
 
   std::string configuration_hash_;
   mutable std::mutex configuration_hash_mutex_;

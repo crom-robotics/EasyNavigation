@@ -332,8 +332,8 @@ public:
 private:
   std::shared_ptr<PointPerception> perception_data_ {nullptr};
   // One of the two, by the type of the sensor. Read in the real-time cycle: no callbacks.
-  std::optional<crom::In<crom::sensor_msgs::msg::LaserScan>> scan_in_;
-  std::optional<crom::In<crom::sensor_msgs::msg::PointCloud2>> cloud_in_;
+  crom::In<crom::sensor_msgs::msg::LaserScan> scan_in_;
+  crom::In<crom::sensor_msgs::msg::PointCloud2> cloud_in_;
   // What it reads the messages into: kept, so that a new one allocates nothing.
   pcl::PointCloud<pcl::PointXYZ> cloud_;
   std::string frame_;
