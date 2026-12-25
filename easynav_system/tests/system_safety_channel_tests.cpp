@@ -351,7 +351,7 @@ protected:
   {
     if (GetParam()) {
       // (Nothing here is about late cycles: the load of the machine must not end the run.)
-      start(moving(safe({"system_node:safety.rt_monitor.max_period_factor:=20.0"})));
+      start(moving(safe({"system_node:safety.rt_monitor.max_late_cycles:=64"})));
     } else {
       start_with_safety_status({"controller_node:cmd_vel_keepalive_period:=0.1"});
     }

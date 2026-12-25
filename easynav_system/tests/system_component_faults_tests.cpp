@@ -281,7 +281,7 @@ TEST_P(LocalizerLosesThePoseTest, InSafetyModeTheRobotIsBrakedOnceThePoseIsTooOl
   start(
     together(
       {safe(), faulty_localizer({"system_node:safety.max_pose_age:=0.2"}),
-        {"system_node:safety.rt_monitor.max_period_factor:=20.0"}}));
+        {"system_node:safety.rt_monitor.max_late_cycles:=64"}}));
   ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
   const auto moving = robot_.sent().size() - 1;
   ASSERT_TRUE(robot_.is_sent(stopped));

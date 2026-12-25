@@ -756,14 +756,6 @@ TEST_F(SafetyModuleTest, HeartbeatAndRtMonitorParametersAreChecked)
     EXPECT_EQ(valid(Parameters().set("safety.heartbeat.period", period)), expected) << period;
   }
 
-  const std::vector<std::pair<double, bool>> factors {
-    {1.0, false}, {0.5, false}, {0.0, false}, {-2.0, false}, {kNaN, false}, {kInf, false},
-    {1.01, true}, {2.0, true}, {1000.0, true}, {1000.5, false}};
-  for (const auto & [factor, expected] : factors) {
-    EXPECT_EQ(
-      valid(Parameters().set("safety.rt_monitor.max_period_factor", factor)), expected) << factor;
-  }
-
   // CROM looks back at 64 cycles at most.
   const std::vector<std::pair<int, bool>> late_cycles {
     {0, false}, {-1, false}, {1, true}, {10, true}, {64, true}, {65, false}, {1000000, false}};
@@ -797,11 +789,9 @@ TEST_F(SafetyModuleTest, EachInvalidRtMonitorParameterSaysWhatItAdmits)
   EXPECT_FALSE(
     valid(
       Parameters().set("safety.heartbeat.period", 90000.0)
-      .set("safety.rt_monitor.max_period_factor", 1.0)
       .set("safety.rt_monitor.max_late_cycles", 65).set("safety.rt_monitor.window", 3)));
   for (const std::string said : {
     "safety.heartbeat.period = 90000.000000 (at most a day)",
-    "safety.rt_monitor.max_period_factor = 1.000000 (> 1, at most 1000)",
     "safety.rt_monitor.max_late_cycles = 65 (from 1 to 64)",
     "safety.rt_monitor.window = 3 (0: as many as max_late_cycles; or from max_late_cycles "
     "to 64)"})
@@ -1150,53 +1140,44 @@ TEST_F(SafetyModuleTest, AnInvalidHeartbeatPeriodLeavesNoHeartbeat)
 
 // ─── Late real-time cycles: CROM counts them and reacts, the supervisor tells ────────────────
 
-TEST_F(SafetyModuleTest, TheRtDeadlineAndTheReactionAreWhatTheParametersSay)
+TEST_F(SafetyModuleTest, TheReactionToLateCyclesIsWhatTheParametersSay)
 {
   {
     Supervised s;
     ASSERT_TRUE(s.valid);
-    EXPECT_EQ(s.supervisor.rt_deadline(5ms), 10ms) << "two periods by default";
     EXPECT_EQ(s.supervisor.max_late_cycles(), 10u);
     EXPECT_EQ(s.supervisor.late_cycles_window(), 10u) << "in a row by default";
   }
   struct Case
   {
-    double factor;
     int max_late_cycles;
     int window;
-    std::chrono::nanoseconds deadline_of_10ms;
     std::uint32_t expected_window;
   };
-  for (const auto & c : std::vector<Case> {
-    {1.5, 1, 0, 15ms, 1}, {3.0, 3, 0, 30ms, 3}, {2.0, 3, 5, 20ms, 5}, {1.01, 64, 0, 10100us, 64},
-    {1000.0, 1, 64, 10s, 64}, {2.5, 7, 7, 25ms, 7}})
+  for (const auto & c : std::vector<Case> {{1, 0, 1}, {3, 0, 3}, {3, 5, 5}, {64, 0, 64},
+      {1, 64, 64}, {7, 7, 7}})
   {
     Supervised s(
-      Parameters().set("safety.rt_monitor.max_period_factor", c.factor)
-      .set("safety.rt_monitor.max_late_cycles", c.max_late_cycles)
+      Parameters().set("safety.rt_monitor.max_late_cycles", c.max_late_cycles)
       .set("safety.rt_monitor.window", c.window));
-    ASSERT_TRUE(s.valid) << c.factor;
-    EXPECT_EQ(s.supervisor.rt_deadline(10ms), c.deadline_of_10ms) << c.factor;
+    ASSERT_TRUE(s.valid) << c.max_late_cycles << " in " << c.window;
     EXPECT_EQ(s.supervisor.max_late_cycles(), static_cast<std::uint32_t>(c.max_late_cycles));
     EXPECT_EQ(s.supervisor.late_cycles_window(), c.expected_window);
-    // CROM takes them as they are.
+    // CROM takes them as they are, on a cycle whose deadline is its period.
     auto schedule = crom::Schedule::hz(100.0);
     EXPECT_NO_THROW(
-      schedule.deadline(s.supervisor.rt_deadline(schedule.period()))
-      .on_miss(
+      schedule.on_miss(
         crom::Miss::Stop, s.supervisor.max_late_cycles(), s.supervisor.late_cycles_window()));
   }
   // Refused, they still leave something CROM takes: nothing throws later.
   Supervised bad(
-    Parameters().set("safety.rt_monitor.max_period_factor", -1.0)
-    .set("safety.rt_monitor.max_late_cycles", 100).set("safety.rt_monitor.window", 200));
+    Parameters().set("safety.rt_monitor.max_late_cycles", 100)
+    .set("safety.rt_monitor.window", 200));
   EXPECT_FALSE(bad.valid);
   auto schedule = crom::Schedule::hz(100.0);
   EXPECT_NO_THROW(
-    schedule.deadline(bad.supervisor.rt_deadline(schedule.period()))
-    .on_miss(
+    schedule.on_miss(
       crom::Miss::Stop, bad.supervisor.max_late_cycles(), bad.supervisor.late_cycles_window()));
-  EXPECT_EQ(bad.supervisor.rt_deadline(10ms), 20ms);
 }
 
 // The reaction of CROM for real: a loop with the deadline and the reaction the supervisor
@@ -1204,14 +1185,12 @@ TEST_F(SafetyModuleTest, TheRtDeadlineAndTheReactionAreWhatTheParametersSay)
 TEST_F(SafetyModuleTest, ALoopWithItsDeadlineAndReactionEndsWhenItsCyclesAreLate)
 {
   Supervised s(
-    Parameters().set("safety.rt_monitor.max_late_cycles", 2)
-    .set("safety.rt_monitor.max_period_factor", 2.0));
+    Parameters().set("safety.rt_monitor.max_late_cycles", 2));
   ASSERT_TRUE(s.valid);
-  // 20 Hz: late above 100 ms, so that the load of the machine never makes a cycle late.
+  // 20 Hz: late above 50 ms, so that the load of the machine never makes a cycle late.
   const auto run = [&](std::chrono::milliseconds blocked_from_the_tenth, std::uint64_t cycles) {
       auto schedule = crom::Schedule::hz(20.0);
       schedule.max_cycles(cycles).handle_signals(false)
-      .deadline(s.supervisor.rt_deadline(schedule.period()))
       .on_miss(
         crom::Miss::Stop, s.supervisor.max_late_cycles(), s.supervisor.late_cycles_window());
       crom::Activity rt("rt", schedule);
@@ -1266,7 +1245,7 @@ TEST_F(SafetyModuleTest, RtLogsDoNotFollowEverySingleLateCycle)
   EXPECT_EQ(said(), 1u);
   EXPECT_EQ(
     log.count(
-      {"Real-time cycles ended late, more than 2 periods after starting (20 late and 40 "
+      {"Real-time cycles ended late, after their period (20 late and 40 "
         "skipped of 500 in this run)"}, "WARN"), 1u);
 
   // The next run is on time: said once, and no more while it stays so.
@@ -1304,7 +1283,7 @@ TEST_F(SafetyModuleTest, RtDiagnosticFollowsTheMonitorOutsideSafetyMode)
   EXPECT_EQ(status->hardware_id, "system_node");
   EXPECT_EQ(
     status->message,
-    "Real-time cycles ended late, more than 2 periods after starting (1 late and 2 skipped of "
+    "Real-time cycles ended late, after their period (1 late and 2 skipped of "
     "300 in this run)");
   ASSERT_EQ(status->values.size(), 2u);
   EXPECT_EQ(status->values[0].key, "late_cycles");
@@ -1365,8 +1344,8 @@ TEST_F(SafetyModuleTest, TooManyLateRtCyclesStopEasyNavInSafetyMode)
   const auto failure = s.ended(crom::Stop::DeadlineMissed, 2, 5, 40);
   EXPECT_EQ(
     failure,
-    "[safety.mode] 2 of the last 2 real-time cycles ended late, more than 2 periods after "
-    "starting (2 late and 5 skipped of 40 in this run)");
+    "[safety.mode] 2 of the last 2 real-time cycles ended late, after their period "
+    "(2 late and 5 skipped of 40 in this run)");
   EXPECT_NE(failure.find("late"), std::string::npos);
   const auto status = s.diagnostic("rt_cycle");
   ASSERT_TRUE(status);
@@ -1391,12 +1370,11 @@ TEST_F(SafetyModuleTest, ALoopEndedByItsLateCyclesIsToldInAnyMode)
 {
   // Outside safety mode CROM is not asked to stop; were it to, it is still said, plainly.
   Supervised s(
-    Parameters().set("safety.rt_monitor.max_late_cycles", 4).set("safety.rt_monitor.window", 9)
-    .set("safety.rt_monitor.max_period_factor", 1.5));
+    Parameters().set("safety.rt_monitor.max_late_cycles", 4).set("safety.rt_monitor.window", 9));
   ASSERT_TRUE(s.valid);
   EXPECT_EQ(
     s.ended(crom::Stop::DeadlineMissed, 12, 0, 30),
-    "4 of the last 9 real-time cycles ended late, more than 1.5 periods after starting "
+    "4 of the last 9 real-time cycles ended late, after their period "
     "(12 late and 0 skipped of 30 in this run)");
   EXPECT_EQ(s.diagnostic("rt_cycle")->level, DiagnosticStatus::ERROR);
 }
@@ -1531,7 +1509,7 @@ TEST_F(SafetyModuleTest, TheRtDiagnosticFollowsTheLoopWhileItRunsAndTellsOnlyCha
   ASSERT_TRUE(status);
   EXPECT_EQ(status->level, DiagnosticStatus::WARN);
   EXPECT_EQ(
-    status->message, "A real-time cycle ended late, more than 2 periods after starting (1 late "
+    status->message, "A real-time cycle ended late, after its period (1 late "
     "and 3 skipped so far)");
   EXPECT_TRUE(s.in_diagnostics("rt_cycle"));
   EXPECT_EQ(*s.supervisor.rt_status(), *status) << "what goes on 'diagnostics' too";

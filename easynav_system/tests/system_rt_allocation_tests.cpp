@@ -35,13 +35,12 @@ using Strings = std::vector<std::string>;
 namespace
 {
 
-// Every stage of the real-time loop in each of its cycles, and late only above two seconds:
-// the load of the machine is not what is looked at.
+// Every stage of the real-time loop in each of its cycles (outside safety mode a late cycle
+// is only said: the load of the machine is not what is looked at).
 Strings watched(Strings extra = {})
 {
   Strings args {
     "system_node:use_real_time:=true",
-    "system_node:safety.rt_monitor.max_period_factor:=200.0",
     "controller_node:dummy.rt_freq:=100.0", "localizer_node:dummy.rt_freq:=100.0"};
   args.insert(args.end(), extra.begin(), extra.end());
   return args;

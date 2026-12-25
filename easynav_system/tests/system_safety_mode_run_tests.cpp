@@ -320,14 +320,14 @@ TEST_F(SystemSafetyModeRunTest, LateRtCyclesAreOnlyReportedOutsideSafetyMode)
       return !plc.beats.empty() && plc.beats.back().rt_status == status;
     };
   easynav::testing::LogCapture log;
-  const auto late_said = [&] {return log.count({"over their deadline of 100ms"});};
+  const auto late_said = [&] {return log.count({"over their deadline of 50ms"});};
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));
   ASSERT_TRUE(robot.is_sent(0.3));
   ASSERT_TRUE(until([&] {return value_of<int>(seen, "test.controller.updates") >= 10;}));
   EXPECT_EQ(late_said(), 0u) << "nothing to say while all is fine";
 
-  // E.g. a plugin that blocks the cycle: every cycle ends more than two periods late. Many
+  // E.g. a plugin that blocks the cycle: every cycle ends late. Many
   // more than would stop it in safety mode.
   asks.set("test.controller.block_ms", 150);
   ASSERT_TRUE(until([&] {return late_said() >= 1;})) << "CROM says it";
@@ -374,7 +374,7 @@ TEST_F(SystemSafetyModeRunTest, LateRtCyclesAreOnlyReportedOutsideSafetyMode)
     status->message;
   const auto keys = look(seen).get_group_keys("diagnostics");
   EXPECT_NE(std::find(keys.begin(), keys.end(), "diagnostics.rt_cycle"), keys.end());
-  EXPECT_EQ(log.count({"Real-time cycles ended late, more than 2 periods after starting"}), 1u);
+  EXPECT_EQ(log.count({"Real-time cycles ended late, after their period"}), 1u);
 }
 
 TEST_F(SystemSafetyModeRunTest, LateRtCyclesStopEasyNavInSafetyMode)
@@ -398,10 +398,13 @@ TEST_F(SystemSafetyModeRunTest, LateRtCyclesStopEasyNavInSafetyMode)
   EXPECT_FALSE(system.is_shutdown_requested()) << "on time";
   EXPECT_FALSE(safety_diagnostic(seen, "rt_cycle"));
 
-  // Every cycle ends more than two periods late: three in a row, and EasyNav stops.
+  // Every cycle ends late: three in a row, and EasyNav stops. The PLC takes the heartbeats
+  // as they come: one that expired is not delivered (CROM D-166).
   asks.set("test.controller.block_ms", 150);
-  ASSERT_TRUE(until([&] {return system.state() == State::Finalized;}, 20s));
+  ASSERT_TRUE(
+    until([&] {(void)plc.alive(); return system.state() == State::Finalized;}, 20s));
   const auto result = run.join();
+  (void)plc.alive();
   EXPECT_FALSE(result.ok);
   EXPECT_NE(result.reason.find("[safety.mode] 3 of the last 3 real-time cycles ended late"),
     std::string::npos) << result.reason;
@@ -506,7 +509,7 @@ TEST_F(SystemSafetyModeRunTest, AControllerOverrunningTheRtCycleStopsEasyNavInSa
   ASSERT_TRUE(until([&] {return !robot.listen().empty() && robot.speeds.back() > 0.0;}));
   EXPECT_FALSE(system.is_shutdown_requested());
 
-  // Each cycle now takes 150 ms instead of 50: more than two periods.
+  // Each cycle now takes 150 ms instead of 50: late.
   ASSERT_TRUE(until([&] {return system.state() == State::Finalized;}, 20s));
   const auto result = run.join();
   EXPECT_FALSE(result.ok);
@@ -534,7 +537,7 @@ TEST_F(SystemSafetyModeRunTest, AControllerOverrunningTheRtCycleIsOnlyReportedOu
   easynav::testing::LogCapture log;
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));
-  ASSERT_TRUE(until([&] {return log.count({"over their deadline of 100ms"}) >= 1;}));
+  ASSERT_TRUE(until([&] {return log.count({"over their deadline of 50ms"}) >= 1;}));
   // Twice the late cycles that would stop it in safety mode, and more.
   std::this_thread::sleep_for(1200ms);
   EXPECT_FALSE(system.is_shutdown_requested());
@@ -552,29 +555,6 @@ TEST_F(SystemSafetyModeRunTest, AControllerOverrunningTheRtCycleIsOnlyReportedOu
   ASSERT_TRUE(safety_diagnostic(seen, "rt_cycle"));
   EXPECT_EQ(safety_diagnostic(seen, "rt_cycle")->level, DiagnosticStatus::WARN) <<
     "never more than a WARN";
-}
-
-TEST_F(SystemSafetyModeRunTest, ASlowControllerWithinTheToleranceIsNotReported)
-{
-  // That nothing is late can only be asserted if the load of the machine cannot delay it.
-  if (!real_time()) {
-    GTEST_SKIP() << "needs real-time scheduling, not allowed here";
-  }
-  // 70 ms per cycle instead of 50: slower than the period, but well within 3 periods.
-  SystemNode system(
-    arguments(
-      slow_rt(
-        hanging_controller(
-          0.07, 0, {"system_node:safety.rt_monitor.max_period_factor:=3.0",
-            "system_node:use_real_time:=true"})), Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
-  const auto result = system.run(150);
-  ASSERT_TRUE(result.ok) << result.reason;
-  EXPECT_FALSE(system.is_shutdown_requested());
-  EXPECT_EQ(result.rt.whole.deadline_misses, 0u);
-  EXPECT_FALSE(safety_diagnostic(seen, "rt_cycle")) << "nothing to report";
-  EXPECT_GE(result.rt.whole.max_step, 65ms) << "the cycles were really slower than 50 ms";
-  EXPECT_GT(result.rt.whole.skipped, 0u);
 }
 
 TEST_F(SystemSafetyModeRunTest, IsolatedOverrunsDoNotStopEasyNavInSafetyMode)
@@ -595,7 +575,7 @@ TEST_F(SystemSafetyModeRunTest, IsolatedOverrunsDoNotStopEasyNavInSafetyMode)
   easynav::testing::LogCapture log;
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));
-  ASSERT_TRUE(until([&] {return log.count({"over their deadline of 100ms"}) >= 1;})) <<
+  ASSERT_TRUE(until([&] {return log.count({"over their deadline of 50ms"}) >= 1;})) <<
     "the overruns were seen";
   // Four more of them, half a second apart.
   std::this_thread::sleep_for(2200ms);

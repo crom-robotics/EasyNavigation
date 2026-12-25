@@ -12,6 +12,12 @@ machines:
     processes:
       easynav:
         run: ros2 run easynav_system system_main --ros-args --params-file kobuki_costmap_mpc.params.yaml
+        # One processor for EasyNav: its navigation state is shared by every chain, and the
+        # blocking it may cause is analysed on one processor only.
+        cpus: [2]
+    # How late a real-time thread wakes here: the largest start delay crom trace saw (431 us).
+    timing:
+      jitter: 500us
 
 # What ROS 2 writes: the base, the laser, RViz, and the safety controller.
 external:
@@ -25,6 +31,18 @@ external:
 
 # Topics with several writers on purpose.
 multi: [/diagnostics]
+
+# The longest each step of the real-time chain takes: twice the longest crom ps saw in four
+# runs of the Kobuki in simulation (tools/e2e_kobuki_sim.sh: plain, late clock, lockstep and
+# both) on the development PC. Measured again on the robot's computer before trusting them.
+budgets:
+  /system_node:safety: 200us        # seen 95 us
+  /system_node:heartbeat: 100us     # seen 1.5 us
+  /sensors_node:rt: 500us           # seen 249 us
+  /localizer_node:rt: 400us         # seen 171 us
+  /controller_node:rt: 1100us       # seen 548 us (MPC)
+  /recovery_node:rt: 400us          # seen 151 us
+  /controller_node:cmd_vel: 200us   # seen 52 us
 
 # What the whole robot is doing, seen and changed with crom mode. EasyNav is one life cycle:
 # down, it leaves the robot stopped; lost, the base stops by itself when no command comes

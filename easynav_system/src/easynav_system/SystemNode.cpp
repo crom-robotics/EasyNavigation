@@ -488,7 +488,7 @@ SystemNode::add_activities(std::optional<std::uint64_t> max_cycles)
   // is touched only here.
   activity(
     kGoalsCycle,
-    crom::hz(freq_).inputs(*abort_receiver_)
+    crom::hz(freq_).inputs(aborts_->receiver)
     .outputs(goal_manager_->control_output(), goal_manager_->info_output()),
     &SystemNode::follow_goals);
   sensors_node_->activity(kSenseCycle, crom::hz(freq_), &SensorsNode::cycle);
@@ -708,13 +708,9 @@ SystemNode::check_system_file()
 void
 SystemNode::make_abort_mailbox()
 {
-  // The receiver first, then its mailbox: a new one with the same name.
-  abort_receiver_.reset();
-  abort_sender_.reset();
+  // The old one gone first: a new one with the same name.
   aborts_.reset();
-  aborts_.emplace("aborts", 8);
-  abort_sender_.emplace(aborts_->sender());
-  abort_receiver_.emplace(aborts_->receiver());
+  aborts_ = std::make_unique<Aborts>(8);
 }
 
 void
@@ -732,9 +728,8 @@ SystemNode::run_once(
   }
   // A step held for want of fresh data is never silent: which input, and since when.
   rt_schedule.on_stale(crom::Miss::Warn, 15);
-  // A cycle that takes too long is late: CROM counts it and says it. In safety mode, too
-  // many late ones end the run, and EasyNav with it.
-  rt_schedule.deadline(safety_.rt_deadline(rt_schedule.period()));
+  // A cycle that does not end within its period is late: CROM counts it and says it. In
+  // safety mode, too many late ones end the run, and EasyNav with it.
   if (safety_.is_safety_mode()) {
     rt_schedule.on_miss(
       crom::Miss::Stop, safety_.max_late_cycles(), safety_.late_cycles_window());
@@ -793,7 +788,7 @@ SystemNode::abort_mission(const std::string & reason)
   // activity, the only one that touches the mission. Never waits.
   crom::std_msgs::msg::String message;
   message.data = reason;
-  if (!abort_sender_ || !abort_sender_->send(message)) {
+  if (!aborts_ || !aborts_->sender.send(message)) {
     error("Mission abort not delivered (too many at once): %s", reason.c_str());
   }
 }
@@ -803,7 +798,7 @@ SystemNode::apply_abort_request()
 {
   // The first reason is the one told; the others arrived for the same mission.
   std::optional<std::string> reason;
-  abort_receiver_->drain(
+  aborts_->receiver.drain(
     [&](const crom::std_msgs::msg::String & message) {
       if (!reason) {
         reason = message.data;
@@ -929,12 +924,11 @@ SystemNode::are_known(const std::vector<ParameterChange> & changes, const std::s
 SystemNode::FixedParameters
 SystemNode::fixed_parameters()
 {
-  // The rate and the deadline of a chain, and whether it runs in real time, are CROM's to
-  // keep for as long as it runs.
+  // The rate of a chain (its deadline), its reaction to late cycles, and whether it runs in
+  // real time are CROM's to keep for as long as it runs.
   static const std::vector<std::string> names {
     "rt_freq", "freq", "slow_freq", "use_real_time", "safety.mode", "safety.lock_memory",
-    "safety.rt_monitor.max_period_factor", "safety.rt_monitor.max_late_cycles",
-    "safety.rt_monitor.window"};
+    "safety.rt_monitor.max_late_cycles", "safety.rt_monitor.window"};
   const auto values = param_values();
   FixedParameters fixed;
   for (const auto & name : names) {

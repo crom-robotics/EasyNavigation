@@ -368,6 +368,11 @@ TEST(NavStateTest, TheVersionOfTheKeysChangesOnlyWhenTheKeysOrTheGroupsDo)
   EXPECT_TRUE(changed());
   writer.add_to_group("numbers", "b");
   EXPECT_TRUE(changed());
+  // Adding what is there already changes nothing: who reads the keys looks them up again only
+  // when they change (in a real-time step, looking them up allocates).
+  writer.add_to_group("numbers", "b");
+  writer.add_to_group("numbers", "a");
+  EXPECT_FALSE(changed());
   writer.add_to_group("others", "c");
   EXPECT_TRUE(changed());
   writer.set_group("numbers", {});
@@ -858,6 +863,58 @@ TEST(NavStateTest, GetSafeWorksWithVectorType)
   copy.clear();
   ASSERT_EQ(state.get<std::vector<Pose>>("path").size(), 3u);
   EXPECT_DOUBLE_EQ(state.get<std::vector<Pose>>("path")[1].x, 1.0);
+}
+
+
+// A value whose copy throws when asked: a set() that fails in the middle of a write.
+struct Fragile
+{
+  static inline bool fail = false;
+  int value {0};
+  Fragile() = default;
+  explicit Fragile(int v)
+  : value(v) {}
+  Fragile(const Fragile & other)
+  : value(other.value)
+  {
+    if (fail) {throw std::runtime_error("copy failed");}
+  }
+  Fragile & operator=(const Fragile & other)
+  {
+    if (fail) {throw std::runtime_error("copy failed");}
+    value = other.value;
+    return *this;
+  }
+};
+
+// A write that throws leaves the lock of its key poisoned (CROM D-168): the next write
+// recovers it, as every write rewrites the whole value, and nothing is lost but that value.
+TEST(NavStateTest, AWriteThatFailedInTheMiddleIsRecoveredByTheNext)
+{
+  NavState state;
+  NavState writer = state.view("writer");
+  NavState reader = state.view("reader");
+  writer.set("fragile", Fragile(1));
+  writer.set("fragile", Fragile(2));
+  Fragile::fail = true;
+  EXPECT_THROW(writer.set("fragile", Fragile(3)), std::runtime_error);
+  Fragile::fail = false;
+  reader.begin_cycle();
+  EXPECT_EQ(reader.get<Fragile>("fragile").value, 2) << "the one that failed was not published";
+  EXPECT_NO_THROW(writer.set("fragile", Fragile(4)));
+  reader.begin_cycle();
+  EXPECT_EQ(reader.get<Fragile>("fragile").value, 4);
+  EXPECT_EQ(reader.changes("fragile"), 3u);
+  // And again, as many times as it happens.
+  Fragile::fail = true;
+  EXPECT_THROW(writer.set("fragile", Fragile(5)), std::runtime_error);
+  Fragile::fail = false;
+  writer.set("fragile", Fragile(6));
+  reader.begin_cycle();
+  EXPECT_EQ(reader.get<Fragile>("fragile").value, 6);
+  // The index of the keys goes on too.
+  writer.set("other", 7);
+  EXPECT_EQ(reader.keys_of<int>(), (std::vector<std::string>{"other"}));
 }
 
 }  // namespace

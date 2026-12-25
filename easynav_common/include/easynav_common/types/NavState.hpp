@@ -76,6 +76,22 @@ inline std::string demangle(const char * name)
  */
 class NavState
 {
+  // Holds a lock of the state for `f`. One that an exception inside an earlier hold left
+  // poisoned (CROM D-168) is good as it was left: what each hold changes is a standard
+  // container operation, which leaves it whole, or a value written again in full. So it is
+  // recovered (CROM says so) and `f` runs again on it.
+  template<typename G, typename F>
+  static auto hold(G & guarded, F && f)
+  {
+    // with() and recover() take a callable of their own (an rvalue).
+    try {
+      return guarded.with([&f](auto & state) {return f(state);});
+    } catch (const crom::Error & e) {
+      if (e.status() != crom::Status::Poisoned) {throw;}
+      return guarded.recover([&f](auto & state) {return f(state);});
+    }
+  }
+
 public:
   /// @brief An empty state, and the view of nobody in particular.
   NavState()
@@ -107,7 +123,7 @@ public:
   /// are orders several parts give.
   void allow_any_writer(const std::string & key)
   {
-    state_->index.with([&](Index & index) {index.open.push_back(key);});
+    hold(state_->index, [&](Index & index) {index.open.push_back(key);});
   }
 
   /// @brief Whether this view may set `key`: nobody did yet, it is its writer, or it is open.
@@ -195,7 +211,8 @@ public:
   template<typename T>
   [[nodiscard]] std::vector<std::string> keys_of() const
   {
-    std::vector<std::string> keys = state_->index.with(
+    std::vector<std::string> keys = hold(
+      state_->index,
       [&](Index & index) {
         std::vector<std::string> found;
         for (const auto & [key, entry] : index.entries) {
@@ -215,34 +232,40 @@ public:
   /// @brief Makes `group_key` the group of `keys`: get_group() gives their values together.
   void set_group(const std::string & group_key, const std::vector<std::string> & keys)
   {
-    state_->index.with([&](Index & index) {index.groups[group_key] = keys;});
+    hold(state_->index, [&](Index & index) {index.groups[group_key] = keys;});
     keys_changed();
   }
 
-  /// @brief Adds `key` to the group `group_key` (made if missing). Nothing if it is there.
+  /// @brief Adds `key` to the group `group_key` (made if missing). Nothing if it is there:
+  /// keys_version() changes only if the group did.
   void add_to_group(const std::string & group_key, const std::string & key)
   {
-    state_->index.with(
+    const bool added = hold(
+      state_->index,
       [&](Index & index) {
         auto & members = index.groups[group_key];
-        if (std::find(members.begin(), members.end(), key) == members.end()) {
-          members.push_back(key);
+        if (std::find(members.begin(), members.end(), key) != members.end()) {
+          return false;
         }
+        members.push_back(key);
+        return true;
       });
-    keys_changed();
+    if (added) {keys_changed();}
   }
 
   /// @brief Whether there is a group `group_key`.
   [[nodiscard]] bool has_group(const std::string & group_key) const
   {
-    return state_->index.with(
+    return hold(
+      state_->index,
       [&](Index & index) {return index.groups.find(group_key) != index.groups.end();});
   }
 
   /// @brief The keys of the group `group_key`; none if there is no such group.
   [[nodiscard]] std::vector<std::string> get_group_keys(const std::string & group_key) const
   {
-    return state_->index.with(
+    return hold(
+      state_->index,
       [&](Index & index) {
         const auto it = index.groups.find(group_key);
         return it == index.groups.end() ? std::vector<std::string>() : it->second;
@@ -252,7 +275,8 @@ public:
   /// @brief The names of the groups there are, sorted.
   [[nodiscard]] std::vector<std::string> get_group_names() const
   {
-    std::vector<std::string> names = state_->index.with(
+    std::vector<std::string> names = hold(
+      state_->index,
       [&](Index & index) {
         std::vector<std::string> found;
         found.reserve(index.groups.size());
@@ -295,7 +319,8 @@ public:
   [[nodiscard]] std::string debug_string() const
   {
     std::vector<std::pair<std::string, std::vector<std::string>>> groups;
-    std::vector<std::string> keys = state_->index.with(
+    std::vector<std::string> keys = hold(
+      state_->index,
       [&](Index & index) {
         std::vector<std::string> found;
         found.reserve(index.entries.size());
@@ -434,7 +459,7 @@ private:
     template<typename Fill>
     void publish(Fill && fill)
     {
-      writer_of.with([&](crom::SharedWriter<Slot<T>> & writer) {writer.fill(fill);});
+      hold(writer_of, [&](crom::SharedWriter<Slot<T>> & writer) {writer.fill(fill);});
       ++sets;
       set.store(true);
     }
@@ -487,7 +512,8 @@ private:
     if (known != seen_.end()) {
       return known->second.entry;
     }
-    const std::shared_ptr<Entry> entry = state_->index.with(
+    const std::shared_ptr<Entry> entry = hold(
+      state_->index,
       [&](Index & index) {
         const auto it = index.entries.find(key);
         return it == index.entries.end() ? std::shared_ptr<Entry>() : it->second;
@@ -510,7 +536,7 @@ private:
       made->type = typeid(T).hash_code();
       made->type_name = demangle(typeid(T).name());
       made->writer = owner_;
-      state_->index.with([&](Index & index) {index.entries.emplace(key, made);});
+      hold(state_->index, [&](Index & index) {index.entries.emplace(key, made);});
       entry = find(key);
     }
     if (entry->type != typeid(T).hash_code()) {
@@ -537,7 +563,8 @@ private:
 
   [[nodiscard]] bool open(const std::string & key) const
   {
-    return state_->index.with(
+    return hold(
+      state_->index,
       [&](Index & index) {
         return std::find(index.open.begin(), index.open.end(), key) != index.open.end();
       });

@@ -104,7 +104,7 @@ CommandGuard::options() const
   crom::Options options;
   options.depth = 1;
   if (keepalive_period_ > 0.0) {
-    options.valid_for = std::chrono::nanoseconds(std::llround(2.0 * keepalive_period_ * 1e9));
+    options.valid_for = crom::Duration::from_seconds(2.0 * keepalive_period_).to_chrono();
   }
   return options;
 }

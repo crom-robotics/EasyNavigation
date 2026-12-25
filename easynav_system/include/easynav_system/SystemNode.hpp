@@ -97,8 +97,8 @@ namespace easynav
  *       /recovery_node           <rec>.freq      the recovery system looks at it all
  *       /system_node:nav_state   nav_state_freq  the navigation state as text
  *
- * A real-time cycle has a deadline ("safety.rt_monitor.max_period_factor" periods): CROM
- * counts the late ones and says them, and in safety mode too many of them end the run.
+ * A real-time cycle must end within its period, its deadline: CROM counts the late ones and
+ * says them, and in safety mode too many of them end the run.
  *
  * Every step runs when the schedule says, and three of them also at once when there is
  * something new to work on (triggers of CROM: in the same cycle and in order, never a
@@ -352,10 +352,16 @@ private:
   // there. A mailbox of CROM: sending never waits, not even in real time, and nothing is
   // lost in silence (D-87).
   // Made again for each run (make_abort_mailbox()): its receiver is of the activity it was
-  // given to.
-  std::optional<crom::Mailbox<crom::std_msgs::msg::String>> aborts_;
-  std::optional<crom::MailboxSender<crom::std_msgs::msg::String>> abort_sender_;
-  std::optional<crom::MailboxReceiver<crom::std_msgs::msg::String>> abort_receiver_;
+  // given to. Its ends go before it (members are destroyed in reverse order).
+  struct Aborts
+  {
+    explicit Aborts(std::size_t capacity)
+    : mailbox("aborts", capacity), sender(mailbox.sender()), receiver(mailbox.receiver()) {}
+    crom::Mailbox<crom::std_msgs::msg::String> mailbox;
+    crom::MailboxSender<crom::std_msgs::msg::String> sender;
+    crom::MailboxReceiver<crom::std_msgs::msg::String> receiver;
+  };
+  std::unique_ptr<Aborts> aborts_;
   void make_abort_mailbox();
 
   // In the goals stage: the abort asked meanwhile, if any.

@@ -170,9 +170,7 @@ TEST_F(SystemReconfigureTest, TheLoopsOfTheRunGoOnWithTheNewRates)
 
 TEST_F(SystemReconfigureTest, WhatALoopKeepsWhileItRunsIsRefusedAndEasyNavGoesOnAsItWas)
 {
-  for (const std::string name : {"rt_freq", "freq", "slow_freq",
-      "safety.rt_monitor.max_period_factor"})
-  {
+  for (const std::string name : {"rt_freq", "freq", "slow_freq"}) {
     SystemNode system(asking("system_node", name, 150.0));
     easynav::testing::LogCapture log;
     const auto result = system.run(80);
