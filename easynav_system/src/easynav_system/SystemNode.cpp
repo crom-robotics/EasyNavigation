@@ -751,6 +751,10 @@ SystemNode::run_once(
     // lifecycle set`): no step is in progress while a transition is made, and the real-time
     // chain never waits for one.
     add_activities(max_cycles);
+    // The navigation state is theirs: the activities of both components and the two chains,
+    // which have steps of every node.
+    state_.used_by(*this);
+    state_.used_by(*sensors_node_);
     const auto reports = crom::run(*this, *sensors_node_, rt, slow);
     result.supervise = reports.activities[0];
     result.goals = reports.activities[1];
