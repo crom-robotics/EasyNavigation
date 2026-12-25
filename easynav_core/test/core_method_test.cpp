@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -110,6 +111,7 @@ public:
 class TestLocalizer : public easynav::LocalizerMethodBase
 {
 public:
+  using easynav::LocalizerMethodBase::map_to_odom_broadcaster;
   Does does {Does::WORK};
   bool throw_on_last_known_pose {false};
   // How long handing the last known pose takes.
@@ -412,6 +414,70 @@ TEST_F(CoreMethodTest, TransformsOfEachKindOfCycleAreKeptApart)
     }, 20);
   EXPECT_TRUE(seen);
   EXPECT_TRUE(seen_rt);
+}
+
+TEST_F(CoreMethodTest, OneTransformTakesTheBytesCromEncodesNotOneLess)
+{
+  // Frame names of several lengths: each alignment of the two strings.
+  const std::vector<std::pair<std::string, std::string>> frames = {
+    {"map", "odom"}, {"ab", "abc"}, {"a", "bb"}, {"abc", "defghij"}, {"abcd", "abcdefgh"},
+    {"robot_1/map", "robot_1/odom"}, {"abcdefg", "a"}, {"abcdefgh", "abcdefghijklmno"}};
+  for (const auto & [parent, child] : frames) {
+    SCOPED_TRACE(parent + " -> " + child);
+    const std::size_t bytes = easynav::LocalizerMethodBase::one_transform_bytes(parent, child);
+    auto & component = node();
+    auto fits = component.tf_broadcaster(crom::Options::with_capacity(bytes).as_fixed());
+    auto short_one = component.tf_broadcaster(crom::Options::with_capacity(bytes - 1).as_fixed());
+    bool sent = false, refused = false;
+    in_cycles(
+      component, [&](crom::Cycle & cycle) {
+        fits.send(parent, child, cycle.now(), crom::Transform::from_xy_yaw(1.0, 2.0, 0.5));
+        sent = true;
+        try {
+          short_one.send(parent, child, cycle.now(), crom::Transform());
+        } catch (const crom::Error &) {
+          refused = true;
+        }
+      }, 1);
+    EXPECT_TRUE(sent);
+    EXPECT_TRUE(refused);
+  }
+}
+
+TEST_F(CoreMethodTest, ALocalizerTellsMapToOdomWithRoomForItsOwnFrames)
+{
+  easynav::TFInfo frames;
+  frames.tf_prefix = "a_robot_with_a_long_name";
+  easynav::set_tf_info(frames);
+  auto & component = node();
+  TestLocalizer localizer;
+  localizer.initialize(component, "test_localizer");
+  auto told = localizer.map_to_odom_broadcaster();
+  const auto & tf_info = easynav::get_tf_info();
+  crom::Time stamp;
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      stamp = cycle.now();
+      told.send(tf_info.map_frame, tf_info.odom_frame, stamp, crom::Transform());
+    }, 1);
+  bool seen_rt = false;
+  auto & tf = localizer.get_rt_tf();
+  easynav::testing::in_rt_cycles(
+    component, [&](crom::Cycle &) {
+      seen_rt = seen_rt || tf.at(tf_info.map_frame, tf_info.odom_frame, stamp).has_value();
+    }, 20);
+  EXPECT_TRUE(seen_rt);
+  // A transform with a longer child does not fit: the room is that of map -> odom.
+  bool refused = false;
+  in_cycles(
+    component, [&](crom::Cycle & cycle) {
+      try {
+        told.send(tf_info.map_frame, tf_info.robot_footprint_frame, cycle.now(), {});
+      } catch (const crom::Error &) {
+        refused = true;
+      }
+    }, 1);
+  EXPECT_TRUE(refused);
 }
 
 TEST_F(CoreMethodTest, ParametersAreThoseOfThePluginInItsComponent)

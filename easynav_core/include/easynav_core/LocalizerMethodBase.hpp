@@ -18,7 +18,9 @@
 #ifndef EASYNAV_CORE__LOCALIZERMETHODBASE_HPP_
 #define EASYNAV_CORE__LOCALIZERMETHODBASE_HPP_
 
+#include <cstddef>
 #include <mutex>
+#include <string>
 
 #include "crom/geometry_msgs/msg/pose_with_covariance_stamped.hpp"
 #include "crom/nav_msgs/msg/odometry.hpp"
@@ -50,7 +52,19 @@ public:
   /// map frame.
   [[nodiscard]] static bool is_valid_pose(const crom::nav_msgs::msg::Odometry & pose);
 
+  /// @brief The bytes of a /tf message with one transform from `parent` to `child`, as CROM
+  /// encodes it (CDR): the room a fixed broadcaster of that transform needs.
+  [[nodiscard]] static std::size_t one_transform_bytes(
+    const std::string & parent, const std::string & child);
+
 protected:
+  /**
+   * @brief What tells the transform from the map frame to the odometry frame (TFInfo) on
+   * /tf: fixed, with room for exactly that message, so that the real-time readers of /tf read
+   * it wait-free (CROM D-177). One per kind of cycle that tells it; after initialize().
+   */
+  [[nodiscard]] crom::TfBroadcaster map_to_odom_broadcaster();
+
   /// @brief The real-time part of the localization: prediction with odometry, typically.
   virtual void update_rt(NavState & nav_state) = 0;
 
