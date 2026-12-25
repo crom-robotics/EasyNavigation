@@ -20,8 +20,8 @@
 #
 # Starts a Zenoh router of its own, Gazebo without a window, and EasyNav; sends the goal
 # (3, 1 by default) and follows the Kobuki until it arrives; stops everything it started.
-# Logs go to ~/.cache/easynav_e2e. E2E_CROMD=<path> runs another cromd (to find which one
-# broke something); E2E_ENV="VAR=value ..." adds variables (CROM_STATS_PERIOD=10: the
+# Logs go to ~/.cache/easynav_e2e (E2E_WORK=<dir>: elsewhere). E2E_CROMD=<path> runs
+# another cromd (to find which one broke something); E2E_ENV="VAR=value ..." adds variables (CROM_STATS_PERIOD=10: the
 # counters of the gateway in its log). E2E_LATE_CLOCK=<seconds> starts the simulator that
 # long after EasyNav: its time comes while the components already run. E2E_LOCKSTEP=1:
 # cromd drives Gazebo in lockstep with the cycles (crom clock pin gazebo, D-62 (2)).
@@ -37,7 +37,7 @@ GOAL_Y=${3:-1.0}
 DOMAIN=${E2E_DOMAIN:-47}
 PORT=${E2E_ZENOH_PORT:-7491}
 HERE=$(cd "$(dirname "$0")" && pwd)
-WORK="$HOME/.cache/easynav_e2e"
+WORK="${E2E_WORK:-$HOME/.cache/easynav_e2e}"
 mkdir -p "$WORK"
 PARAMS="$HERE/../easynav_system/params/kobuki_costmap_mpc.params.yaml"
 
