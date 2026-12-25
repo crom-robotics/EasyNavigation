@@ -115,6 +115,11 @@ public:
   /// @brief Who this view writes as.
   [[nodiscard]] const std::string & owner() const {return owner_;}
 
+  /// @brief Says that the activities and chains of `component` use this state: a run of CROM
+  /// shares its locks among those of every component that says so, and `crom check` knows
+  /// who may hold them. Before the run; while it runs, nobody else reaches the state.
+  void used_by(crom::Component & component) const {component.uses(state_->index);}
+
   /// @brief Forgets the values this view keeps still: the next get() of each key gives its
   /// latest value. At the start of every cycle of the part that owns the view.
   void begin_cycle() {++cycle_;}
