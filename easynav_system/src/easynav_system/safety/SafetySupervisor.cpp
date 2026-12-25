@@ -65,11 +65,6 @@ constexpr std::size_t kDeviceNameSize = 64;
 // The stage of a heartbeat that is off (Hz): slower than any chain.
 constexpr double kIdleRate = 0.001;
 
-std::chrono::nanoseconds nanoseconds(double seconds)
-{
-  return std::chrono::nanoseconds(std::llround(seconds * 1e9));
-}
-
 // The value of a parameter of \p node, declared if it was not. One CROM refuses (not a
 // number) is reported like any other invalid value.
 template<typename T>
@@ -188,7 +183,7 @@ SafetySupervisor::check_system(crom::Component & node)
     options.reliable = true;
     options.capacity = 512;
     options.history = kHeartbeatsKept;
-    options.valid_for = nanoseconds(2.0 * heartbeat_period_);
+    options.valid_for = crom::Duration::from_seconds(2.0 * heartbeat_period_).to_chrono();
     heartbeat_out_ =
       node.connect_out<Heartbeat>(kHeartbeatTopic, options.as_fixed());
   }
@@ -483,7 +478,7 @@ SafetySupervisor::heartbeat_period() const
   if (!heartbeat_out_) {
     return std::nullopt;
   }
-  return nanoseconds(heartbeat_period_);
+  return crom::Duration::from_seconds(heartbeat_period_).to_chrono();
 }
 
 void
