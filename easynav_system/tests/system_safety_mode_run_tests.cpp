@@ -398,10 +398,13 @@ TEST_F(SystemSafetyModeRunTest, LateRtCyclesStopEasyNavInSafetyMode)
   EXPECT_FALSE(system.is_shutdown_requested()) << "on time";
   EXPECT_FALSE(safety_diagnostic(seen, "rt_cycle"));
 
-  // Every cycle ends late: three in a row, and EasyNav stops.
+  // Every cycle ends late: three in a row, and EasyNav stops. The PLC takes the heartbeats
+  // as they come: one that expired is not delivered (CROM D-166).
   asks.set("test.controller.block_ms", 150);
-  ASSERT_TRUE(until([&] {return system.state() == State::Finalized;}, 20s));
+  ASSERT_TRUE(
+    until([&] {(void)plc.alive(); return system.state() == State::Finalized;}, 20s));
   const auto result = run.join();
+  (void)plc.alive();
   EXPECT_FALSE(result.ok);
   EXPECT_NE(result.reason.find("[safety.mode] 3 of the last 3 real-time cycles ended late"),
     std::string::npos) << result.reason;

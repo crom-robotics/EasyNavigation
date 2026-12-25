@@ -810,10 +810,12 @@ TEST_F(ControllerNodeTest, EveryPathOfItsLifeCanBeRepeated)
     ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Cleanup)) << "round " << i;
     EXPECT_EQ(node.get_loaded_controller(), "");
   }
-  // Never configured, a node that is shut down commands nothing.
+  // Never configured, a node that is shut down commands nothing: nothing after what the
+  // other one sent (which the topic keeps, CROM D-166).
+  (void)cmd_vel_.get();
   ControllerNode never(with_controller().arguments());
   easynav::make_transition(never, crom::Transition::Shutdown);
-  EXPECT_EQ(cmd_vel_.get(), nullptr);
+  EXPECT_FALSE(cmd_vel_.updated());
 }
 
 TEST_F(ControllerNodeTest, PausedTheRobotBrakesWhateverTheControllerSaysAndThenGoesOn)
