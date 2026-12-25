@@ -110,7 +110,6 @@ SafetySupervisor::check_system(crom::Component & node)
   heartbeat_period_ = read(node, "safety.heartbeat.period", 0.0, errors);
   safety_status_timeout_ = read(node, "safety.status.timeout", 0.0, errors);
   max_pose_age_ = read(node, "safety.max_pose_age", 1.0, errors);
-  max_period_factor_ = read(node, "safety.rt_monitor.max_period_factor", 2.0, errors);
   const std::int64_t max_late_cycles =
     read(node, "safety.rt_monitor.max_late_cycles", std::int64_t{10}, errors);
   const std::int64_t window = read(node, "safety.rt_monitor.window", std::int64_t{0}, errors);
@@ -150,14 +149,6 @@ SafetySupervisor::check_system(crom::Component & node)
   if (std::isfinite(heartbeat_period_) && heartbeat_period_ > kLongestPeriod) {
     errors.push_back(
       "safety.heartbeat.period = " + std::to_string(heartbeat_period_) + " (at most a day)");
-  }
-  if (!std::isfinite(max_period_factor_) || max_period_factor_ <= 1.0 ||
-    max_period_factor_ > 1000.0)
-  {
-    errors.push_back(
-      "safety.rt_monitor.max_period_factor = " + std::to_string(max_period_factor_) +
-      " (> 1, at most 1000)");
-    max_period_factor_ = 2.0;
   }
   system_file_ = read(node, "safety.system_file", std::string(), errors);
   system_process_ = read(node, "safety.system_process", std::string("easynav"), errors);
@@ -540,9 +531,8 @@ SafetySupervisor::watch_rt_loop(NavState & nav_state, std::uint64_t late, std::u
   char message[kRtMessageSize];
   if (now_late) {
     std::snprintf(
-      message, sizeof(message), "A real-time cycle ended late, more than %g periods after "
-      "starting (%" PRIu64 " late and %" PRIu64 " skipped so far)", max_period_factor_, late,
-      skipped);
+      message, sizeof(message), "A real-time cycle ended late, after its period "
+      "(%" PRIu64 " late and %" PRIu64 " skipped so far)", late, skipped);
   } else {
     std::snprintf(message, sizeof(message), "Real-time cycles on time");
   }
@@ -551,13 +541,6 @@ SafetySupervisor::watch_rt_loop(NavState & nav_state, std::uint64_t late, std::u
   nav_state.set(kRtDiagnostic, rt_status_);
   nav_state.add_to_group(kDiagnosticsGroup, kRtDiagnostic);
   return true;
-}
-
-std::chrono::nanoseconds
-SafetySupervisor::rt_deadline(std::chrono::nanoseconds period) const
-{
-  return std::chrono::nanoseconds(
-    std::llround(static_cast<double>(period.count()) * max_period_factor_));
 }
 
 std::string
@@ -569,20 +552,17 @@ SafetySupervisor::on_rt_loop_ended(NavState & nav_state, const crom::RunReport &
   if (!stopped && !late && (!rt_reported_ || rt_status_.level == Status::OK)) {
     return "";
   }
-  char factor[32];
-  std::snprintf(factor, sizeof(factor), "%g", max_period_factor_);
   const std::string counted = std::to_string(rt.deadline_misses) + " late and " +
     std::to_string(rt.skipped) + " skipped of " + std::to_string(rt.steps) + " in this run";
   std::string message;
   if (stopped) {
     rt_status_.level = Status::ERROR;
     message = std::to_string(max_late_cycles_) + " of the last " +
-      std::to_string(late_cycles_window_) + " real-time cycles ended late, more than " + factor +
-      " periods after starting (" + counted + ")";
+      std::to_string(late_cycles_window_) + " real-time cycles ended late, after their period (" +
+      counted + ")";
   } else if (late) {
     rt_status_.level = Status::WARN;
-    message = std::string("Real-time cycles ended late, more than ") + factor +
-      " periods after starting (" + counted + ")";
+    message = "Real-time cycles ended late, after their period (" + counted + ")";
   } else {
     rt_status_.level = Status::OK;
     message = "Real-time cycles on time";

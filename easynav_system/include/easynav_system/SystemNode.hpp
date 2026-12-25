@@ -97,8 +97,8 @@ namespace easynav
  *       /recovery_node           <rec>.freq      the recovery system looks at it all
  *       /system_node:nav_state   nav_state_freq  the navigation state as text
  *
- * A real-time cycle has a deadline ("safety.rt_monitor.max_period_factor" periods): CROM
- * counts the late ones and says them, and in safety mode too many of them end the run.
+ * A real-time cycle must end within its period, its deadline: CROM counts the late ones and
+ * says them, and in safety mode too many of them end the run.
  *
  * Every step runs when the schedule says, and three of them also at once when there is
  * something new to work on (triggers of CROM: in the same cycle and in order, never a

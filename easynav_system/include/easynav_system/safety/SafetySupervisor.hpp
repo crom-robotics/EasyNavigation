@@ -66,12 +66,10 @@ inline constexpr char kSafetyStatusTopic[] = "easynav_safety_status";
  * - "safety.heartbeat.period" (s, default 0: off; required in safety mode): a Heartbeat is
  *   published on "easynav_heartbeat" from the real-time chain, so it stops if that chain does;
  *   each one is good for two periods.
- * - "safety.rt_monitor.*": the real-time chain is watched by CROM, not here. A cycle that ends
- *   more than "max_period_factor" periods (default 2.0) after it had to start is late: CROM
- *   counts it and says it. (Cycles slower than the period start later and later, until CROM
- *   skips one: their lateness adds up.) In safety mode, "max_late_cycles" (default 10) late
- *   ones among the last "window" cycles (default 0: as many, so in a row; at most 64) stop
- *   EasyNav. What CROM counts (late, skipped) is told in "diagnostics.rt_cycle": a WARN from a
+ * - "safety.rt_monitor.*": the real-time chain is watched by CROM, not here. A cycle that does
+ *   not end within its period, its deadline, is late: CROM counts it and says it. In safety
+ *   mode, "max_late_cycles" (default 10) late ones among the last "window" cycles (default 0:
+ *   as many, so in a row; at most 64) stop EasyNav. What CROM counts (late, skipped) is told in "diagnostics.rt_cycle": a WARN from a
  *   late cycle until one is on time, an ERROR if they stopped EasyNav; the heartbeat carries it
  *   too: RT_LATE, or RT_ERROR when there are as many as would stop EasyNav, in any mode (in
  *   safety mode, one last heartbeat when they do). CROM reacts only on the clock of the
@@ -148,9 +146,6 @@ public:
 
   /// @brief One heartbeat, at \p now, from the real-time chain. Nothing without a period.
   void beat(crom::Time now);
-
-  /// @brief How long a real-time cycle of \p period may take before it is late.
-  [[nodiscard]] std::chrono::nanoseconds rt_deadline(std::chrono::nanoseconds period) const;
 
   /// @brief In safety mode, this many late cycles...
   [[nodiscard]] std::uint32_t max_late_cycles() const {return max_late_cycles_;}
@@ -233,7 +228,6 @@ private:
   Status pose_status_;
 
   // Late real-time cycles: CROM counts them and reacts; told here when the chain ends.
-  double max_period_factor_ {2.0};
   std::uint32_t max_late_cycles_ {10};
   std::uint32_t late_cycles_window_ {10};
   bool rt_reported_ {false};

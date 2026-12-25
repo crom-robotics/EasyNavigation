@@ -732,9 +732,8 @@ SystemNode::run_once(
   }
   // A step held for want of fresh data is never silent: which input, and since when.
   rt_schedule.on_stale(crom::Miss::Warn, 15);
-  // A cycle that takes too long is late: CROM counts it and says it. In safety mode, too
-  // many late ones end the run, and EasyNav with it.
-  rt_schedule.deadline(safety_.rt_deadline(rt_schedule.period()));
+  // A cycle that does not end within its period is late: CROM counts it and says it. In
+  // safety mode, too many late ones end the run, and EasyNav with it.
   if (safety_.is_safety_mode()) {
     rt_schedule.on_miss(
       crom::Miss::Stop, safety_.max_late_cycles(), safety_.late_cycles_window());
@@ -929,12 +928,11 @@ SystemNode::are_known(const std::vector<ParameterChange> & changes, const std::s
 SystemNode::FixedParameters
 SystemNode::fixed_parameters()
 {
-  // The rate and the deadline of a chain, and whether it runs in real time, are CROM's to
-  // keep for as long as it runs.
+  // The rate of a chain (its deadline), its reaction to late cycles, and whether it runs in
+  // real time are CROM's to keep for as long as it runs.
   static const std::vector<std::string> names {
     "rt_freq", "freq", "slow_freq", "use_real_time", "safety.mode", "safety.lock_memory",
-    "safety.rt_monitor.max_period_factor", "safety.rt_monitor.max_late_cycles",
-    "safety.rt_monitor.window"};
+    "safety.rt_monitor.max_late_cycles", "safety.rt_monitor.window"};
   const auto values = param_values();
   FixedParameters fixed;
   for (const auto & name : names) {
