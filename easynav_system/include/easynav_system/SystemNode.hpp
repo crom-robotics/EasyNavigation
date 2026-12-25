@@ -352,10 +352,16 @@ private:
   // there. A mailbox of CROM: sending never waits, not even in real time, and nothing is
   // lost in silence (D-87).
   // Made again for each run (make_abort_mailbox()): its receiver is of the activity it was
-  // given to.
-  std::optional<crom::Mailbox<crom::std_msgs::msg::String>> aborts_;
-  std::optional<crom::MailboxSender<crom::std_msgs::msg::String>> abort_sender_;
-  std::optional<crom::MailboxReceiver<crom::std_msgs::msg::String>> abort_receiver_;
+  // given to. Its ends go before it (members are destroyed in reverse order).
+  struct Aborts
+  {
+    explicit Aborts(std::size_t capacity)
+    : mailbox("aborts", capacity), sender(mailbox.sender()), receiver(mailbox.receiver()) {}
+    crom::Mailbox<crom::std_msgs::msg::String> mailbox;
+    crom::MailboxSender<crom::std_msgs::msg::String> sender;
+    crom::MailboxReceiver<crom::std_msgs::msg::String> receiver;
+  };
+  std::unique_ptr<Aborts> aborts_;
   void make_abort_mailbox();
 
   // In the goals stage: the abort asked meanwhile, if any.
