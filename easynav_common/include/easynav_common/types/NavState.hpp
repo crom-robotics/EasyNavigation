@@ -219,17 +219,20 @@ public:
     keys_changed();
   }
 
-  /// @brief Adds `key` to the group `group_key` (made if missing). Nothing if it is there.
+  /// @brief Adds `key` to the group `group_key` (made if missing). Nothing if it is there:
+  /// keys_version() changes only if the group did.
   void add_to_group(const std::string & group_key, const std::string & key)
   {
-    state_->index.with(
+    const bool added = state_->index.with(
       [&](Index & index) {
         auto & members = index.groups[group_key];
-        if (std::find(members.begin(), members.end(), key) == members.end()) {
-          members.push_back(key);
+        if (std::find(members.begin(), members.end(), key) != members.end()) {
+          return false;
         }
+        members.push_back(key);
+        return true;
       });
-    keys_changed();
+    if (added) {keys_changed();}
   }
 
   /// @brief Whether there is a group `group_key`.

@@ -368,6 +368,11 @@ TEST(NavStateTest, TheVersionOfTheKeysChangesOnlyWhenTheKeysOrTheGroupsDo)
   EXPECT_TRUE(changed());
   writer.add_to_group("numbers", "b");
   EXPECT_TRUE(changed());
+  // Adding what is there already changes nothing: who reads the keys looks them up again only
+  // when they change (in a real-time step, looking them up allocates).
+  writer.add_to_group("numbers", "b");
+  writer.add_to_group("numbers", "a");
+  EXPECT_FALSE(changed());
   writer.add_to_group("others", "c");
   EXPECT_TRUE(changed());
   writer.set_group("numbers", {});
