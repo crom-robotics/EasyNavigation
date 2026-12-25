@@ -804,6 +804,19 @@ TEST_F(NavStateTextTest, TheTextHasEveryKeyWithItsPrinter)
   ASSERT_TRUE(navigator.navigate_to(4.0));
   ASSERT_TRUE(until([&] {return look(seen).has("test.recovery.command_x");}));
 
+  const std::vector<std::string> expected = {"cmd_vel", "cmd_vel.proposal.controller",
+    "goal_tolerance.height", "goal_tolerance.position", "goal_tolerance.yaw", "goals", "laser",
+    "navigation_paused", "navigation_state", "odom", "path", "robot_pose", "test.command",
+    "test.robot_pose", "test.controller.updates", "test.maps.robot_x", "test.planner.updates",
+    "test.recovery.navigating"};
+  // Every stage has written its key: under load the slowest ones come late.
+  const auto complete = [&](const Told & t) {
+      for (const auto & key : expected) {
+        if (t.keys.count(key) != 1u) {return false;}
+      }
+      return true;
+    };
+
   // Told with every key the state has: as a view of it says them.
   ASSERT_TRUE(
     until(
@@ -812,17 +825,13 @@ TEST_F(NavStateTextTest, TheTextHasEveryKeyWithItsPrinter)
         // (And with what the slowest stage says of the mission, which it finds out last.)
         return !reader.texts.empty() &&
                told(reader.texts.back()).keys == told(look(seen).debug_string()).keys &&
+               complete(told(reader.texts.back())) &&
                reader.texts.back().find("test.recovery.navigating = true\n") != std::string::npos;
       })) << (reader.texts.empty() ? "nothing told" : reader.texts.back()) << "\n--- but:\n" <<
     look(seen).debug_string();
   const std::string text = reader.texts.back();
   const Told all = told(text);
-  for (const std::string key : {"cmd_vel", "cmd_vel.proposal.controller", "goal_tolerance.height",
-      "goal_tolerance.position", "goal_tolerance.yaw", "goals", "laser", "navigation_paused",
-      "navigation_state", "odom", "path", "robot_pose", "test.command", "test.robot_pose",
-      "test.controller.updates", "test.maps.robot_x", "test.planner.updates",
-      "test.recovery.navigating"})
-  {
+  for (const auto & key : expected) {
     EXPECT_EQ(all.keys.count(key), 1u) << key << " in:\n" << text;
   }
 
