@@ -593,7 +593,7 @@ class TestView
     return system_->in_quiet(std::forward<Work>(work), std::chrono::seconds(10));
   }
 
-  static constexpr std::chrono::milliseconds kLookEvery {10};
+  static constexpr std::chrono::milliseconds kLookEvery {50};
 
 public:
   /// @param owner Who it writes as.

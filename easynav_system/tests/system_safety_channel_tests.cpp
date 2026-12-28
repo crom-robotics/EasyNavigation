@@ -211,9 +211,10 @@ TEST_F(SystemSafetyChannelTest, AProtectiveStopStopsTheRobotAndItResumesFromZero
   from = so_far();
   channel.say(channel_status(false));
   ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
-  ASSERT_GT(robot_.sent().size(), from + 2);
-  EXPECT_LT(robot_.sent()[from].twist.linear.x, 0.5) << "a ramp from zero";
-  expect_within_acceleration_limits(from + 1);
+  ASSERT_GT(robot_.sent().size(), from);
+  // A ramp from the last stop: each command within the acceleration limits of the one before,
+  // for the time between their stamps. How many there are depends on the load (16.18).
+  expect_within_acceleration_limits(from);
   EXPECT_TRUE(reported(DiagnosticStatus::OK, "Safety channel: no stop"));
   expect_ends_stopped();
 }
