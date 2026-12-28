@@ -1,0 +1,30 @@
+# EasyNav on the Kobuki in safety mode: on top of kobuki_costmap_mpc.params.yaml, as
+# kobuki.system.yaml starts it.
+#
+#   system_main --ros-args --params-file kobuki_costmap_mpc.params.yaml \
+#     --params-file kobuki_safety.params.yaml
+#
+# Paths are relative to where EasyNav starts, as those of the run line of the system file.
+
+system_node:
+  ros__parameters:
+    # D = T = 10 ms: the real-time chain and the longest blocking by the slow chain fit on the
+    # one processor of EasyNav (crom check --file kobuki.system.yaml). At 200 Hz they do not.
+    rt_freq: 100.0
+    safety:
+      mode: true
+      system_file: kobuki.system.yaml
+      # What the safety PLC lets the robot do, at most.
+      plc_limits:
+        max_linear_vel: 1.0
+        max_angular_vel: 2.0
+      heartbeat:
+        period: 0.1
+      # The safety channel: silent this long, the robot stops.
+      status:
+        timeout: 0.5
+
+controller_node:
+  ros__parameters:
+    # The command is said again this often, so that the base knows EasyNav is alive.
+    cmd_vel_keepalive_period: 0.1

@@ -25,9 +25,10 @@
 # counters of the gateway in its log). E2E_LATE_CLOCK=<seconds> starts the simulator that
 # long after EasyNav: its time comes while the components already run. E2E_LOCKSTEP=1:
 # cromd drives Gazebo in lockstep with the cycles (crom clock pin gazebo, D-62 (2)).
-# E2E_SAFE=1: in safety mode, with a safety PLC that stops the robot, limits its speed and
-# goes silent on the way (tools/plc.py), and at the end down and up by crom mode; the run is
-# good if it did all that and arrived.
+# E2E_SAFE=1: in safety mode (kobuki_safety.params.yaml, pinned as kobuki.system.yaml says),
+# with a safety PLC that stops the robot, limits its speed and goes silent on the way
+# (tools/plc.py), and at the end down and up by crom mode; the run is good if it did all that
+# and arrived.
 # E2E_LOAD=<n>: n processes that keep a processor busy each, for a slow machine.
 
 set -u
@@ -109,21 +110,20 @@ for i in $(seq 1 "${E2E_LOAD:-0}"); do start "load$i" "while :; do :; done"; don
 if [ -z "${E2E_LATE_CLOCK:-}" ]; then start_gazebo; fi
 
 SAFE=()
+PIN=()
 if [ -n "${E2E_SAFE:-}" ]; then
   start plc "$ENV && exec python3 $HERE/plc.py"
-  # The system file of the Kobuki, with the parameters of this run.
+  # The system file of the Kobuki, with the parameters files of this run.
   SYSTEM="$WORK/kobuki.system.yaml"
-  sed "s|--params-file .*|--params-file $PARAMS|" \
+  sed "s|--params-file \([^ ]*\)|--params-file $HERE/../easynav_system/params/\1|g" \
     "$HERE/../easynav_system/params/kobuki.system.yaml" > "$SYSTEM"
-  SAFE=(-p system_node:safety.mode:=true
-    -p system_node:safety.plc_limits.max_linear_vel:=1.0
-    -p system_node:safety.plc_limits.max_angular_vel:=2.0
-    -p system_node:safety.heartbeat.period:=0.1
-    -p system_node:safety.status.timeout:=0.5
-    -p system_node:safety.system_file:=$SYSTEM
-    -p controller_node:cmd_vel_keepalive_period:=0.1)
+  SAFE=(--params-file "$HERE/../easynav_system/params/kobuki_safety.params.yaml"
+    -p system_node:safety.system_file:=$SYSTEM)
+  # As deployed: on the processors the system file gives EasyNav (E2E_PIN=<cpus>: others).
+  CPUS=${E2E_PIN:-$(sed -n 's/^ *cpus: *\[\(.*\)\].*/\1/p' "$SYSTEM" | tr -d ' ')}
+  [ -n "$CPUS" ] && PIN=(taskset -c "$CPUS")
 fi
-start easynav "$ENV && exec ros2 run easynav_system system_main --ros-args --params-file $PARAMS ${SAFE[*]}"
+start easynav "$ENV && exec ${PIN[*]} ros2 run easynav_system system_main --ros-args --params-file $PARAMS ${SAFE[*]}"
 # The daemon of the domain comes with EasyNav: then it is told to drive the world.
 if [ -n "${E2E_LOCKSTEP:-}" ]; then
   for i in $(seq 1 60); do
