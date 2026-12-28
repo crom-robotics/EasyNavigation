@@ -45,15 +45,19 @@ budgets:
   /recovery_node:rt: 400us          # seen 151 us
   /controller_node:cmd_vel: 200us   # seen 52 us
 
-# The longest any thread holds a lock of the navigation state (the family nav_state*): the
-# blocking the real-time chain may suffer from each thread below it. Twice the longest crom ps
-# saw in the same four runs with two busy processors, EasyNav on any processor: the slow
-# chain 267 us, /system_node:goals 46 us, /sensors_node:sense and /system_node:supervise
-# never. CROM takes one figure per family, so that of the slow chain holds for all four.
-# Pinned to one processor the slow chain's holds reach 1.6 ms, but as crom ps measures them:
-# from start to end, also while the real-time chain preempts the holder (not blocking it).
+# The longest each thread below the real-time chain holds a lock of the navigation state (the
+# family nav_state*): the blocking the chain may suffer from each. Twice the longest crom ps saw
+# in the four safety runs of tools/e2e_kobuki_sim.sh (E2E_SAFE=1, EasyNav pinned as above), in
+# CPU time, also after crom mode took EasyNav down and up: the slow chain 110 us, /system_node
+# (its cycle and its transitions) 55 us, /sensors_node:sense 46 us, /system_node:goals 42 us,
+# /system_node:supervise 25 us.
 sections:
-  nav_state*: 550us                 # seen 267 us
+  nav_state*:
+    slow: 220us
+    /system_node: 110us
+    /sensors_node:sense: 100us
+    /system_node:goals: 90us
+    /system_node:supervise: 50us
 
 # What the whole robot is doing, seen and changed with crom mode. EasyNav is one life cycle:
 # down, it leaves the robot stopped; lost, the base stops by itself when no command comes

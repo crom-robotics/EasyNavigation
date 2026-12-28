@@ -155,6 +155,8 @@ if [ -n "${E2E_SAFE:-}" ]; then
       >> "$WORK/modes.txt" 2>&1 || { MODES="failed: crom mode $step"; break; }
   done
   echo "MODES $MODES"
+  # Again after the transitions: how long they held what they share.
+  env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom ps" > "$WORK/crom_ps_after_modes.txt" 2>&1
 fi
 env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom clock" > "$WORK/crom_clock.txt" 2>&1
 # What CROM knows of the topics the robot depends on: a run that does not move says why.
