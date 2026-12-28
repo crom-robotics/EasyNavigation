@@ -70,6 +70,7 @@ void PointPerceptionHandler::on_initialize()
             "Unsupported message type for PointPerceptionHandler [" + msg_type + "]");
   }
   tf_.emplace(get_component().tf(kRealTimeCycle));
+  declare<PointPerception>(get_sensor_name());
 }
 
 void PointPerceptionHandler::add_inputs(crom::Inputs & inputs)

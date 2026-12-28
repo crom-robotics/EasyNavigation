@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "crom/crom.hpp"
+#include "easynav_common/types/NavState.hpp"
 #include "pluginlib/class_loader.hpp"
 
 namespace easynav
@@ -97,11 +98,13 @@ public:
 
   /**
    * @brief Loads the plugins listed in the types parameter, declaring it if needed.
+   * @param nav_state The navigation state as the node configures: each plugin declares the
+   * keys it writes there.
    * @param prepare Called with each plugin before it is initialized: what the node gives it
    * that it may need while it initializes.
    * @return false (and nothing loaded) if the configuration is wrong or a plugin fails.
    */
-  bool configure(const Prepare & prepare = {})
+  bool configure(NavState & nav_state, const Prepare & prepare = {})
   {
     const std::vector<std::string> types =
       component_.param(types_parameter_, std::vector<std::string>{}).get();
@@ -115,7 +118,7 @@ public:
 
     std::vector<Loaded> loaded;
     for (const auto & type : types) {
-      auto item = create(type, resolve_plugin_class(type), prepare);
+      auto item = create(type, resolve_plugin_class(type), nav_state, prepare);
       if (!item) {
         discard(loaded);
         return false;
@@ -229,7 +232,8 @@ private:
   }
 
   std::optional<Loaded> create(
-    const std::string & alias, const std::string & plugin_class, const Prepare & prepare)
+    const std::string & alias, const std::string & plugin_class, NavState & nav_state,
+    const Prepare & prepare)
   {
     try {
       component_.info(
@@ -240,7 +244,7 @@ private:
       item.plugin_class = plugin_class;
       item.instance = loader_->createSharedInstance(plugin_class);
       if (prepare) {prepare(*item.instance);}
-      item.instance->initialize(component_, alias);
+      item.instance->initialize(component_, alias, nav_state);
 
       component_.info(
         "Loaded %s %s [%s]", base_class_.c_str(), alias.c_str(), plugin_class.c_str());

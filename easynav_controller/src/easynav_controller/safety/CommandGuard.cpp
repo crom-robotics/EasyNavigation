@@ -53,6 +53,13 @@ CommandGuard::declare_parameters(crom::Component & node)
   (void)node.param("cmd_vel_keepalive_period", kDefaultKeepalivePeriod);
 }
 
+void
+CommandGuard::declare(NavState & nav_state)
+{
+  nav_state.declare<Status>(kDiagnostic);
+  nav_state.add_to_group(kDiagnosticsGroup, kDiagnostic);
+}
+
 bool
 CommandGuard::configure(crom::Component & node)
 {
@@ -243,7 +250,6 @@ CommandGuard::write_report(NavState & nav_state, std::uint8_t level, const std::
   }
 
   nav_state.set(kDiagnostic, status_);
-  nav_state.add_to_group(kDiagnosticsGroup, kDiagnostic);
   return true;
 }
 

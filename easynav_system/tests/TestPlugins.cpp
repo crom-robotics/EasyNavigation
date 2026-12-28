@@ -25,6 +25,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -122,6 +123,13 @@ private:
 /// "test.maps.robot_x" (double), once it has a pose.
 class MapsManager : public easynav::MapsManagerBase
 {
+public:
+  void on_initialize() override
+  {
+    declare<int>(kMapsUpdates);
+    declare<double>("test.maps.robot_x");
+  }
+
 protected:
   void update(NavState & nav_state) override
   {
@@ -141,6 +149,13 @@ private:
 /// update of the maps manager it found in "test.planner.maps_updates" (int).
 class Planner : public easynav::PlannerMethodBase
 {
+public:
+  void on_initialize() override
+  {
+    declare<int>("test.planner.updates");
+    declare<int>("test.planner.maps_updates");
+  }
+
 protected:
   void update(NavState & nav_state) override
   {
@@ -178,7 +193,10 @@ private:
 /// "test.controller.updates" (int), "test.controller.path_end_x" (double: where the path it
 /// found ends, once there is one with poses), "test.controller.perceptions" (int: the valid
 /// point perceptions it found), "test.controller.max_linear_vel" (double: the top speed of
-/// the robot limits it was configured with). While "test.controller.block_ms" (int) is more
+/// the robot limits it was configured with), "test.controller.keys_moved" (bool: whether the
+/// keys of the navigation state changed since its first update). With ".undeclared" true it
+/// also leaves "test.controller.undeclared" (int), a key it never declared. While
+/// "test.controller.block_ms" (int) is more
 /// than zero, every update first blocks its cycle for that long: a controller that overruns.
 /// While "test.controller.allocate" (int) is, every update allocates memory that many times.
 class Controller : public easynav::ControllerMethodBase
@@ -190,6 +208,13 @@ public:
     cmd_vel_.header.frame_id = easynav::get_tf_info().robot_footprint_frame;
     cmd_vel_.twist.linear.x = parameter("linear", 0.0);
     cmd_vel_.twist.angular.z = parameter("angular", 0.0);
+    declare<int>("test.controller.updates");
+    declare<double>("test.controller.path_end_x");
+    declare<int>("test.controller.perceptions");
+    declare<double>("test.controller.max_linear_vel");
+    declare<bool>("test.controller.keys_moved");
+    keys_version_.reset();
+    undeclared_ = parameter("undeclared", false);
   }
 
 protected:
@@ -224,6 +249,13 @@ protected:
       max_linear_vel_ = get_robot_limits().max_linear_vel;
     }
     nav_state.set(max_linear_vel, *max_linear_vel_);
+    static const std::string keys_moved = "test.controller.keys_moved";
+    if (!keys_version_) {keys_version_ = nav_state.keys_version();}
+    nav_state.set(keys_moved, nav_state.keys_version() != *keys_version_);
+    if (undeclared_) {
+      static const std::string undeclared = "test.controller.undeclared";
+      nav_state.set(undeclared, updates_);
+    }
 
     if (nav_state.has(kAskedCommand)) {
       cmd_vel_.twist = nav_state.get<TwistStamped>(kAskedCommand).twist;
@@ -236,6 +268,8 @@ private:
   TwistStamped cmd_vel_;
   easynav::PointPerceptionsReader points_;
   std::optional<double> max_linear_vel_;
+  std::optional<std::uint64_t> keys_version_;
+  bool undeclared_ {false};
   std::unique_ptr<int> allocated_;
   int updates_ {0};
 };
@@ -254,6 +288,23 @@ private:
 /// "test.recovery.speed_accepted", "test.recovery.restore_accepted").
 class RecoveryManager : public easynav::RecoveryManagerBase
 {
+public:
+  void on_initialize() override
+  {
+    for (const char * key : {"test.recovery.updates", "test.recovery.instance",
+        "test.recovery.path_poses", "test.recovery.restore_asked"})
+    {
+      declare<int>(key);
+    }
+    declare<double>("test.recovery.command_x");
+    declare<double>("test.recovery.speed_asked");
+    for (const char * key : {"test.recovery.navigating", "test.recovery.speed_accepted",
+        "test.recovery.restore_accepted"})
+    {
+      declare<bool>(key);
+    }
+  }
+
 protected:
   void update(NavState & nav_state) override
   {

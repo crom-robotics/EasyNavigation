@@ -68,7 +68,9 @@ LocalizerNode::on_transition(crom::Transition transition)
 bool
 LocalizerNode::on_configure()
 {
-  return localizer_.configure();
+  // The pose of the robot, of any localizer: made before anything runs.
+  nav_state_.main().declare<crom::nav_msgs::msg::Odometry>("robot_pose");
+  return localizer_.configure(nav_state_.main());
 }
 
 bool

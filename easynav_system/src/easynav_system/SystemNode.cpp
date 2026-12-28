@@ -163,6 +163,8 @@ SystemNode::on_transition(crom::Transition transition)
 bool
 SystemNode::on_configure()
 {
+  // Its nodes declare their keys of the navigation state now (NavState::declare()).
+  state_.seal(false);
   // Both, to report every error.
   const bool system_valid = check_system_parameters();
   const bool safety_valid = safety_.check_system(*this);
@@ -215,6 +217,8 @@ SystemNode::on_configured()
     return false;
   }
   safety_.on_configured(get_all_nodes(), nav_state_.main());
+  // Every key is declared: one made from now on is said (see supervise()).
+  state_.seal(true);
   return true;
 }
 
@@ -412,6 +416,16 @@ SystemNode::supervise(crom::Cycle & cycle)
   // An unrecoverable problem, found by the recovery system: EasyNav ends.
   if (shutdown_requested_) {
     cycle.stop();
+  }
+  // A key made while EasyNav runs: who sets it did not declare it when configuring.
+  if (const auto version = state_.keys_version(); version != keys_seen_) {
+    keys_seen_ = version;
+    for (const auto & key : state_.take_keys_made_late()) {
+      warn(
+        "NavState key \"%s\" was made while EasyNav runs: declare it when its part configures "
+        "(NavState::declare()); making it allocates, and every reader looks its keys up again",
+        key.c_str());
+    }
   }
 }
 

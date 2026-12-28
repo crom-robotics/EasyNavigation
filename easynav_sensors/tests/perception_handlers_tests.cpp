@@ -356,15 +356,22 @@ TEST_F(PerceptionHandlersTest, TheOdometryHandlerLeavesTheMessageUnderItsKey)
     Parameters().set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry")
     .set("gps.topic", "odom").set("gps.type", "nav_msgs/msg/Odometry")
     .set("gps.nav_state_key", "robot_pose").arguments());
-  easynav::OdometryPerceptionHandler wheels, gps;
-  wheels.initialize(node, "wheels");
-  gps.initialize(node, "gps");
-  EXPECT_EQ(wheels.nav_state_key(), "wheels") << "the name of the sensor by default";
-  EXPECT_EQ(gps.nav_state_key(), "robot_pose");
-  auto odometry = driver_.connect_out<Odometry>("odom");
   NavState state;
   NavState sensors = state.view("sensors_node");
   NavState reader = state.view("reader");
+  // The localizer was first: the robot pose is its key, opened to the sensor that takes its
+  // place when the sensor initializes.
+  NavState localizer = state.view("localizer_node");
+  localizer.declare<Odometry>("robot_pose");
+  easynav::OdometryPerceptionHandler wheels, gps;
+  wheels.initialize(node, "wheels", sensors);
+  gps.initialize(node, "gps", sensors);
+  EXPECT_EQ(wheels.nav_state_key(), "wheels") << "the name of the sensor by default";
+  EXPECT_EQ(gps.nav_state_key(), "robot_pose");
+  EXPECT_EQ(state.keys_of<Odometry>(), (std::vector<std::string>{"robot_pose", "wheels"}))
+    << "declared when they initialize";
+  EXPECT_FALSE(reader.has("wheels"));
+  auto odometry = driver_.connect_out<Odometry>("odom");
 
   Odometry odom;
   odom.header.frame_id = "odom";
@@ -387,7 +394,6 @@ TEST_F(PerceptionHandlersTest, TheOdometryHandlerLeavesTheMessageUnderItsKey)
   EXPECT_EQ(reader.get<Odometry>("wheels"), odom);
 
   // The robot pose is a key of the localizer too: opened to this sensor, whoever was first.
-  NavState localizer = state.view("localizer_node");
   localizer.set("robot_pose", Odometry());
   EXPECT_NO_THROW(gps.set_perception(sensors));
   EXPECT_EQ(reader.get<Odometry>("robot_pose"), odom);

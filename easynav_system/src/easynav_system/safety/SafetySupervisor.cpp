@@ -291,6 +291,15 @@ SafetySupervisor::check_controller(ControllerNode & controller) const
 void
 SafetySupervisor::on_configured(const Nodes & nodes, NavState & nav_state)
 {
+  // Its keys, made before anything runs.
+  nav_state.declare<std::string>("configuration_hash");
+  nav_state.declare<SafetyChannelState>(kSafetyStatus);
+  nav_state.declare<bool>(kInhibitMotion);
+  for (const auto & key : {kChannelDiagnostic, kRtDiagnostic, kPoseDiagnostic}) {
+    nav_state.declare<Status>(key);
+    nav_state.add_to_group(kDiagnosticsGroup, key);
+  }
+
   const auto dump = configuration_dump(nodes);
   const auto hash = sha256_hex(dump);
   {
@@ -469,7 +478,6 @@ SafetySupervisor::report_channel(NavState & nav_state, std::uint8_t level, const
     }
   }
   nav_state.set(kChannelDiagnostic, channel_status_);
-  nav_state.add_to_group(kDiagnosticsGroup, kChannelDiagnostic);
 }
 
 std::optional<std::chrono::nanoseconds>
@@ -534,7 +542,6 @@ SafetySupervisor::watch_rt_loop(NavState & nav_state, std::uint64_t late, std::u
   rt_status_.message.assign(message);
   rt_status_.values.clear();
   nav_state.set(kRtDiagnostic, rt_status_);
-  nav_state.add_to_group(kDiagnosticsGroup, kRtDiagnostic);
   return true;
 }
 
@@ -589,7 +596,6 @@ SafetySupervisor::on_rt_loop_ended(NavState & nav_state, const crom::RunReport &
     }
   }
   nav_state.set(kRtDiagnostic, rt_status_);
-  nav_state.add_to_group(kDiagnosticsGroup, kRtDiagnostic);
   if (!stopped) {
     return "";
   }
@@ -665,7 +671,6 @@ SafetySupervisor::check_pose_age(NavState & nav_state, crom::Time now)
     }
   }
   nav_state.set(kPoseDiagnostic, pose_status_);
-  nav_state.add_to_group(kDiagnosticsGroup, kPoseDiagnostic);
   return true;
 }
 

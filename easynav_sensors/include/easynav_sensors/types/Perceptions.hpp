@@ -122,7 +122,8 @@ namespace detail
 /// \brief Which perceptions of the NavState are asked for.
 enum class PerceptionsScope : std::uint8_t {BY_TYPE, NO_GROUP, GROUP};
 
-/// \brief The keys of the perceptions of type \p T in \p scope, as the NavState is now.
+/// \brief The keys of the perceptions of type \p T in \p scope, as the NavState is now: those
+/// declared, with data or not yet.
 template<typename T>
 std::vector<std::string> perception_keys(
   const NavState & nav_state, PerceptionsScope scope, const std::string & group)
@@ -135,7 +136,7 @@ std::vector<std::string> perception_keys(
       return std::binary_search(keys.begin(), keys.end(), key);
     };
   if (scope == PerceptionsScope::GROUP) {
-    // In the order of the group. A sensor without data yet has no value: it is not there.
+    // In the order of the group.
     std::vector<std::string> members = nav_state.get_group_keys(group);
     members.erase(
       std::remove_if(
@@ -151,13 +152,15 @@ std::vector<std::string> perception_keys(
   return keys;
 }
 
-/// \brief The values of \p keys (of type \p T, already set) in \p out, without copies.
+/// \brief The values of \p keys (of type \p T) in \p out, without copies. A sensor without
+/// data yet has no value: it is not there.
 template<typename T>
 void perceptions_at(
   const NavState & nav_state, const std::vector<std::string> & keys, PerceptionsOf<T> & out)
 {
   out.clear();
   for (const std::string & key : keys) {
+    if (!nav_state.has(key)) {continue;}
     // An owner of nothing: the value stays where it is, in the NavState.
     out.emplace_back(std::shared_ptr<void>(), &nav_state.get<T>(key));
   }
@@ -224,9 +227,10 @@ PerceptionsOf<T> get_to_vector(const NavState & nav_state, const std::string & k
  *     const PointPerceptions & perceptions = points_.read(nav_state);
  *
  * What read() gives is what get_no_group() / get_group() / get_by_type() give, without their
- * cost: the list keeps its room, and which keys there are (that takes the lock of the NavState
- * and makes a list) is looked up again only when a key or a group of the NavState is new. So
- * a read allocates nothing while the sensors are the same: what a real-time update needs.
+ * cost: the list has room for every key, and which keys there are (that takes the lock of the
+ * NavState and makes a list) is looked up again only when a key or a group of the NavState is
+ * new, which is never while EasyNav runs (NavState::declare()). So a read allocates nothing,
+ * also when a sensor gets its first data: what a real-time update needs.
  */
 template<typename T>
 class PerceptionsReader
@@ -258,6 +262,8 @@ public:
     if (!keys_version_ || *keys_version_ != version) {
       keys_ = detail::perception_keys<T>(nav_state, scope_, group_);
       keys_version_ = version;
+      perceptions_.reserve(keys_.size());
+      nav_state.prepare(keys_);
     }
     detail::perceptions_at(nav_state, keys_, perceptions_);
     return perceptions_;
@@ -296,17 +302,34 @@ public:
   ///
   /// \param component The component of the sensors node. It outlives the handler.
   /// \param sensor_name Name of the sensor (used as parameter namespace prefix).
-  void initialize(crom::Component & component, const std::string & sensor_name)
+  /// \param nav_state The NavState as the sensors node configures: where the handler
+  /// declares the keys it writes (declare()).
+  void initialize(
+    crom::Component & component, const std::string & sensor_name, NavState & nav_state)
   {
     component_ = &component;
     sensor_name_ = sensor_name;
     triggers_ = parameter("trigger", true);
+    // Only while it initializes, even if it throws.
+    configuring_ = &nav_state;
+    struct Done
+    {
+      NavState * & configuring;
+      ~Done() {configuring = nullptr;}
+    } done {configuring_};
     on_initialize();
   }
 
+  /// \brief The same, alone (a test): it declares its keys in a NavState of its own.
+  void initialize(crom::Component & component, const std::string & sensor_name)
+  {
+    NavState own;
+    initialize(component, sensor_name, own);
+  }
+
   /// \brief Optional post-initialization hook for subclasses.
-  /// Here, the handler must reserve memory to store the perception data and open the
-  /// input it reads the sensor from.
+  /// Here, the handler must reserve memory to store the perception data, open the input it
+  /// reads the sensor from, and declare the keys set_perception() writes (declare()).
   virtual void on_initialize() {}
 
   /// \brief Adds the inputs it reads its sensor from, once opened (on_initialize()): what
@@ -358,6 +381,27 @@ protected:
   /// \brief The component of the sensors node.
   crom::Component & get_component() const {return *component_;}
 
+  /// \brief Declares `key` of the NavState, of type `T`, written by this handler: in
+  /// on_initialize(), every key it writes (NavState::declare()).
+  template<typename T>
+  void declare(const std::string & key)
+  {
+    get_configuring_state().template declare<T>(key);
+  }
+
+  /// \brief The NavState as the sensors node configures, for what declare() does not cover
+  /// (NavState::allow_any_writer()). Only in on_initialize().
+  /// \throws std::runtime_error Anywhere else.
+  NavState & get_configuring_state() const
+  {
+    if (configuring_ == nullptr) {
+      throw std::runtime_error(
+              "the NavState is given to a perception handler only while it initializes: "
+              "declare its keys in on_initialize()");
+    }
+    return *configuring_;
+  }
+
   /// \brief Parameter "<sensor>.<name>" of the sensors node.
   template<typename T>
   T parameter(const std::string & name, const T & default_value)
@@ -371,6 +415,8 @@ protected:
   }
 
   crom::Component * component_ {nullptr};
+  // While it initializes: see get_configuring_state().
+  NavState * configuring_ {nullptr};
   bool triggers_ {true};
 
   /// \brief Name of the sensor (used as YAML parameter namespace prefix).

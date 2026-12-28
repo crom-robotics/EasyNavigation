@@ -49,6 +49,9 @@ crom::Options perceptions_options()
   return options;
 }
 
+// What it says of the sensors, in the NavState too, as every node of EasyNav.
+const std::string kDiagnosticKey = "diagnostics.sensors";  // NOLINT(runtime/string)
+
 }  // namespace
 
 SensorsNode::SensorsNode(const NodeArguments & arguments)
@@ -108,6 +111,12 @@ SensorsNode::on_configure()
     return false;
   }
 
+  // Its keys, made before anything runs: what it says of the sensors, and what each one sees
+  // (declared by its handler).
+  NavState & nav_state = nav_state_.main();
+  nav_state.declare<crom::diagnostic_msgs::msg::DiagnosticStatus>(kDiagnosticKey);
+  nav_state.add_to_group("diagnostics", kDiagnosticKey);
+
   std::vector<std::shared_ptr<PerceptionHandler>> handlers;
   std::vector<InNavState> in_nav_state;
   // In the order the groups are first named, each with its sensors in the order of "sensors".
@@ -142,7 +151,7 @@ SensorsNode::on_configure()
     std::shared_ptr<PerceptionHandler> handler;
     try {
       handler = handler_loader_->createSharedInstance(plugin);
-      handler->initialize(*this, sensor_id);
+      handler->initialize(*this, sensor_id, nav_state);
     } catch (const std::exception & ex) {
       error(
         "Failed to load perception handler plugin [%s] for sensor [%s]: %s", plugin.c_str(),
@@ -177,7 +186,6 @@ SensorsNode::on_configure()
   in_nav_state_ = std::move(in_nav_state);
 
   // The groups of the NavState: in a transition, when no step reads them.
-  NavState & nav_state = nav_state_.main();
   for (const auto & group : group_names) {
     info("Initializing sensor group [%s] in NavState", group.c_str());
     nav_state.set_group(group, groups[group]);
@@ -400,10 +408,7 @@ SensorsNode::report_data_age(
     diagnostics_->report(status);
   }
   // In the NavState too, as every node of EasyNav leaves its diagnostics.
-  static const std::string kKey = "diagnostics.sensors";
-  static const std::string kGroup = "diagnostics";
-  nav_state.set(kKey, status);
-  nav_state.add_to_group(kGroup, kKey);
+  nav_state.set(kDiagnosticKey, status);
 }
 
 void

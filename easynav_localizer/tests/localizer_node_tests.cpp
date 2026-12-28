@@ -381,18 +381,31 @@ TEST_F(LocalizerNodeTest, ThePoseIsWrittenAsTheNodeAndTheKeyIsNotOpened)
   EXPECT_DOUBLE_EQ(pose_in(sensors).pose.pose.position.x, 2.0);
 }
 
-TEST_F(LocalizerNodeTest, WhenAnotherPartOwnsThePoseTheNodeGoesOn)
+TEST_F(LocalizerNodeTest, WhenAnotherPartOwnsThePoseTheNodeDoesNotConfigure)
 {
+  // It declares the pose when it configures: refused, it says whose it is, and the pose of its
+  // owner stays.
   easynav::set_tf_info(easynav::TFInfo());
   NavState state;
   NavState sensors = state.view("sensors_node");
   sensors.set(kPose, pose_at(7.0, 8.0));
   LocalizerNode node(with_plugin(kPoseLocalizer).arguments());
   node.use_nav_state(state);
-  ASSERT_TRUE(start(node));
-  // The base of the method reports what the state refuses; the node goes on.
-  EXPECT_NO_THROW(run_both(node, 3));
+  // Its code for configure fails, and says whose the key is.
+  std::string why;
+  try {
+    (void)start(node);
+  } catch (const std::runtime_error & e) {
+    why = e.what();
+  }
+  EXPECT_EQ(node.state(), crom::State::Unconfigured);
+  EXPECT_NE(why.find("Another writer"), std::string::npos) << why;
+  EXPECT_NE(why.find("\"robot_pose\""), std::string::npos) << why;
+  EXPECT_NE(why.find("sensors_node"), std::string::npos) << why;
   EXPECT_DOUBLE_EQ(pose_in(sensors).pose.pose.position.x, 7.0) << "the pose of its owner stays";
+  // Opened to others (a sensor in its place), it configures.
+  sensors.allow_any_writer(kPose);
+  EXPECT_TRUE(start(node));
 }
 
 TEST_F(LocalizerNodeTest, AnUpdateThatFailsLeavesThePoseOfTheOtherOne)

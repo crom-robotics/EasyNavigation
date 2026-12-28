@@ -70,6 +70,20 @@ const VelocityProposal * pending(const NavState & nav_state, const Source & sour
 namespace velocity_command
 {
 
+void declare_proposals(NavState & nav_state, VelocitySource source)
+{
+  nav_state.declare<VelocityProposal>(of(source).proposal);
+}
+
+void declare_taker(NavState & nav_state)
+{
+  for (const auto source :
+    {VelocitySource::OVERRIDE, VelocitySource::TAKEOVER, VelocitySource::CONTROLLER})
+  {
+    nav_state.declare<std::uint64_t>(of(source).taken);
+  }
+}
+
 void propose(
   NavState & nav_state, VelocitySource source,
   const crom::geometry_msgs::msg::TwistStamped & cmd)

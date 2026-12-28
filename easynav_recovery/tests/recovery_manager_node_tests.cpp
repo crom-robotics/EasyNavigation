@@ -583,23 +583,28 @@ TEST_F(RecoveryManagerNodeTest, TheProposalsAreWrittenAsRecoveryNode)
   EXPECT_TRUE(pending(planner, VelocitySource::TAKEOVER).has_value());
 }
 
-TEST_F(RecoveryManagerNodeTest, WhenAnotherPartOwnsTheTakeoverTheNodeFailsSafe)
+TEST_F(RecoveryManagerNodeTest, WhenAnotherPartOwnsTheTakeoverTheNodeDoesNotConfigure)
 {
-  // A takeover the state refuses is a failure of the update: the robot is stopped.
+  // It declares what it proposes when it configures: refused, it says whose it is, and
+  // nothing of it runs.
   NavState intruder = state_.view("intruder_node");
   TwistStamped fast;
   fast.twist.linear.x = 9.0;
   vc::propose(intruder, VelocitySource::TAKEOVER, fast);
   RecoveryManagerNode node(scripted("takeover").arguments());
   node.use_nav_state(state_);
-  ASSERT_TRUE(start(node));
-  easynav::testing::LogCapture log;
-  std::uint64_t commanded = 0;
-  EXPECT_NO_THROW(commanded = run_rt(node, 2));
-  EXPECT_EQ(commanded, 2u);
-  const auto stop_cmd = pending(controller_, VelocitySource::OVERRIDE);
-  ASSERT_TRUE(stop_cmd.has_value());
-  EXPECT_EQ(stop_cmd->twist, crom::geometry_msgs::msg::Twist());
+  // Its code for configure fails, and says whose the key is.
+  std::string why;
+  try {
+    (void)start(node);
+  } catch (const std::runtime_error & e) {
+    why = e.what();
+  }
+  EXPECT_EQ(node.state(), crom::State::Unconfigured);
+  EXPECT_NE(why.find("Another writer"), std::string::npos) << why;
+  EXPECT_NE(why.find("\"cmd_vel.proposal.takeover\""), std::string::npos) << why;
+  EXPECT_NE(why.find("intruder_node"), std::string::npos) << why;
+  EXPECT_FALSE(pending(controller_, VelocitySource::OVERRIDE).has_value());
 }
 
 // ─── A recovery manager that fails ──────────────────────────────────────────────────────────
@@ -989,5 +994,9 @@ TEST_F(RecoveryManagerNodeTest, EachInstanceOfTheDummyAsksOnceThroughAReconfigur
   EXPECT_EQ(actions->reconfigures.size(), 3u);
   // Every release of a recovery manager released the hold on the mission.
   EXPECT_EQ(actions->holds, std::vector<bool>(6, false));
-  EXPECT_EQ(state_.debug_string(), "") << "the dummy leaves nothing in the navigation state";
+  // The dummy leaves nothing in the navigation state: only what its base declared, its rates,
+  // with no value.
+  EXPECT_EQ(
+    state_.debug_string(),
+    "diagnostics = 2 [diagnostics.recovery_manager.rt_rate, diagnostics.recovery_manager.rate]\n");
 }

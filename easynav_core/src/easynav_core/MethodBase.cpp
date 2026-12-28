@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -24,8 +25,15 @@
 namespace easynav
 {
 
+namespace
+{
+// The room of the text of a diagnostic of a rate.
+constexpr std::size_t kRateText = 160;
+}  // namespace
+
 void
-MethodBase::initialize(crom::Component & component, const std::string & plugin_name)
+MethodBase::initialize(
+  crom::Component & component, const std::string & plugin_name, NavState & nav_state)
 {
   component_ = &component;
   plugin_name_ = plugin_name;
@@ -48,8 +56,53 @@ MethodBase::initialize(crom::Component & component, const std::string & plugin_n
   rate_.monitor.configure(frequency_);
   rt_rate_.told.reset();
   rate_.told.reset();
+  declare_rate(rt_rate_, nav_state);
+  declare_rate(rate_, nav_state);
+  initialize_base(nav_state);
 
+  // Only while it initializes, even if it throws.
+  configuring_ = &nav_state;
+  struct Done
+  {
+    NavState * & configuring;
+    ~Done() {configuring = nullptr;}
+  } done {configuring_};
   on_initialize();
+}
+
+void
+MethodBase::declare_rate(Rate & rate, NavState & nav_state)
+{
+  rate.diagnostic = {};
+  rate.diagnostic.name = plugin_name_ + "." + rate.name;
+  if (!nav_state.can_set("diagnostics." + rate.diagnostic.name)) {
+    rate.diagnostic.name = get_component().name() + "." + rate.diagnostic.name;
+  }
+  rate.key = "diagnostics." + rate.diagnostic.name;
+  rate.diagnostic.hardware_id = get_component().name();
+  // Room for any text count() says: saying another allocates nothing.
+  rate.diagnostic.message.reserve(kRateText);
+  nav_state.declare<crom::diagnostic_msgs::msg::DiagnosticStatus>(rate.key);
+  nav_state.add_to_group("diagnostics", rate.key);
+}
+
+void
+MethodBase::declare_diagnostic(const std::string & key)
+{
+  NavState & nav_state = get_configuring_state();
+  nav_state.declare<crom::diagnostic_msgs::msg::DiagnosticStatus>(key);
+  nav_state.add_to_group("diagnostics", key);
+}
+
+NavState &
+MethodBase::get_configuring_state() const
+{
+  if (configuring_ == nullptr) {
+    throw std::runtime_error(
+            "the navigation state is given to a plugin only while it initializes: declare its "
+            "keys in on_initialize()");
+  }
+  return *configuring_;
 }
 
 void
@@ -70,18 +123,9 @@ MethodBase::count(Rate & rate, crom::Time now, NavState & nav_state)
     return;  // Nothing new: neither written nor allocated.
   }
   // The first one too: it takes the place of what another plugin of this name left.
-  const bool first = !rate.told;
-  if (first) {
-    rate.diagnostic.name = plugin_name_ + "." + rate.name;
-    if (!nav_state.can_set("diagnostics." + rate.diagnostic.name)) {
-      rate.diagnostic.name = get_component().name() + "." + rate.diagnostic.name;
-    }
-    rate.key = "diagnostics." + rate.diagnostic.name;
-    rate.diagnostic.hardware_id = get_component().name();
-  }
   rate.told = status;
 
-  char text[160];
+  char text[kRateText];
   int size = std::snprintf(text, sizeof(text), "%s %.1f Hz", rate.parameter, monitor.frequency());
   const auto add = [&](const char * format, auto ... values) {
       std::snprintf(text + size, sizeof(text) - size, format, values ...);
@@ -102,7 +146,6 @@ MethodBase::count(Rate & rate, crom::Time now, NavState & nav_state)
     get_component().info("[%s] %s", plugin_name_.c_str(), text);
   }
   nav_state.set(rate.key, rate.diagnostic);
-  if (first) {nav_state.add_to_group("diagnostics", rate.key);}
 }
 
 const crom::SpanName &

@@ -343,7 +343,7 @@ TEST(NavStateTest, TheVersionOfTheKeysChangesOnlyWhenTheKeysOrTheGroupsDo)
       return different;
     };
   EXPECT_FALSE(changed());
-  // The first value of a key, by copy or by pointer; not the following ones.
+  // A key made by its first value, by copy or by pointer; not the following ones.
   writer.set("a", 1);
   EXPECT_TRUE(changed());
   EXPECT_EQ(reader.keys_of<int>(), (std::vector<std::string>{"a"})) << "seen with the change";
@@ -380,6 +380,108 @@ TEST(NavStateTest, TheVersionOfTheKeysChangesOnlyWhenTheKeysOrTheGroupsDo)
   // The same number for every view of the state, and its own for another state.
   EXPECT_EQ(state.keys_version(), writer.keys_version());
   EXPECT_EQ(NavState().keys_version(), 0u);
+}
+
+TEST(NavStateTest, ADeclaredKeyHasNoValueYetAndItsFirstValueChangesNoVersion)
+{
+  NavState state;
+  NavState writer = state.view("writer");
+  NavState reader = state.view("reader");
+  writer.declare<int>("count");
+  const std::uint64_t declared = reader.keys_version();
+  EXPECT_GT(declared, 0u) << "made by the declaration";
+  EXPECT_FALSE(reader.has("count"));
+  EXPECT_EQ(reader.changes("count"), 0u);
+  EXPECT_THROW((void)reader.get<int>("count"), std::runtime_error);
+  EXPECT_EQ(reader.keys_of<int>(), (std::vector<std::string>{"count"})) << "with no value yet";
+  EXPECT_TRUE(reader.can_set("other"));
+  EXPECT_FALSE(reader.can_set("count")) << "it has a writer: who declared it";
+  // Declared again by its writer, nothing; the first value, no new key.
+  writer.declare<int>("count");
+  writer.set("count", 7);
+  EXPECT_EQ(reader.keys_version(), declared);
+  reader.begin_cycle();
+  ASSERT_TRUE(reader.has("count"));
+  EXPECT_EQ(reader.get<int>("count"), 7);
+}
+
+TEST(NavStateTest, ADeclarationOfAnotherTypeOrByAnotherWriterIsRefused)
+{
+  NavState state;
+  NavState writer = state.view("writer");
+  NavState other = state.view("other");
+  writer.declare<int>("count");
+  const std::uint64_t version = state.keys_version();
+  const std::string type = thrown_by([&] {writer.declare<double>("count");});
+  EXPECT_NE(type.find("Type mismatch"), std::string::npos) << type;
+  const std::string owner = thrown_by([&] {other.declare<int>("count");});
+  EXPECT_NE(owner.find("Another writer"), std::string::npos) << owner;
+  EXPECT_THROW(other.set("count", 1), std::runtime_error);
+  EXPECT_EQ(state.keys_version(), version) << "nothing made";
+  // An open key is declared by anybody, of its type.
+  writer.declare<int>("order");
+  writer.allow_any_writer("order");
+  EXPECT_NO_THROW(other.declare<int>("order"));
+  EXPECT_THROW(other.declare<bool>("order"), std::runtime_error);
+  other.set("order", 3);
+  EXPECT_EQ(state.get<int>("order"), 3);
+}
+
+TEST(NavStateTest, SealedAKeyNobodyDeclaredIsMadeLateAndToldOnce)
+{
+  NavState state;
+  NavState writer = state.view("writer");
+  writer.declare<int>("declared");
+  writer.set("before", 1);
+  state.seal(true);
+  EXPECT_TRUE(state.take_keys_made_late().empty()) << "made before the seal";
+  writer.set("declared", 2);
+  writer.set("declared", 3);
+  EXPECT_TRUE(state.take_keys_made_late().empty()) << "declared: no key made";
+  const std::uint64_t version = state.keys_version();
+  writer.set("late", 1.5);
+  writer.set("late", 2.5);
+  writer.set("later", std::make_shared<int>(4));
+  EXPECT_GT(state.keys_version(), version);
+  EXPECT_EQ(state.take_keys_made_late(), (std::vector<std::string>{"late", "later"}));
+  EXPECT_TRUE(state.take_keys_made_late().empty()) << "told once";
+  // A refused set makes nothing either.
+  EXPECT_THROW(writer.set("late", 1), std::runtime_error);
+  EXPECT_TRUE(state.take_keys_made_late().empty());
+  // Configured again: what they declare then is not late, and neither what was before.
+  writer.set("again", 1);
+  state.seal(false);
+  EXPECT_TRUE(state.take_keys_made_late().empty()) << "forgotten by a new configuration";
+  writer.set("while_configuring", 1);
+  writer.declare<int>("declared_again");
+  state.seal(true);
+  EXPECT_TRUE(state.take_keys_made_late().empty());
+}
+
+TEST(NavStateTest, ADeclaredKeyIsMadeOnceWhoeverDeclaresItAtTheSameTime)
+{
+  NavState state;
+  constexpr int kThreads = 8;
+  std::vector<std::thread> threads;
+  std::atomic<int> refused {0};
+  for (int i = 0; i < kThreads; ++i) {
+    threads.emplace_back(
+      [&state, &refused, i] {
+        // Two writers: all of one of them are taken, all of the other refused.
+        NavState view = state.view(i % 2 == 0 ? "even" : "odd");
+        try {
+          view.declare<int>("shared");
+        } catch (const std::runtime_error &) {
+          ++refused;
+        }
+      });
+  }
+  for (auto & thread : threads) {
+    thread.join();
+  }
+  EXPECT_EQ(refused.load(), kThreads / 2);
+  EXPECT_EQ(state.keys_of<int>(), (std::vector<std::string>{"shared"}));
+  EXPECT_EQ(state.keys_version(), 1u) << "made once";
 }
 
 TEST(NavStateTest, ItShowsEveryKeySortedWithThePrinterOfItsType)

@@ -131,7 +131,8 @@ TEST_F(PlannerNodeTest, WithoutPlannersItConfiguresAndDoesNothing)
   EXPECT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   run(node, 3);
   EXPECT_FALSE(node.nav_state().main().has(kPath)) << "no path";
-  EXPECT_EQ(node.nav_state().main().debug_string(), "");
+  // Only what it declared when it configured: its path and its diagnostic, with no value.
+  EXPECT_EQ(node.nav_state().main().debug_string(), "diagnostics = 1 [diagnostics.path]\n");
 }
 
 TEST_F(PlannerNodeTest, MoreThanOnePlannerIsRefused)
@@ -262,8 +263,9 @@ TEST_F(PlannerNodeTest, CyclesWithNoPluginLeaveTheNavStateAsItWas)
     if (configured) {ASSERT_TRUE(start(node));}
     EXPECT_NO_THROW(run(node, 2));
     EXPECT_FALSE(state.has(kPath)) << configured;
-    EXPECT_FALSE(state.has_group("diagnostics")) << configured;
-    EXPECT_EQ(state.debug_string(), "") << configured;
+    // Configured, only what it declared: its diagnostic in the group, with no value.
+    EXPECT_EQ(state.has_group("diagnostics"), configured) << configured;
+    EXPECT_EQ(state.debug_string(), configured ? "diagnostics = 1 [diagnostics.path]\n" : "");
   }
 }
 
@@ -277,7 +279,8 @@ TEST_F(PlannerNodeTest, CyclesWithTheDummyPlannerRunAndLeaveNoPath)
   EXPECT_NO_THROW(run(node, 3));
   EXPECT_FALSE(state.has(kPath)) << "the dummy planner plans nothing";
   EXPECT_FALSE(state.has("diagnostics.path"));
-  EXPECT_EQ(state.debug_string(), easynav::testing::dump_of_rates({"my_planner.rate"}));
+  EXPECT_EQ(state.debug_string(),
+    easynav::testing::dump_of_rates({"my_planner"}, {"diagnostics.path"}));
 }
 
 // ─── The path in the navigation state ────────────────────────────────────────────────────────
@@ -322,7 +325,9 @@ TEST_F(PlannerNodeTest, ThePluginLeavesItsPathInTheNavState)
   EXPECT_EQ(state.keys_of<Path>(), std::vector<std::string>{kPath});
   EXPECT_FALSE(state.has("diagnostics.path")) << "finite paths: nothing to report";
   EXPECT_EQ(
-    state.get_group_keys("diagnostics"), std::vector<std::string>{"diagnostics.mine.rate"});
+    state.get_group_keys("diagnostics"),
+    (std::vector<std::string>{"diagnostics.path", "diagnostics.mine.rt_rate",
+      "diagnostics.mine.rate"})) << "declared when it configured";
 }
 
 TEST_F(PlannerNodeTest, ThePathGoesOnNoTopicOfTheNode)
@@ -647,7 +652,8 @@ TEST_F(PlannerNodeTest, APlannerThatGoesQuietLeavesItsLastPath)
 
 TEST_F(PlannerNodeTest, APathSomebodyElseSetFirstIsNotThePlanners)
 {
-  // The plugin throws at each set(): the node goes on, and the path is still the other's.
+  // The node declares the path when it configures: it does not configure, and says whose it
+  // is; the path is still the other's.
   NavState state;
   NavState other = state.view("system_node");
   Path theirs;
@@ -655,8 +661,17 @@ TEST_F(PlannerNodeTest, APathSomebodyElseSetFirstIsNotThePlanners)
   other.set(kPath, theirs);
   PlannerNode node(with_path_planner().arguments());
   node.use_nav_state(state);
-  ASSERT_TRUE(start(node));
-  EXPECT_NO_THROW(run(node, 3));
+  // Its code for configure fails, and says whose the key is.
+  std::string why;
+  try {
+    (void)start(node);
+  } catch (const std::runtime_error & e) {
+    why = e.what();
+  }
+  EXPECT_EQ(node.state(), crom::State::Unconfigured);
+  EXPECT_NE(why.find("Another writer"), std::string::npos) << why;
+  EXPECT_NE(why.find("\"path\""), std::string::npos) << why;
+  EXPECT_NE(why.find("system_node"), std::string::npos) << why;
   EXPECT_EQ(path_in(other).header.frame_id, "theirs");
   EXPECT_TRUE(path_in(other).poses.empty());
 }

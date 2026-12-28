@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -65,8 +66,12 @@ inline std::string demangle(const char * name)
  * coherent set whatever the other threads write meanwhile (what it sets itself, it sees at
  * once). A view is used by one thread.
  *
- * - A key has one type, that of its first set(), and one writer, the owner of the view
- *   that first set it (unless allow_any_writer() opened it). Anything else throws.
+ * - A key has one type and one writer, the owner of the view that declared it (unless
+ *   allow_any_writer() opened it). Anything else throws.
+ * - Every key is declared (declare()) when the part that writes it configures, and so is
+ *   every member of a group: while EasyNav runs no key is made and keys_version() stays,
+ *   so a real-time step never makes one nor looks its keys up again. set() of a key nobody
+ *   declared makes it (tests, tools); after seal() that is a mistake take_keys_made_late() tells.
  * - get() of a key nobody set throws: ask has() first.
  * - A value set is never changed afterwards: a new set() publishes a new one.
  *
@@ -121,8 +126,30 @@ public:
   void used_by(crom::Component & component) const {component.uses(state_->index);}
 
   /// @brief Forgets the values this view keeps still: the next get() of each key gives its
-  /// latest value. At the start of every cycle of the part that owns the view.
-  void begin_cycle() {++cycle_;}
+  /// latest value. At the start of every cycle of the part that owns the view. When the keys
+  /// changed (its first cycle, a new configuration), it finds them all: a key found later,
+  /// in the middle of a run, allocates nothing.
+  void begin_cycle()
+  {
+    ++cycle_;
+    if (const std::uint64_t version = keys_version(); version != synced_) {
+      synced_ = version;
+      find_all();
+    }
+  }
+
+  /// @brief Makes this view ready to read the values of `keys` (its reader of each one that
+  /// is declared), so that reading the first value of one allocates nothing: for who keeps a
+  /// list of keys, when it looks them up.
+  void prepare(const std::vector<std::string> & keys) const
+  {
+    for (const std::string & key : keys) {
+      if (Entry * entry = find(key); entry != nullptr) {
+        Seen & seen = seen_.at(key);
+        if (seen.reader == nullptr) {seen.reader = entry->reader();}
+      }
+    }
+  }
 
   /// @brief Lets every view set `key`, not only the first that does. For the few keys that
   /// are orders several parts give.
@@ -138,13 +165,40 @@ public:
     return entry == nullptr || entry->writer == owner_ || open(key);
   }
 
+  /// @brief Makes `key`, of type `T`, written by this view, with no value yet: when the part
+  /// that writes it configures, never in a step. Nothing if this view declared it already.
+  /// @throws std::runtime_error If the key has another type or another writer.
+  template<typename T>
+  void declare(const std::string & key)
+  {
+    (void)entry_to_write<T>(key);
+  }
+
+  /// @brief Says that every key is declared by now (true: the parts configured) or not yet
+  /// (false: they configure again). A key made by set() while sealed is made late: see
+  /// take_keys_made_late().
+  void seal(bool sealed)
+  {
+    hold(
+      state_->index, [&](Index & index) {
+        index.sealed = sealed;
+        index.late.clear();
+      });
+  }
+
+  /// @brief The keys made since seal(true) that nobody declared, in order, once each: each
+  /// one allocated where it was set, and made every reader look its keys up again.
+  [[nodiscard]] std::vector<std::string> take_keys_made_late()
+  {
+    return hold(state_->index, [](Index & index) {return std::exchange(index.late, {});});
+  }
+
   /// @brief Sets the value of `key`, by copy.
   /// @throws std::runtime_error If the key has another type or another writer.
   template<typename T>
   void set(const std::string & key, const T & value)
   {
     TypedEntry<T> & entry = entry_to_write<T>(key);
-    const bool first = !entry.set.load();
     entry.publish(
       [&](Slot<T> & slot) {
         slot.pointer.reset();
@@ -155,7 +209,6 @@ public:
         }
       });
     wrote(key);
-    if (first) {keys_changed();}
   }
 
   /// @brief Sets the value of `key` to the object `value` points to, without a copy.
@@ -165,10 +218,8 @@ public:
   void set(const std::string & key, const std::shared_ptr<T> value)
   {
     TypedEntry<std::remove_const_t<T>> & entry = entry_to_write<std::remove_const_t<T>>(key);
-    const bool first = !entry.set.load();
     entry.publish([&](Slot<std::remove_const_t<T>> & slot) {slot.pointer = value;});
     wrote(key);
-    if (first) {keys_changed();}
   }
 
   /// @brief The value of `key`: the same one until begin_cycle(), whoever sets it meanwhile.
@@ -212,7 +263,7 @@ public:
     return entry != nullptr ? entry->sets.load() : 0;
   }
 
-  /// @brief The keys whose value is of type `T`, sorted.
+  /// @brief The keys of type `T`, sorted: declared, whether set or not yet (ask has()).
   template<typename T>
   [[nodiscard]] std::vector<std::string> keys_of() const
   {
@@ -221,7 +272,7 @@ public:
       [&](Index & index) {
         std::vector<std::string> found;
         for (const auto & [key, entry] : index.entries) {
-          if (entry->type == typeid(T).hash_code() && entry->set.load()) {found.push_back(key);}
+          if (entry->type == typeid(T).hash_code()) {found.push_back(key);}
         }
         return found;
       });
@@ -229,9 +280,9 @@ public:
     return keys;
   }
 
-  /// @brief A number that changes when a key gets its first value or a group changes, and
-  /// only then: who keeps the keys of keys_of() or of a group looks them up again when it
-  /// does, not in every cycle. Reading it takes no lock.
+  /// @brief A number that changes when a key is made or a group changes, and only then
+  /// (while EasyNav runs, never: see declare()): who keeps the keys of keys_of() or of a
+  /// group looks them up again when it does, not in every cycle. Reading it takes no lock.
   [[nodiscard]] std::uint64_t keys_version() const {return state_->keys_version.load();}
 
   /// @brief Makes `group_key` the group of `keys`: get_group() gives their values together.
@@ -292,8 +343,9 @@ public:
     return names;
   }
 
-  /// @brief The values of the keys of the group `group_key`, in its order.
-  /// @throws std::runtime_error If there is no such group, or as get() for one of its keys.
+  /// @brief The values of the keys of the group `group_key` that have one, in its order.
+  /// @throws std::runtime_error If there is no such group, or as get() for one of its keys
+  /// nobody declared or of another type.
   template<typename T>
   std::vector<std::shared_ptr<const T>> get_group(const std::string & group_key) const
   {
@@ -302,6 +354,9 @@ public:
     }
     std::vector<std::shared_ptr<const T>> values;
     for (const std::string & key : get_group_keys(group_key)) {
+      // Declared, with no value yet: not there.
+      const Entry * entry = find(key);
+      if (entry != nullptr && !entry->set.load()) {continue;}
       values.push_back(get_ptr<T>(key));
     }
     return values;
@@ -480,6 +535,8 @@ private:
     std::unordered_map<std::string, std::shared_ptr<Entry>> entries;
     std::unordered_map<std::string, std::vector<std::string>> groups;
     std::vector<std::string> open;  // Keys any view may set.
+    bool sealed {false};  // See seal().
+    std::vector<std::string> late;  // Made while sealed, not told yet.
   };
 
   // The most any lock of the navigation state is held: what `crom check` counts that a step
@@ -510,6 +567,20 @@ private:
   NavState(std::shared_ptr<State> state, std::string owner)
   : state_(std::move(state)), owner_(std::move(owner)) {}
 
+  // Every key there is, remembered by the view: one lock.
+  void find_all()
+  {
+    std::vector<std::pair<std::string, Entry *>> all;
+    hold(
+      state_->index, [&](Index & index) {
+        all.reserve(index.entries.size());
+        for (const auto & [key, entry] : index.entries) {all.emplace_back(key, entry.get());}
+      });
+    for (auto & [key, entry] : all) {
+      seen_[key].entry = entry;
+    }
+  }
+
   // The entry of `key`, if there is one. Found once under the lock, remembered by the view.
   Entry * find(const std::string & key) const
   {
@@ -530,7 +601,7 @@ private:
     return entry.get();
   }
 
-  // The entry of `key`, to set a `T` as this view: made if it is new.
+  // The entry of `key`, to set a `T` as this view: made if it is new (declared).
   template<typename T>
   TypedEntry<T> & entry_to_write(const std::string & key)
   {
@@ -541,7 +612,13 @@ private:
       made->type = typeid(T).hash_code();
       made->type_name = demangle(typeid(T).name());
       made->writer = owner_;
-      hold(state_->index, [&](Index & index) {index.entries.emplace(key, made);});
+      const bool added = hold(
+        state_->index, [&](Index & index) {
+          const bool inserted = index.entries.emplace(key, made).second;
+          if (inserted && index.sealed) {index.late.push_back(key);}
+          return inserted;
+        });
+      if (added) {keys_changed();}
       entry = find(key);
     }
     if (entry->type != typeid(T).hash_code()) {
@@ -636,6 +713,8 @@ private:
   std::shared_ptr<State> state_;
   std::string owner_;
   std::uint64_t cycle_ {1};
+  // The keys_version() this view found every key at; none yet.
+  std::uint64_t synced_ {std::numeric_limits<std::uint64_t>::max()};
   // The keys this view has used: only its thread touches them.
   mutable std::unordered_map<std::string, Seen> seen_;
 };

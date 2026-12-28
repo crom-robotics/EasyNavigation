@@ -52,6 +52,10 @@ public:
   /// @brief Declares "cmd_timeout" and "cmd_vel_keepalive_period" in \p node.
   void declare_parameters(crom::Component & node);
 
+  /// @brief Declares its key of \p nav_state, "diagnostics.cmd_vel", in the group
+  /// "diagnostics": when the node configures.
+  static void declare(NavState & nav_state);
+
   /// @brief Reads and checks the parameters, and starts over. Logs and returns false if invalid.
   /// \p node must outlive the guard's use: it logs through it.
   bool configure(crom::Component & node);

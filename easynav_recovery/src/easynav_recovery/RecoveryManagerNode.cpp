@@ -17,6 +17,7 @@
 #include <string>
 #include <utility>
 
+#include "easynav_core/VelocityCommand.hpp"
 #include "easynav_recovery/RecoveryManagerNode.hpp"
 
 namespace easynav
@@ -66,11 +67,16 @@ RecoveryManagerNode::on_configure()
 
   info("Loading recovery manager [%s]", plugin.c_str());
 
+  // What the recovery system proposes to the controller node, of any manager: made before
+  // anything runs.
+  velocity_command::declare_proposals(nav_state_.main(), VelocitySource::TAKEOVER);
+  velocity_command::declare_proposals(nav_state_.main(), VelocitySource::OVERRIDE);
+
   std::shared_ptr<RecoveryManagerBase> manager;
   try {
     manager = loader_->createSharedInstance(plugin);
     manager->set_system_actions(system_actions_);
-    manager->initialize(*this, kManagerName);
+    manager->initialize(*this, kManagerName, nav_state_.main());
   } catch (const std::exception & e) {
     error("Unable to load recovery manager [%s]: %s", plugin.c_str(), e.what());
     return false;

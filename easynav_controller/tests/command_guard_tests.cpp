@@ -102,6 +102,8 @@ protected:
       refused_ = e.what();
       return false;
     }
+    // As the controller node: its diagnostic declared when it configures.
+    easynav::safety::CommandGuard::declare(controller_);
     return guard_.configure(*node_);
   }
 

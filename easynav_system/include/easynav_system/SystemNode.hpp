@@ -333,6 +333,8 @@ private:
   // How many times the goals had been set when the slow chain last looked: a change makes
   // the planner plan at once.
   std::uint64_t goals_seen_ {0};
+  // The keys_version() of the navigation state supervise() last looked at.
+  std::uint64_t keys_seen_ {0};
   crom::Out<crom::std_msgs::msg::String> nav_state_out_;
   // What the recovery system asks things of: this node, for as long as it lives.
   std::shared_ptr<SystemActions> actions_;

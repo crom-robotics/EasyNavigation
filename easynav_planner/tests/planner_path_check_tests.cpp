@@ -49,6 +49,7 @@ namespace
 const char kPath[] = "path";
 const char kDiagnostic[] = "diagnostics.path";
 const char kRate[] = "diagnostics.dummy.rate";
+const char kRtRate[] = "diagnostics.dummy.rt_rate";
 const char kGroup[] = "diagnostics";
 const double kNan = std::numeric_limits<double>::quiet_NaN();
 const double kInf = std::numeric_limits<double>::infinity();
@@ -161,7 +162,9 @@ TEST_F(PlannerPathCheckTest, AFinitePathIsKeptAndNotReported)
   EXPECT_EQ(path().header.frame_id, "map");
   EXPECT_DOUBLE_EQ(path().poses[2].pose.position.x, 2.0);
   EXPECT_FALSE(diagnostic()) << "nothing to report until something goes wrong";
-  EXPECT_EQ(state_.get_group_keys(kGroup), std::vector<std::string>{kRate});
+  // Its members, declared when it configured.
+  EXPECT_EQ(
+    state_.get_group_keys(kGroup), (std::vector<std::string>{kDiagnostic, kRtRate, kRate}));
   EXPECT_FALSE(said());
 }
 
@@ -319,19 +322,21 @@ TEST_F(PlannerPathCheckTest, TheDiagnosticIsInTheGroupOfDiagnosticsOnce)
 {
   give({kNan});
   EXPECT_TRUE(state_.has_group(kGroup));
-  EXPECT_EQ(state_.get_group_keys(kGroup), (std::vector<std::string>{kRate, kDiagnostic}));
+  EXPECT_EQ(
+    state_.get_group_keys(kGroup), (std::vector<std::string>{kDiagnostic, kRtRate, kRate}));
   for (int i = 0; i < 3; ++i) {
     give({0.0});
     give({kInf});
   }
-  EXPECT_EQ(state_.get_group_keys(kGroup), (std::vector<std::string>{kRate, kDiagnostic}));
+  EXPECT_EQ(
+    state_.get_group_keys(kGroup), (std::vector<std::string>{kDiagnostic, kRtRate, kRate}));
   controller_.begin_cycle();
   const auto statuses = controller_.get_group<DiagnosticStatus>(kGroup);
-  ASSERT_EQ(statuses.size(), 2u);
-  EXPECT_EQ(statuses.back()->name, "path");
-  EXPECT_EQ(statuses.back()->level, DiagnosticStatus::ERROR);
+  ASSERT_EQ(statuses.size(), 2u) << "the real-time rate has no value: it never ran";
+  EXPECT_EQ(statuses.front()->name, "path");
+  EXPECT_EQ(statuses.front()->level, DiagnosticStatus::ERROR);
   EXPECT_EQ(
-    state_.keys_of<DiagnosticStatus>(), (std::vector<std::string>{kRate, kDiagnostic}));
+    state_.keys_of<DiagnosticStatus>(), (std::vector<std::string>{kRate, kRtRate, kDiagnostic}));
 }
 
 TEST_F(PlannerPathCheckTest, TheDiagnosticsOfOtherNodesStayInTheGroup)
@@ -344,7 +349,7 @@ TEST_F(PlannerPathCheckTest, TheDiagnosticsOfOtherNodesStayInTheGroup)
   give({kNan});
   EXPECT_EQ(
     state_.get_group_keys(kGroup),
-    (std::vector<std::string>{"diagnostics.robot_pose", kRate, kDiagnostic}));
+    (std::vector<std::string>{kDiagnostic, kRtRate, kRate, "diagnostics.robot_pose"}));
   EXPECT_EQ(controller_.get<DiagnosticStatus>("diagnostics.robot_pose").name, "robot_pose");
   // And only the planner node says the one of the path.
   EXPECT_THROW(localizer.set(kDiagnostic, theirs), std::runtime_error);

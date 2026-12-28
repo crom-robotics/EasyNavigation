@@ -133,8 +133,6 @@ private:
 
   /// \brief NavState key to store the odometry value (defaults to sensor name)
   std::string odom_ns_key_;
-  // Whether the robot pose, which the localizer writes too, was opened to this writer.
-  bool key_opened_ {false};
 };
 
 /**

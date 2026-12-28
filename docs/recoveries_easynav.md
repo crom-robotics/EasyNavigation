@@ -365,7 +365,9 @@ exception thrown by `check()`/`mitigate()`, stops the robot as a fail-safe defau
 `ERROR` diagnostic instead of assuming the reflex is simply inactive. When triggered, a reflex
 also writes an entry to the shared `"diagnostics"` group of `NavState` (key
 `"diagnostics.<plugin_name>"`, `hardware_id = "safety_reflex"`, level `OK`/`WARN`/`ERROR`),
-written only when the level actually changes so the RT path stays cheap. This lets level-1
+written only when the level actually changes so the RT path stays cheap. The key and its place
+in the group are declared when the plugin initializes (`NavState::declare()`), as every key of
+EasyNav: while it runs no key is made, and no real-time reader looks its keys up again. This lets level-1
 evaluators notice a reflex triggering repeatedly and factor that into their own diagnosis, without
 the RT reaction itself ever depending on the slower cycle.
 

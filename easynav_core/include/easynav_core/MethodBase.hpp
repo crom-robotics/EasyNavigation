@@ -59,18 +59,30 @@ public:
   virtual ~MethodBase() = default;
 
   /**
-   * @brief Initializes the plugin: called by the node that loads it.
+   * @brief Initializes the plugin: called by the node that loads it, when it configures.
    *
-   * Reads its rates and calls on_initialize().
+   * Reads its rates, declares the keys of its diagnostics of them and calls on_initialize().
    *
    * @param component The component of the node. It outlives the plugin.
    * @param plugin_name Name of the plugin (used for parameters and messages).
+   * @param nav_state The navigation state as the node configures: where the plugin declares
+   * the keys it writes (declare()).
    * @throws std::runtime_error on initialization failure.
    */
-  virtual void initialize(crom::Component & component, const std::string & plugin_name);
+  void initialize(
+    crom::Component & component, const std::string & plugin_name,
+    NavState & nav_state);
+
+  /// @brief The same, alone (a test): it declares its keys in a navigation state of its own.
+  void initialize(crom::Component & component, const std::string & plugin_name)
+  {
+    NavState own;
+    initialize(component, plugin_name, own);
+  }
 
   /**
-   * @brief Hook for the setup of derived classes: parameters, inputs, outputs.
+   * @brief Hook for the setup of derived classes: parameters, inputs, outputs, and the keys
+   * of the navigation state it writes (declare()).
    * @throws std::runtime_error on initialization failure.
    */
   virtual void on_initialize() {}
@@ -120,6 +132,23 @@ public:
   [[nodiscard]] const RateMonitor & get_rate_monitor() const {return rate_.monitor;}
 
 protected:
+  /// @brief Declares `key` of the navigation state, of type `T`, written by this plugin: in
+  /// on_initialize(), every key it writes (NavState::declare()).
+  template<typename T>
+  void declare(const std::string & key)
+  {
+    get_configuring_state().template declare<T>(key);
+  }
+
+  /// @brief Declares the diagnostic `key` (a DiagnosticStatus) and makes it a member of the
+  /// group "diagnostics": in on_initialize().
+  void declare_diagnostic(const std::string & key);
+
+  /// @brief The navigation state as the node configures, for what declare() does not cover
+  /// (NavState::allow_any_writer(), NavState::can_set()). Only in on_initialize().
+  /// @throws std::runtime_error Anywhere else.
+  [[nodiscard]] NavState & get_configuring_state() const;
+
   /**
    * @brief Counts a run of the real-time update, at \p now, and tells whether it keeps
    * "<plugin>.rt_freq": in "diagnostics.<plugin>.rt_rate", the first time and when it changes.
@@ -170,8 +199,16 @@ private:
     crom::diagnostic_msgs::msg::DiagnosticStatus diagnostic;
   };
   void count(Rate & rate, crom::Time now, NavState & nav_state);
+  // What a base class of plugins makes for all of them before on_initialize(): the keys it
+  // writes, the names it traces with.
+  virtual void initialize_base([[maybe_unused]] NavState & nav_state) {}
+  // Its diagnostic key, declared: "diagnostics.<plugin>.<name>", or with the node in front if
+  // another plugin of that name writes that one.
+  void declare_rate(Rate & rate, NavState & nav_state);
 
   crom::Component * component_ {nullptr};
+  // While it initializes: see get_configuring_state().
+  NavState * configuring_ {nullptr};
   // Made the first time each is asked for, by the thread that uses it.
   std::optional<crom::Tf> tf_;
   std::optional<crom::Tf> rt_tf_;

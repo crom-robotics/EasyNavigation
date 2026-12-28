@@ -41,6 +41,12 @@ public:
   explicit Sensors(const NavState & state)
   : nav_state_(state.view("sensors_node")) {}
 
+  /// @brief Declares the key of \p sensor, as the sensors node does when it configures.
+  void declare(const std::string & sensor)
+  {
+    nav_state_.declare<PointPerception>(sensor);
+  }
+
   /// @brief The perception of \p sensor from now on: a new value, as it is.
   void tell(const std::string & sensor, const PointPerception & perception)
   {

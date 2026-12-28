@@ -55,6 +55,9 @@ namespace
 const char kPath[] = "path";
 const char kDiagnostic[] = "diagnostics.path";
 const char kRate[] = "diagnostics.plan.rate";
+// The members of the group "diagnostics", declared when the node configures.
+const std::vector<std::string> kDeclared {  // NOLINT(runtime/string)
+  kDiagnostic, "diagnostics.plan.rt_rate", kRate};
 const char kFaulty[] = "easynav_planner/FaultyPlanner";
 const char kThrown[] = "Exception in update() of planner [plan]: injected fault";
 
@@ -657,7 +660,7 @@ TEST_F(FaultyPlannerNodeTest, WithoutFaultItFollowsTheGoal)
     EXPECT_EQ(stamp(), now_);
   }
   EXPECT_FALSE(diagnostic());
-  EXPECT_EQ(state_.get_group_keys("diagnostics"), std::vector<std::string>{kRate});
+  EXPECT_EQ(state_.get_group_keys("diagnostics"), kDeclared);
 }
 
 TEST_F(FaultyPlannerNodeTest, ThrowFromTheStartLeavesNoPathAndTheNodeGoesOn)
@@ -739,7 +742,7 @@ TEST_F(FaultyPlannerNodeTest, AnEmptyPathIsLeftAndIsNotReported)
       EXPECT_EQ(path().header.frame_id, "map");
     }
     EXPECT_FALSE(diagnostic()) << "an empty path is NoPathEvaluator's business";
-    EXPECT_EQ(state_.get_group_keys("diagnostics"), std::vector<std::string>{kRate});
+    EXPECT_EQ(state_.get_group_keys("diagnostics"), kDeclared);
   }
 }
 
@@ -802,7 +805,7 @@ TEST_F(FaultyPlannerNodeTest, ANanPathIsReplacedByAnEmptyOneAndReported)
     EXPECT_EQ(log.count({"non-finite path"}, "ERROR"), 1u);
   }
   EXPECT_EQ(
-    state_.get_group_keys("diagnostics"), (std::vector<std::string>{kRate, kDiagnostic}));
+    state_.get_group_keys("diagnostics"), kDeclared);
   EXPECT_EQ(node_->state(), crom::State::Active);
 }
 

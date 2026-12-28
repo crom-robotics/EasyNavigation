@@ -277,6 +277,54 @@ TEST_F(PerceptionsInNavStateTest, AReaderSeesANewSensorOrGroupInItsNextRead)
   EXPECT_TRUE(read(no_group).empty());
 }
 
+TEST_F(PerceptionsInNavStateTest, DeclaredSensorsGetTheirFirstDataWithoutAnyLookUpOrAllocation)
+{
+  // As the sensors node configures: two sensors, one of a group, none with data yet.
+  sensors_.declare("a");
+  sensors_.declare("b");
+  sensors_.group("front", {"b"});
+  PointPerceptionsReader no_group, front("front");
+  PointPerceptionsReader all = PointPerceptionsReader::by_type();
+  // Only the reads are counted: they keep the room of their lists, made with the keys.
+  std::size_t allocated = 0;
+  const auto read = [&](PointPerceptionsReader & reader) {
+      const std::size_t before = allocations.load();
+      const PointPerceptions & got = reader.read(plugin_);
+      allocated += allocations.load() - before;
+      return sizes(got);
+    };
+  plugin_.begin_cycle();
+  EXPECT_TRUE(read(no_group).empty()) << "a sensor without data is not there";
+  EXPECT_TRUE(read(front).empty());
+  EXPECT_TRUE(read(all).empty());
+  const std::uint64_t version = plugin_.keys_version();
+
+  // Their first data, as it comes: no key is made, and reading looks nothing up.
+  allocated = 0;
+  sensors_.tell("b", points_of(4));
+  plugin_.begin_cycle();
+  EXPECT_EQ(read(front), (Sizes{4}));
+  EXPECT_TRUE(read(no_group).empty());
+  sensors_.tell("a", points_of(3));
+  plugin_.begin_cycle();
+  EXPECT_EQ(read(all), (Sizes{3, 4}));
+  EXPECT_EQ(read(no_group), (Sizes{3}));
+  EXPECT_EQ(read(front), (Sizes{4}));
+  EXPECT_EQ(plugin_.keys_version(), version);
+  // The reader of a key is made the first time a view reads its value (outside real time,
+  // or in the first cycles): once per key and view, never again.
+  const std::size_t first_reads = allocated;
+  allocated = 0;
+  for (int i = 0; i < 10; ++i) {
+    sensors_.tell(i % 2 == 0 ? "a" : "b", points_of(3));
+    plugin_.begin_cycle();
+    (void)read(all);
+    (void)read(no_group);
+    (void)read(front);
+  }
+  EXPECT_EQ(allocated, 0u) << "after " << first_reads << " in the first reads";
+}
+
 TEST_F(PerceptionsInNavStateTest, OnceWarmLeavingAndReadingPerceptionsAllocatesNothing)
 {
   // What the sensors node does in its real-time cycle, and a plugin in its update.

@@ -237,8 +237,10 @@ TEST(RtAllocationTest, TheReportOfTheGuardChangesWithoutAllocatingInTheNavigatio
   // and writes. So the guard is not given a node to log through.
   easynav::safety::CommandGuard guard;
   VelocityPath path;
-  // Each message once: the slot of the navigation state grows to the longest.
+  // Each message once: the slot of the navigation state grows to the longest. In cycles, as
+  // the real-time loop: the first ones find the keys there are.
   for (const bool discarded : {true, false, true}) {
+    path.node.begin_cycle();
     (void)guard.report(path.node, discarded, true);
   }
 

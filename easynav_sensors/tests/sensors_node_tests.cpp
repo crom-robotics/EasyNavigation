@@ -645,41 +645,33 @@ TEST_F(SensorsNodeTest, OdometryThatIsALocalizationIsGivenAsTheRobotPose)
   EXPECT_DOUBLE_EQ(pose().pose.pose.position.x, 1.5);
 }
 
-TEST_F(SensorsNodeTest, AKeySomebodyElseWritesIsSaidAndTheOtherSensorsGoOn)
+TEST_F(SensorsNodeTest, AKeySomebodyElseWritesRefusesTheConfigurationAndSaysWhose)
 {
-  SensorsNode node(
-    with_laser().set("sensors", std::vector<std::string>{"laser1", "laser2", "wheels"})
-    .set("laser2.topic", "scan2").set("laser2.type", "sensor_msgs/msg/LaserScan")
-    .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry").arguments());
-  NavState state;
-  node.use_nav_state(state);
-  // Another node took the name of a sensor, and a sensor would change the type of a key.
-  NavState other = state.view("planner_node");
-  other.set("laser1", PointPerception());
-  other.set("wheels", 7);
-  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
-  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
-  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
-  auto scans2 = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan2");
-  auto odometry = driver_.connect_out<crom::nav_msgs::msg::Odometry>("odom");
-  scans.set(scan_at(driver_.now(), 4));
-  scans2.set(scan_at(driver_.now(), 6));
-  crom::nav_msgs::msg::Odometry odom;
-  odom.header.stamp = easynav::to_stamp(driver_.now());
-  odometry.set(odom);
-
-  easynav::testing::LogCapture log;
-  EXPECT_NO_THROW(EXPECT_TRUE(news(node)));
-  EXPECT_EQ(
-    log.count(
-      {"The perception of [laser1] could not be left in the NavState", "planner_node"},
-      "ERROR"), 1u);
-  NavState reader = state.view("reader");
-  EXPECT_TRUE(reader.get<PointPerception>("laser1").data.empty()) << "as the other left it";
-  EXPECT_EQ(reader.get<int>("wheels"), 7);
-  EXPECT_EQ(reader.get<PointPerception>("laser2").data.size(), 6u);
-  // Its own perception is fresh all the same, and the diagnostics say so.
-  EXPECT_EQ(reader.get<DiagnosticStatus>("diagnostics.sensors").level, DiagnosticStatus::OK);
+  // Each sensor declares its key when the node configures: one that another node took, or
+  // whose type it would change, is said, and nothing is left half configured.
+  for (const char * taken : {"laser1", "wheels"}) {
+    SensorsNode node(
+      with_laser().set("sensors", std::vector<std::string>{"laser1", "laser2", "wheels"})
+      .set("laser2.topic", "scan2").set("laser2.type", "sensor_msgs/msg/LaserScan")
+      .set("wheels.topic", "odom").set("wheels.type", "nav_msgs/msg/Odometry").arguments());
+    NavState state;
+    node.use_nav_state(state);
+    NavState other = state.view("planner_node");
+    if (std::string(taken) == "laser1") {
+      other.set("laser1", PointPerception());
+    } else {
+      other.set("wheels", 7);
+    }
+    easynav::testing::LogCapture log;
+    EXPECT_FALSE(easynav::make_transition(node, crom::Transition::Configure)) << taken;
+    EXPECT_EQ(node.state(), State::Unconfigured) << taken;
+    // Taken by another writer, or of another type.
+    EXPECT_EQ(
+      log.count({"Failed to load perception handler plugin", taken}, "ERROR"), 1u) << taken;
+    const bool laser = std::string(taken) == "laser1";
+    EXPECT_EQ(log.count({"Another writer", "planner_node"}, "ERROR"), laser ? 1u : 0u);
+    EXPECT_EQ(log.count({"Type mismatch", "wheels"}, "ERROR"), laser ? 0u : 1u);
+  }
 }
 
 TEST_F(SensorsNodeTest, SensorsOfAGroupAreAGroupOfTheNavState)
@@ -694,7 +686,9 @@ TEST_F(SensorsNodeTest, SensorsOfAGroupAreAGroupOfTheNavState)
   // The group is there from the configuration, in the order of "sensors".
   ASSERT_TRUE(seen(node).has_group("front"));
   EXPECT_EQ(seen(node).get_group_keys("front"), (std::vector<std::string>{"laser2", "laser1"}));
-  EXPECT_EQ(seen(node).get_group_names(), (std::vector<std::string>{"front"}));
+  EXPECT_EQ(
+    seen(node).get_group_names(), (std::vector<std::string>{"diagnostics", "front"}))
+    << "and that of its diagnostic, declared too";
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
   auto scan1 = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
   auto scan2 = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan2");
@@ -1390,7 +1384,7 @@ TEST_F(SensorsLifecycleTestCase, PointCloud2HasNoGroupWhenNoGroupParam)
   ASSERT_EQ(node.state(), State::Inactive);
   EXPECT_FALSE(seen(node).has_group("points"))
     << "Group 'points' must NOT exist for PointCloud2 without group param";
-  EXPECT_TRUE(seen(node).get_group_names().empty())
+  EXPECT_EQ(seen(node).get_group_names(), std::vector<std::string>{"diagnostics"})
     << "PointCloud2 without explicit group must not make any group";
 }
 
@@ -1405,7 +1399,7 @@ TEST_F(SensorsLifecycleTestCase, MultiplePointSensorsHaveNoGroupByDefault)
   ASSERT_EQ(node.state(), State::Inactive);
   EXPECT_FALSE(seen(node).has_group("points"))
     << "Neither LaserScan nor PointCloud2 without group must be in 'points' group";
-  EXPECT_TRUE(seen(node).get_group_names().empty())
+  EXPECT_EQ(seen(node).get_group_names(), std::vector<std::string>{"diagnostics"})
     << "Multiple point sensors without explicit groups must not make any group";
   // With data of both: each in no group.
   ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));

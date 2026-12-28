@@ -539,7 +539,8 @@ TEST_F(FaultyLocalizerNodeTest, ALocalizerThatNeverPublishesLeavesNoPose)
   make_active_node(options("stop_publishing"));
   cycles(30);
   EXPECT_FALSE(has_pose());
-  EXPECT_EQ(state_.keys_of<Odometry>(), std::vector<std::string>{});
+  EXPECT_EQ(state_.keys_of<Odometry>(), std::vector<std::string>{"robot_pose"})
+    << "declared by the node, with no value";
 }
 
 TEST_F(FaultyLocalizerNodeTest, ANanPoseIsInTheNavStateForItsReadersToRefuse)

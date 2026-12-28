@@ -296,11 +296,7 @@ TEST_F(MapsManagerNodeTest, CyclesWithDummyManagersRunAndLeaveNoMap)
     ASSERT_TRUE(start(node));
     EXPECT_NO_THROW(run(node, 3));
     EXPECT_FALSE(state.has(kMap)) << "the dummy maps manager keeps no map";
-    std::vector<std::string> rates;
-    for (const auto & name : names) {
-      rates.push_back(name + ".rate");
-    }
-    EXPECT_EQ(state.debug_string(), easynav::testing::dump_of_rates(rates));
+    EXPECT_EQ(state.debug_string(), easynav::testing::dump_of_rates(names));
   }
 }
 
@@ -582,7 +578,7 @@ TEST_F(MapsManagerNodeTest, APluginThatThrowsAlwaysLeavesNoMap)
   EXPECT_FALSE(state.has(kMap));
   EXPECT_FALSE(state.has(kBase));
   EXPECT_FALSE(state.has(kMapTime));
-  EXPECT_EQ(state.debug_string(), easynav::testing::dump_of_rates({"mine.rate"}));
+  EXPECT_EQ(state.debug_string(), easynav::testing::dump_of_rates({"mine"}));
   EXPECT_EQ(node.state(), State::Active);
 }
 

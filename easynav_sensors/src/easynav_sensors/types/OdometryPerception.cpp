@@ -45,18 +45,17 @@ void OdometryPerceptionHandler::on_initialize()
   if (odom_ns_key_.empty()) {
     throw std::runtime_error("Sensor [" + get_sensor_name() + "] has an empty 'nav_state_key'");
   }
-  key_opened_ = false;
+  if (odom_ns_key_ == kRobotPoseKey) {
+    // The localizer writes the robot pose too: this sensor is in its place.
+    get_configuring_state().allow_any_writer(odom_ns_key_);
+  }
+  declare<crom::nav_msgs::msg::Odometry>(odom_ns_key_);
 }
 
 void OdometryPerceptionHandler::set_perception(NavState & nav_state, bool usable)
 {
   if (!usable) {
     return;
-  }
-  if (!key_opened_ && odom_ns_key_ == kRobotPoseKey) {
-    // The localizer writes the robot pose too: this sensor is in its place.
-    nav_state.allow_any_writer(odom_ns_key_);
-    key_opened_ = true;
   }
   // NOTE: We store the actual Odometry message, not the Perception object.
   //       This is so this handler can be a replacement of the localizer plugin.

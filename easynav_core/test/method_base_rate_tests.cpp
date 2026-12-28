@@ -67,7 +67,7 @@ protected:
   void make_plugin()
   {
     method_ = std::make_unique<Plugin>();
-    method_->initialize(*node_, "plugin");
+    method_->initialize(*node_, "plugin", nav_state_);
   }
 
   void rt_run() {method_->count_rt_run(time(), nav_state_);}
@@ -262,7 +262,7 @@ TEST_F(MethodBaseRateTest, PluginsOfTheSameNameInTwoNodesHaveADiagnosticEach)
   crom::Component other_node("other_node", "/", Parameters().arguments());
   auto other_nav_state = state_.view("other_node");
   Plugin other;
-  other.initialize(other_node, "plugin");
+  other.initialize(other_node, "plugin", other_nav_state);
   for (int i = 0; i < 40; ++i, now_ += 0.1) {
     run();
     if (i % 4 == 0) {
@@ -276,7 +276,57 @@ TEST_F(MethodBaseRateTest, PluginsOfTheSameNameInTwoNodesHaveADiagnosticEach)
   EXPECT_EQ(status->level, DiagnosticStatus::WARN);
   EXPECT_EQ(status->name, "other_node.plugin.rate");
   EXPECT_EQ(status->hardware_id, "other_node");
-  EXPECT_EQ(reader_.get_group_keys("diagnostics").size(), 2u);
+  // Both updates of both, declared when they initialized.
+  EXPECT_EQ(
+    reader_.get_group_keys("diagnostics"),
+    (std::vector<std::string>{"diagnostics.plugin.rt_rate", "diagnostics.plugin.rate",
+      "diagnostics.other_node.plugin.rt_rate", "diagnostics.other_node.plugin.rate"}));
+}
+
+TEST_F(MethodBaseRateTest, ItsDiagnosticsAreDeclaredWhenItInitializesNotWhenFirstSaid)
+{
+  start(30.0);
+  // In the group, with no value yet: saying the first one makes no key.
+  EXPECT_EQ(
+    reader_.get_group_keys("diagnostics"),
+    (std::vector<std::string>{kRtRate, kRate}));
+  EXPECT_FALSE(diagnostic(kRtRate));
+  const std::uint64_t version = reader_.keys_version();
+  rt_runs(1.0 / 30.0, 0.1);
+  EXPECT_TRUE(diagnostic(kRtRate));
+  EXPECT_EQ(reader_.keys_version(), version);
+  // Initialized again (configured again): the same keys, nothing new.
+  make_plugin();
+  EXPECT_EQ(reader_.keys_version(), version);
+}
+
+TEST_F(MethodBaseRateTest, ItsNavigationStateIsGivenOnlyWhileItInitializes)
+{
+  struct Declaring : easynav::MethodBase
+  {
+    void on_initialize() override
+    {
+      declare<int>("plugin.count");
+      declare_diagnostic("diagnostics.plugin.own");
+    }
+    void declare_later() {declare<int>("plugin.later");}
+  };
+  start(30.0);
+  Declaring plugin;
+  plugin.initialize(*node_, "plugin_b", nav_state_);
+  EXPECT_TRUE(reader_.can_set("plugin.later"));
+  EXPECT_FALSE(reader_.can_set("plugin.count")) << "declared, written by its node";
+  const auto keys = reader_.get_group_keys("diagnostics");
+  EXPECT_EQ(std::count(keys.begin(), keys.end(), "diagnostics.plugin.own"), 1);
+  EXPECT_THROW(plugin.declare_later(), std::runtime_error);
+  // Neither after an initialization that failed.
+  struct Failing : Declaring
+  {
+    void on_initialize() override {throw std::runtime_error("no");}
+  };
+  Failing failing;
+  EXPECT_THROW(failing.initialize(*node_, "plugin_c", nav_state_), std::runtime_error);
+  EXPECT_THROW(failing.declare_later(), std::runtime_error);
 }
 
 TEST_F(MethodBaseRateTest, WhileNothingChangesItAllocatesNothing)

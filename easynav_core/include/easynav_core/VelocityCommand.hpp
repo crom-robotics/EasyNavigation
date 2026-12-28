@@ -58,6 +58,14 @@ struct VelocityProposal
 namespace velocity_command
 {
 
+/// @brief Declares the key `source` proposes in, written by `nav_state`'s owner: when the
+/// node that proposes configures (NavState::declare()).
+void declare_proposals(NavState & nav_state, VelocitySource source);
+
+/// @brief Declares the keys that say what was taken of every source, written by
+/// `nav_state`'s owner: when the node that takes configures, the controller node.
+void declare_taker(NavState & nav_state);
+
 /// @brief Proposes `cmd` as the command of `source`.
 void propose(
   NavState & nav_state, VelocitySource source,

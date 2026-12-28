@@ -82,6 +82,54 @@ TEST_F(SystemRtAllocationTest, OnceWarmTheRealTimeLoopAllocatesNothing)
   EXPECT_LT(longer.rt.whole.allocations, shorter.rt.whole.allocations + kFewPerFewCycles);
 }
 
+TEST_F(SystemRtAllocationTest, InSteadyStateNoRealTimeStepAllocatesAtAll)
+{
+  // Every key of the navigation state is declared when EasyNav configures, so no step makes
+  // one and no reader looks its keys up again: what a run allocates in its real-time steps is
+  // that of its first cycles, however long it runs. Each step on its own. (What the chain
+  // does between its steps is CROM's.)
+  const auto shorter = run(watched(), 300);
+  const auto longer = run(watched(), 1200);
+  ASSERT_TRUE(shorter.ok) << shorter.reason;
+  ASSERT_TRUE(longer.ok) << longer.reason;
+  ASSERT_GT(longer.rt.whole.steps, shorter.rt.whole.steps + 600);
+  ASSERT_EQ(longer.rt.stages.size(), shorter.rt.stages.size());
+  ASSERT_FALSE(longer.rt.stages.empty());
+  for (std::size_t i = 0; i < longer.rt.stages.size(); ++i) {
+    // (The heartbeat runs only at its rate: off outside safety mode.)
+    EXPECT_GE(longer.rt.stages[i].steps, shorter.rt.stages[i].steps) << "stage " << i;
+    EXPECT_EQ(longer.rt.stages[i].allocations, shorter.rt.stages[i].allocations) << "stage " << i;
+  }
+}
+
+TEST_F(SystemRtAllocationTest, WhileItRunsNoKeyIsMadeNorAGroupChanged)
+{
+  LogCapture log;
+  SystemNode system(arguments(watched(), Plugins::TEST));
+  auto test = system.nav_state().view("test");
+  test.set("test.robot_pose", robot_at(1.0));
+  test.set("test.command", TwistStamped());
+  const auto result = system.run(600);
+  ASSERT_TRUE(result.ok) << result.reason;
+  // What the controller saw from its first update to its last: the same keys.
+  test.begin_cycle();
+  ASSERT_TRUE(test.has("test.controller.keys_moved"));
+  EXPECT_FALSE(test.get<bool>("test.controller.keys_moved"));
+  EXPECT_TRUE(log.find({"was made while EasyNav runs"}).empty())
+    << log.find({"was made while EasyNav runs"}).front();
+}
+
+TEST_F(SystemRtAllocationTest, AKeyNobodyDeclaredIsSaidOnce)
+{
+  // A controller that leaves a key it never declared, in each update.
+  LogCapture log;
+  const auto result = run(watched({"controller_node:dummy.undeclared:=true"}), 300);
+  EXPECT_TRUE(result.ok) << result.reason << ": it is said, nothing stops";
+  EXPECT_EQ(
+    log.count({"\"test.controller.undeclared\" was made while EasyNav runs"}, "WARN"), 1u)
+    << "once";
+}
+
 TEST_F(SystemRtAllocationTest, APluginThatAllocatesIsCountedAndSaidAndStopsNothing)
 {
   LogCapture log;

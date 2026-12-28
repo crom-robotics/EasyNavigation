@@ -57,10 +57,21 @@ PlannerNode::on_transition(crom::Transition transition)
   return false;
 }
 
+namespace
+{
+const std::string kPathKey = "path";  // NOLINT(runtime/string)
+const std::string kDiagnosticKey = "diagnostics.path";  // NOLINT(runtime/string)
+}  // namespace
+
 bool
 PlannerNode::on_configure()
 {
-  if (!planner_.configure()) {return false;}
+  // Its keys, made before anything runs: the path (of any planner) and what it says of it.
+  NavState & nav_state = nav_state_.main();
+  nav_state.declare<crom::nav_msgs::msg::Path>(kPathKey);
+  nav_state.declare<crom::diagnostic_msgs::msg::DiagnosticStatus>(kDiagnosticKey);
+  nav_state.add_to_group("diagnostics", kDiagnosticKey);
+  if (!planner_.configure(nav_state)) {return false;}
   diagnostics_.emplace(*this);
   return true;
 }
@@ -94,12 +105,9 @@ PlannerNode::check_path(NavState & nav_state, crom::Time now)
 {
   using crom::diagnostic_msgs::msg::DiagnosticStatus;
   using crom::nav_msgs::msg::Path;
-  static const std::string path_key = "path";
-  static const std::string diagnostic_key = "diagnostics.path";
-  static const std::string diagnostics_group = "diagnostics";
-  if (!nav_state.has(path_key)) {return;}
+  if (!nav_state.has(kPathKey)) {return;}
 
-  const Path & path = nav_state.get<Path>(path_key);
+  const Path & path = nav_state.get<Path>(kPathKey);
   const bool finite = std::all_of(
     path.poses.begin(), path.poses.end(), [](const crom::geometry_msgs::msg::PoseStamped & p) {
       const auto & q = p.pose;
@@ -112,7 +120,7 @@ PlannerNode::check_path(NavState & nav_state, crom::Time now)
     // Nothing to follow: controllers stop. A new value: the one set is never changed.
     Path empty;
     empty.header = path.header;
-    nav_state.set(path_key, empty);
+    nav_state.set(kPathKey, empty);
   }
 
   // Nothing to report until something goes wrong; then, only changes.
@@ -130,8 +138,7 @@ PlannerNode::check_path(NavState & nav_state, crom::Time now)
     status.message = "The planner produced a non-finite path: discarded";
     error(status.message);
   }
-  nav_state.set(diagnostic_key, status);
-  nav_state.add_to_group(diagnostics_group, diagnostic_key);
+  nav_state.set(kDiagnosticKey, status);
   if (diagnostics_) {
     diagnostics_->report(status);
     diagnostics_->publish(now);

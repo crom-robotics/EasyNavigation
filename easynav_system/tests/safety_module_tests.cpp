@@ -1271,7 +1271,7 @@ TEST_F(SafetyModuleTest, RtDiagnosticFollowsTheMonitorOutsideSafetyMode)
   EXPECT_EQ(s.ended(crom::Stop::Shutdown), "");
   EXPECT_EQ(s.ended(crom::Stop::MaxCycles, 0, 7), "");
   EXPECT_FALSE(s.diagnostic("rt_cycle")) << "nothing to report while all is fine";
-  EXPECT_FALSE(s.in_diagnostics("rt_cycle"));
+  EXPECT_TRUE(s.in_diagnostics("rt_cycle")) << "declared when it was configured, with no value";
   EXPECT_EQ(s.supervisor.rt_status(), nullptr);
 
   // One cycle of the run ended late.
@@ -1853,7 +1853,7 @@ TEST_F(SafetyModuleTest, AnOldRobotPoseIsAnErrorOutsideSafetyModeButDoesNotStopT
 
   s.cycle_with_pose(kStart, 100ms);
   EXPECT_FALSE(s.diagnostic("robot_pose")) << "nothing to report until something goes wrong";
-  EXPECT_FALSE(s.in_diagnostics("robot_pose"));
+  EXPECT_TRUE(s.in_diagnostics("robot_pose")) << "declared when it was configured, with no value";
 
   s.cycle_with_pose(kStart + ns(1), 600ms);
   auto status = s.diagnostic("robot_pose");

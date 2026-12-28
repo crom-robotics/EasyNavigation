@@ -146,6 +146,15 @@ ControllerNode::on_configure()
   if (!command_guard_.configure(*this)) {
     return false;
   }
+  // Its keys, made before anything runs: the command of the controller (of any plugin), what
+  // it proposes and takes of every source, and what the guard says.
+  {
+    NavState & nav_state = nav_state_.main();
+    nav_state.declare<crom::geometry_msgs::msg::TwistStamped>(kCmdVel);
+    velocity_command::declare_proposals(nav_state, VelocitySource::CONTROLLER);
+    velocity_command::declare_taker(nav_state);
+    safety::CommandGuard::declare(nav_state);
+  }
   // It was the controller's once: said, so that nobody counts on a check that is not made.
   if (param_given("pose_max_age")) {
     error(
@@ -188,7 +197,7 @@ ControllerNode::on_configure()
   const auto owned = [this](ControllerMethodBase & controller) {
       controller.set_robot_limits_provider(this);
     };
-  if (!controller_.configure(owned)) {
+  if (!controller_.configure(nav_state_.main(), owned)) {
     return false;
   }
   // A timeout no longer than the period of the controller would expire every command.

@@ -51,7 +51,7 @@ MapsManagerNode::on_transition(crom::Transition transition)
 bool
 MapsManagerNode::on_configure()
 {
-  return maps_managers_.configure();
+  return maps_managers_.configure(nav_state_.main());
 }
 
 bool
