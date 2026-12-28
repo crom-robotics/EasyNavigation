@@ -28,8 +28,9 @@ void DummyLocalizer::on_initialize()
   cycle_time_rt_ = parameter("cycle_time_rt", 0.0);
   cycle_time_nort_ = parameter("cycle_time_nort", 0.0);
 
-  tf_rt_.emplace(get_component().tf_broadcaster());
-  tf_.emplace(get_component().tf_broadcaster());
+  // Fixed: the real-time readers of /tf read them wait-free.
+  tf_rt_.emplace(map_to_odom_broadcaster());
+  tf_.emplace(map_to_odom_broadcaster());
 }
 
 void DummyLocalizer::tell(crom::TfBroadcaster & tf, crom::Time now)

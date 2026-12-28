@@ -25,6 +25,26 @@ namespace easynav
 
 using namespace std::chrono_literals;
 
+std::size_t
+LocalizerMethodBase::one_transform_bytes(const std::string & parent, const std::string & child)
+{
+  // Aligned as CDR does, from the end of its 4-byte header.
+  const auto align = [](std::size_t at, std::size_t to) {return (at + to - 1) / to * to;};
+  std::size_t at = 4 + 8;                              // transforms, stamp
+  at = align(at + 4 + parent.size() + 1, 4);           // frame_id
+  at = align(at + 4 + child.size() + 1, 8);            // child_frame_id
+  return 4 + at + 7 * sizeof(double);                  // header, translation, rotation
+}
+
+crom::TfBroadcaster
+LocalizerMethodBase::map_to_odom_broadcaster()
+{
+  const auto & tf_info = get_tf_info();
+  return get_component().tf_broadcaster(
+    crom::Options::with_capacity(one_transform_bytes(tf_info.map_frame, tf_info.odom_frame))
+    .as_fixed());
+}
+
 bool
 LocalizerMethodBase::is_valid_pose(const crom::nav_msgs::msg::Odometry & pose)
 {

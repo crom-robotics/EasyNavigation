@@ -44,6 +44,16 @@ budgets:
   /recovery_node:rt: 400us          # seen 151 us
   /controller_node:cmd_vel: 200us   # seen 52 us
 
+# The longest any thread holds a lock of the navigation state (the family nav_state*): the
+# blocking the real-time chain may suffer from each thread below it. Twice the longest crom ps
+# saw in the same four runs with two busy processors, EasyNav on any processor: the slow
+# chain 267 us, /system_node:goals 46 us, /sensors_node:sense and /system_node:supervise
+# never. CROM takes one figure per family, so that of the slow chain holds for all four.
+# Pinned to one processor the slow chain's holds reach 1.6 ms, but as crom ps measures them:
+# from start to end, also while the real-time chain preempts the holder (not blocking it).
+sections:
+  nav_state*: 550us                 # seen 267 us
+
 # What the whole robot is doing, seen and changed with crom mode. EasyNav is one life cycle:
 # down, it leaves the robot stopped; lost, the base stops by itself when no command comes
 # (crom check reminds of it: safe_stop activates nothing). A protective stop is not a mode: it is a pause of
