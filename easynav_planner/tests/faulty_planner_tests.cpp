@@ -58,7 +58,7 @@ const char kDiagnostic[] = "diagnostics.path";
 const char kRate[] = "diagnostics.plan.rate";
 // The members of the group "diagnostics", declared when the node configures.
 const std::vector<std::string> kDeclared {  // NOLINT(runtime/string)
-  kDiagnostic, "diagnostics.plan.rt_rate", kRate};
+  kDiagnostic, kRate};
 const char kFaulty[] = "easynav_planner/FaultyPlanner";
 const char kThrown[] = "Exception in update() of planner [plan]: injected fault";
 

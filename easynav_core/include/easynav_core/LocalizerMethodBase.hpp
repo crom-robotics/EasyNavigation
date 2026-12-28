@@ -42,6 +42,11 @@ public:
   LocalizerMethodBase() = default;
   virtual ~LocalizerMethodBase() = default;
 
+protected:
+  /// @brief The rates it counts and tells.
+  [[nodiscard]] CountedRates counted_rates() const override {return {true, true};}
+
+public:
   /// @brief Runs update_rt() in `cycle`: called by the node, in its real-time stage.
   void internal_update_rt(crom::Cycle & cycle, NavState & nav_state);
 

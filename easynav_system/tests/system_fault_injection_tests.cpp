@@ -71,7 +71,7 @@ protected:
     const std::string & fault, int fault_after, const std::vector<std::string> & more = {})
   {
     system_ = std::make_unique<SystemNode>(parameters(fault, fault_after, more));
-    seen_.emplace(system_->nav_state().view("reader"));
+    seen_.emplace(*system_, "reader");
     run_ = std::make_unique<Running>(*system_);
     ASSERT_TRUE(run_->wait_for(State::Active));
   }
@@ -81,10 +81,12 @@ protected:
     return easynav_system_tests::diagnostic(*seen_, kDiagnostic);
   }
 
+  // Said in the group of diagnostics: a member (declared when EasyNav configures) with a value.
   bool in_diagnostics_group()
   {
     const auto keys = seen_->get_group_keys("diagnostics");
-    return std::find(keys.begin(), keys.end(), kDiagnostic) != keys.end();
+    return std::find(keys.begin(), keys.end(), kDiagnostic) != keys.end() &&
+           look(*seen_).has(kDiagnostic);
   }
 
   // Waits until the command is diagnosed as `level`.
@@ -142,7 +144,7 @@ protected:
 
   CommandedRobot robot_;
   std::unique_ptr<SystemNode> system_;
-  std::optional<NavState> seen_;
+  std::optional<TestView> seen_;
   std::unique_ptr<Running> run_;
 };
 

@@ -35,6 +35,11 @@ public:
   MapsManagerBase() = default;
   virtual ~MapsManagerBase() = default;
 
+protected:
+  /// @brief The rates it counts and tells.
+  [[nodiscard]] CountedRates counted_rates() const override {return {false, true};}
+
+public:
   /// @brief Runs update() in `cycle`: called by the node, in its stage.
   void internal_update(crom::Cycle & cycle, NavState & nav_state);
 

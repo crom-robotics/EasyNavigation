@@ -28,9 +28,9 @@ namespace testing
 {
 
 /// @brief The dump (NavState::debug_string()) of a navigation state that only has the rates of
-/// these plugins ("my_map"), in this order: both of each declared in the group "diagnostics",
-/// after `before` (what their node declares there first), and that of the update that is not
-/// real-time ("my_map.rate") said. The plugins left nothing else.
+/// these plugins ("my_map"), in this order: that of the update that is not real-time
+/// ("my_map.rate"), declared in the group "diagnostics" after `before` (what their node declares
+/// there first), and said. The plugins left nothing else.
 inline std::string dump_of_rates(
   const std::vector<std::string> & plugins, const std::vector<std::string> & before = {})
 {
@@ -45,7 +45,6 @@ inline std::string dump_of_rates(
     add(key);
   }
   for (const auto & plugin : plugins) {
-    add("diagnostics." + plugin + ".rt_rate");
     add("diagnostics." + plugin + ".rate");
     values += "diagnostics." + plugin + ".rate = <crom::diagnostic_msgs::msg::DiagnosticStatus>\n";
   }

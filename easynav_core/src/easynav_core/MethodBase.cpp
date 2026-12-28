@@ -56,8 +56,13 @@ MethodBase::initialize(
   rate_.monitor.configure(frequency_);
   rt_rate_.told.reset();
   rate_.told.reset();
-  declare_rate(rt_rate_, nav_state);
-  declare_rate(rate_, nav_state);
+  // Only the rates its base counts: a key for an update it has not would take the name of the
+  // one of another plugin of the same name that has it.
+  const CountedRates counted = counted_rates();
+  rt_rate_.key.clear();
+  rate_.key.clear();
+  if (counted.real_time) {declare_rate(rt_rate_, nav_state);}
+  if (counted.not_real_time) {declare_rate(rate_, nav_state);}
   initialize_base(nav_state);
 
   // Only while it initializes, even if it throws.
@@ -116,6 +121,11 @@ void
 MethodBase::count(Rate & rate, crom::Time now, NavState & nav_state)
 {
   using Status = crom::diagnostic_msgs::msg::DiagnosticStatus;
+  if (rate.key.empty()) {
+    throw std::logic_error(
+            "[" + plugin_name_ + "] counts its " + rate.name + ", which its base does not declare "
+            "(counted_rates())");
+  }
   const auto & monitor = rate.monitor;
   const auto status = rate.monitor.update(now.seconds());
   rate.monitor.run(now.seconds());

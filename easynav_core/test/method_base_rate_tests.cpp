@@ -20,6 +20,7 @@
 #include <cmath>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -48,6 +49,9 @@ class Plugin : public easynav::MethodBase
 public:
   using MethodBase::count_rt_run;
   using MethodBase::count_run;
+
+protected:
+  CountedRates counted_rates() const override {return {true, true};}
 };
 
 }  // namespace
@@ -300,9 +304,36 @@ TEST_F(MethodBaseRateTest, ItsDiagnosticsAreDeclaredWhenItInitializesNotWhenFirs
   EXPECT_EQ(reader_.keys_version(), version);
 }
 
+TEST_F(MethodBaseRateTest, OnlyTheRatesItsBaseCountsAreDeclared)
+{
+  // As a planner: only the update that is not real-time is counted.
+  struct NotRealTime : easynav::MethodBase
+  {
+    using MethodBase::count_rt_run;
+    using MethodBase::count_run;
+    CountedRates counted_rates() const override {return {false, true};}
+  };
+  start(30.0);
+  NotRealTime plugin;
+  plugin.initialize(*node_, "planner", nav_state_);
+  const auto keys = reader_.get_group_keys("diagnostics");
+  EXPECT_EQ(std::count(keys.begin(), keys.end(), "diagnostics.planner.rate"), 1);
+  EXPECT_EQ(std::count(keys.begin(), keys.end(), "diagnostics.planner.rt_rate"), 0)
+    << "a key of an update it has not would take the name of another plugin's";
+  EXPECT_NO_THROW(plugin.count_run(time(), nav_state_));
+  EXPECT_THROW(plugin.count_rt_run(time(), nav_state_), std::logic_error)
+    << "a rate counted that its base does not declare is a mistake of the base";
+  // And none at all by default.
+  struct Neither : easynav::MethodBase {};
+  Neither none;
+  none.initialize(*node_, "none", nav_state_);
+  const auto after = reader_.get_group_keys("diagnostics");
+  EXPECT_EQ(after.size(), keys.size());
+}
+
 TEST_F(MethodBaseRateTest, ItsNavigationStateIsGivenOnlyWhileItInitializes)
 {
-  struct Declaring : easynav::MethodBase
+  struct Declaring : Plugin
   {
     void on_initialize() override
     {

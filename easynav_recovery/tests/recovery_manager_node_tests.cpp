@@ -994,9 +994,5 @@ TEST_F(RecoveryManagerNodeTest, EachInstanceOfTheDummyAsksOnceThroughAReconfigur
   EXPECT_EQ(actions->reconfigures.size(), 3u);
   // Every release of a recovery manager released the hold on the mission.
   EXPECT_EQ(actions->holds, std::vector<bool>(6, false));
-  // The dummy leaves nothing in the navigation state: only what its base declared, its rates,
-  // with no value.
-  EXPECT_EQ(
-    state_.debug_string(),
-    "diagnostics = 2 [diagnostics.recovery_manager.rt_rate, diagnostics.recovery_manager.rate]\n");
+  EXPECT_EQ(state_.debug_string(), "") << "the dummy leaves nothing in the navigation state";
 }

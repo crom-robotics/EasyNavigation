@@ -326,8 +326,8 @@ TEST_F(PlannerNodeTest, ThePluginLeavesItsPathInTheNavState)
   EXPECT_FALSE(state.has("diagnostics.path")) << "finite paths: nothing to report";
   EXPECT_EQ(
     state.get_group_keys("diagnostics"),
-    (std::vector<std::string>{"diagnostics.path", "diagnostics.mine.rt_rate",
-      "diagnostics.mine.rate"})) << "declared when it configured";
+    (std::vector<std::string>{"diagnostics.path", "diagnostics.mine.rate"}))
+    << "declared when it configured";
 }
 
 TEST_F(PlannerNodeTest, ThePathGoesOnNoTopicOfTheNode)

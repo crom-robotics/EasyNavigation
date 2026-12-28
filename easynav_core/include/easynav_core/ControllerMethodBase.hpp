@@ -41,6 +41,11 @@ public:
   ControllerMethodBase() = default;
   virtual ~ControllerMethodBase() = default;
 
+protected:
+  /// @brief The rates it counts and tells.
+  [[nodiscard]] CountedRates counted_rates() const override {return {true, false};}
+
+public:
   /// @brief Runs update_rt() in `cycle`: called by the node, in its real-time stage. If
   /// the plugin fails, the command left in the navigation state ("cmd_vel") is a stop.
   void internal_update_rt(crom::Cycle & cycle, NavState & nav_state);

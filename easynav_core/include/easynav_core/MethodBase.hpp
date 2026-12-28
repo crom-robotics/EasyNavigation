@@ -124,7 +124,18 @@ public:
   /// @brief The rate the update that is not real-time really keeps.
   [[nodiscard]] const RateMonitor & get_rate_monitor() const {return rate_.monitor;}
 
+  /// @brief The updates of a plugin whose rate its base counts and tells.
+  struct CountedRates
+  {
+    bool real_time {false};      ///< "diagnostics.<plugin>.rt_rate"
+    bool not_real_time {false};  ///< "diagnostics.<plugin>.rate"
+  };
+
 protected:
+  /// @brief The rates its base counts (count_rt_run(), count_run()): only those have their
+  /// diagnostic declared. None by default.
+  [[nodiscard]] virtual CountedRates counted_rates() const {return {};}
+
   /// @brief Declares `key` of the navigation state, of type `T`, written by this plugin: in
   /// on_initialize(), every key it writes (NavState::declare()).
   template<typename T>
