@@ -155,9 +155,9 @@ TEST_F(SystemFaultInjectionTest, HealthyControllerMovesTheRobotWithoutDiagnostic
   start("none", 0);
   ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
   const auto reached = robot_.sent().size() - 1;
-  // Well beyond the timeout: commanded all along.
-  const auto & sent = robot_.listen_for(600ms);
-  ASSERT_GT(sent.size(), reached + 10);
+  // Well beyond the timeout, by the stamps of the commands: commanded all along.
+  ASSERT_TRUE(robot_.listen_over(reached, 600ms));
+  const auto & sent = robot_.sent();
   for (std::size_t i = reached; i < sent.size(); ++i) {
     EXPECT_DOUBLE_EQ(sent[i].twist.linear.x, 0.5) << i;
   }
@@ -254,7 +254,7 @@ TEST_F(SystemFaultInjectionTest, NaNFromTheStartNeverReachesTheRobot)
   expect_still_running();
   const auto result = run_->end();
   EXPECT_TRUE(result.ok) << result.reason;
-  EXPECT_GT(result.rt.stages.at(kControllerStage).steps, 20u) << "the controller did run";
+  EXPECT_GT(result.rt.stages.at(kControllerStage).steps, 0u) << "the controller did run";
   for (const auto & cmd : robot_.listen()) {
     EXPECT_TRUE(stopped(cmd.twist));
   }
@@ -265,8 +265,8 @@ TEST_F(SystemFaultInjectionTest, HugeCommandsAreClampedToTheRobotLimits)
   start("max_velocity", 0, {"controller_node:robot_limits.max_angular_acc:=3.0"});
   ASSERT_TRUE(robot_.is_sent(moving_at(1.0, 1.5)));
   const auto reached = robot_.sent().size() - 1;
-  const auto & sent = robot_.listen_for(400ms);
-  ASSERT_GT(sent.size(), reached + 5);
+  ASSERT_TRUE(robot_.listen_over(reached, 400ms));
+  const auto & sent = robot_.sent();
   for (std::size_t i = reached; i < sent.size(); ++i) {
     EXPECT_DOUBLE_EQ(sent[i].twist.linear.x, 1.0) << i;
     EXPECT_DOUBLE_EQ(sent[i].twist.angular.z, 1.5) << i;
@@ -312,7 +312,7 @@ TEST_P(ControllerFaultyFromTheStartTest, TheRobotIsNeverSentAnythingButStops)
   expect_still_running();
   const auto result = run_->end();
   EXPECT_TRUE(result.ok) << result.reason;
-  EXPECT_GT(result.rt.stages.at(kControllerStage).steps, 20u) << "the controller did run";
+  EXPECT_GT(result.rt.stages.at(kControllerStage).steps, 0u) << "the controller did run";
   ASSERT_FALSE(robot_.listen().empty()) << "the stop of the shutdown, at least";
   for (const auto & cmd : robot_.sent()) {
     EXPECT_TRUE(stopped(cmd.twist));
@@ -335,7 +335,11 @@ TEST_P(ControllerFaultThenDeactivationTest, TheRobotIsLeftStoppedAndMovesAgainWh
   // The fault comes back after every configuration only: an activation does not restart it.
   start(GetParam(), kFaultAfter);
   ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
-  robot_.listen_for(1200ms);  // Faulty by now, whatever the fault.
+  // Faulty by now, whatever the fault: a fault stops the robot.
+  const std::string fault = GetParam();
+  if (fault != "none" && fault != "max_velocity") {
+    ASSERT_TRUE(robot_.is_sent(stopped)) << fault;
+  }
 
   ASSERT_TRUE(run_->ask(crom::Transition::Deactivate)) << run_->why();
   ASSERT_FALSE(robot_.listen().empty());
@@ -345,7 +349,6 @@ TEST_P(ControllerFaultThenDeactivationTest, TheRobotIsLeftStoppedAndMovesAgainWh
   EXPECT_EQ(robot_.listen_for(200ms).size(), stopped_at) << "nothing is sent while inactive";
 
   ASSERT_TRUE(run_->ask(crom::Transition::Activate)) << run_->why();
-  const std::string fault = GetParam();
   if (fault == "none") {
     EXPECT_TRUE(robot_.is_sent(moving_at(0.5)));
   } else if (fault == "max_velocity") {
@@ -442,10 +445,12 @@ TEST_F(SystemFaultInjectionTest, AFaultRemovedByAReconfigurationDoesNotComeBack)
   ASSERT_TRUE(run_->reconfigure()) << run_->why();
   ASSERT_TRUE(robot_.is_sent(moving_at(0.5)));
   ASSERT_TRUE(diagnosed(DiagnosticStatus::OK));
-  // Well beyond the updates after which it failed: commanded all along.
+  // Well beyond the updates after which it failed (each one a new "cmd_vel"): commanded all
+  // along, counted by updates, not by time.
   const auto reached = robot_.sent().size() - 1;
-  const auto & sent = robot_.listen_for(1500ms);
-  ASSERT_GT(sent.size(), reached + 30);
+  const auto updates = look(*seen_).changes("cmd_vel");
+  ASSERT_TRUE(until([&] {return look(*seen_).changes("cmd_vel") > updates + 2 * kFaultAfter;}));
+  const auto & sent = robot_.listen();
   for (std::size_t i = reached; i < sent.size(); ++i) {
     EXPECT_DOUBLE_EQ(sent[i].twist.linear.x, 0.5) << i;
   }

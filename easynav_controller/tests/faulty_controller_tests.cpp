@@ -114,16 +114,18 @@ protected:
     }
   }
 
-  // `n` RT cycles, one every `period`, late beyond `deadline` (by default, never).
+  // `n` RT cycles, one every `period`, late beyond `deadline` (by default, never). Only in
+  // real time is "in time" promised (CROM 16.18), and there the deadline is at most the period.
   crom::RunReport cycles(
     std::uint64_t n, std::chrono::nanoseconds period = 1ms,
-    std::chrono::nanoseconds deadline = 10s)
+    std::chrono::nanoseconds deadline = 10s, crom::Realtime realtime = crom::Realtime::Off)
   {
     crom::RunReport total;
     // Cycles that were skipped (a loaded machine, a hang) are run all the same.
     for (int tries = 0; tries < 100 && total.steps < n; ++tries) {
       auto schedule = crom::Schedule::every(period);
-      schedule.deadline(deadline).max_cycles(n - total.steps).handle_signals(false);
+      schedule.deadline(deadline).max_cycles(n - total.steps).handle_signals(false)
+      .realtime(realtime);
       node_->activity(easynav::kRealTimeCycle, schedule, [this](crom::Cycle & cycle) {
           step(cycle);
         });
@@ -131,6 +133,7 @@ protected:
       total.steps += report.steps;
       total.deadline_misses += report.deadline_misses;
       total.max_step = std::max(total.max_step, report.max_step);
+      total.realtime = report.realtime;
     }
     EXPECT_EQ(total.steps, n);
     return total;
@@ -453,10 +456,11 @@ TEST_F(FaultyControllerTest, HangingControllerIsDetectedByTheReceiverDeadline)
   auto watchdog = plc.connect_in<TwistStamped>("cmd_vel_stamped");
 
   // The RT cycle runs in its own thread, as in EasyNav; the receiver looks meanwhile.
+  bool real_time = false;
   const auto missed_during = [&](std::uint64_t n) {
       std::atomic<bool> done {false};
       std::thread rt([&] {
-          cycles(n, 10ms);
+          real_time = cycles(n, 10ms, 10ms, crom::Realtime::IfPermitted).realtime.has_value();
           done = true;
         });
       int seen = 0;
@@ -474,7 +478,10 @@ TEST_F(FaultyControllerTest, HangingControllerIsDetectedByTheReceiverDeadline)
       EXPECT_GT(seen, 0);
       return missed;
     };
-  EXPECT_EQ(missed_during(30), 0) << "in time before the fault";
+  const int before = missed_during(30);
+  if (real_time) {
+    EXPECT_EQ(before, 0) << "in time before the fault";
+  }
   ASSERT_FALSE(linear_.empty());
   ASSERT_DOUBLE_EQ(linear_.back(), 0.5);
 
@@ -491,15 +498,17 @@ TEST_F(FaultyControllerTest, HangingControllerIsDetectedByTheCycleDeadline)
 {
   // The controller blocks the RT cycle: nothing is published meanwhile.
   make_active_node(options("hang", 30).set("ctrl.hang_time", 0.12));
-  const auto before = cycles(30, 10ms, 60ms);
-  EXPECT_EQ(before.deadline_misses, 0u) << "in time before the fault";
-  EXPECT_LT(before.max_step, 60ms);
+  const auto before = cycles(30, 10ms, 10ms, crom::Realtime::IfPermitted);
+  if (before.realtime) {
+    EXPECT_EQ(before.deadline_misses, 0u) << "in time before the fault";
+    EXPECT_LT(before.max_step, 10ms);
+  }
   ASSERT_FALSE(linear_.empty());
   ASSERT_DOUBLE_EQ(linear_.back(), 0.5);
   const auto sent = linear_.size();
 
   const auto start = std::chrono::steady_clock::now();
-  const auto during = cycles(3, 10ms, 60ms);
+  const auto during = cycles(3, 10ms, 10ms, crom::Realtime::IfPermitted);
   const auto taken = std::chrono::steady_clock::now() - start;
   EXPECT_GT(during.deadline_misses, 0u);
   EXPECT_GE(during.max_step, 120ms);

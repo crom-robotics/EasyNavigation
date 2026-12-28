@@ -65,12 +65,14 @@ struct Robot
     return until([&] {return !listen().empty() && std::abs(speeds.back() - speed) < 1e-9;});
   }
 
-  // What it is sent during `time` from now.
+  // What it is sent during `time` from now, and at least until the first command arrives
+  // (10 s more at most: a hang detector): on any load, something it was sent.
   std::vector<double> sent_during(std::chrono::milliseconds time)
   {
     listen();
     speeds.clear();
     (void)until([&] {listen(); return false;}, time);
+    (void)until([&] {listen(); return !speeds.empty();});
     return speeds;
   }
 
@@ -541,8 +543,11 @@ TEST_F(SystemSafetyModeRunTest, AControllerOverrunningTheRtCycleIsOnlyReportedOu
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));
   ASSERT_TRUE(until([&] {return log.count({"over their deadline of 50ms"}) >= 1;}));
-  // Twice the late cycles that would stop it in safety mode, and more.
-  std::this_thread::sleep_for(1200ms);
+  // Twice the late cycles that would stop it in safety mode, and more: each update hangs three
+  // periods, so it is counted by updates, not by time (CROM 16.18).
+  // (Each update of the controller is a new "cmd_vel".)
+  const auto hanging_from = look(seen).changes("cmd_vel");
+  ASSERT_TRUE(until([&] {return look(seen).changes("cmd_vel") >= hanging_from + 6;}));
   EXPECT_FALSE(system.is_shutdown_requested());
 
   // The navigation goes on: the controller keeps commanding the robot.
@@ -665,7 +670,8 @@ TEST_F(SystemSafetyModeRunTest, AnOldRobotPoseBrakesTheRobotInSafetyMode)
     for (const double speed : robot.sent_during(200ms)) {
       EXPECT_EQ(speed, 0.0);
     }
-    EXPECT_GT(value_of<int>(seen, "test.controller.updates"), updates + 5);
+    EXPECT_TRUE(until([&] {return value_of<int>(seen, "test.controller.updates") > updates + 5;}))
+      << "its controller computing";
 
     // Back.
     asks.set("test.localizer.silent", false);

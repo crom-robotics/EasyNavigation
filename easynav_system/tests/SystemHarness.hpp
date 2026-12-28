@@ -321,6 +321,21 @@ public:
     return listen();
   }
 
+  /// Listens until a command stamped `span` or more after command `from` arrives: the
+  /// commands of that span of the robot's time, however loaded the machine (the 10 s are a
+  /// hang detector). Whether it came.
+  [[nodiscard]] bool listen_over(std::size_t from, std::chrono::milliseconds span)
+  {
+    return until(
+      [&] {
+        listen();
+        return from < sent_.size() &&
+               easynav::to_time(sent_.back().header.stamp) -
+               easynav::to_time(sent_[from].header.stamp) >=
+               crom::Duration(span);
+      });
+  }
+
   /// The commands so far, as of the last time it listened.
   [[nodiscard]] const std::vector<TwistStamped> & sent() const {return sent_;}
 

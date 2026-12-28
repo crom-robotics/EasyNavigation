@@ -756,25 +756,37 @@ TEST_F(NavStateTextTest, NothingIsWrittenWhileNobodyReadsIt)
   ASSERT_TRUE(run.wait_for(State::Active));
   ASSERT_TRUE(reaches(seen, cycles, 40));
 
-  // The first reader gets the first text ever written: its number says so.
+  // A reader gets only texts written since it came, and its number says how many: the writer
+  // keeps the latest only, so what holds on any load is told by counters (CROM 16.18), the
+  // cycles of the slow loop that went by meanwhile, not by how often the test looked.
   std::uint64_t last = 0;
   {
+    const int joined = value_of<int>(seen, cycles);
     Reader reader;
     ASSERT_TRUE(until([&] {return reader.listen() > 0;}));
-    EXPECT_EQ(reader.seqs.front(), 1u) << "forty cycles went by, and nothing was written";
+    const int first_seen = value_of<int>(seen, cycles);
+    EXPECT_LE(reader.seqs.front(), static_cast<std::uint64_t>(first_seen - joined + 1)) <<
+      "forty cycles went by, and nothing was written";
     ASSERT_TRUE(until([&] {reader.listen(); return reader.texts.size() >= 20;}));
+    const int read_until = value_of<int>(seen, cycles);
     for (std::size_t i = 1; i < reader.seqs.size(); ++i) {
-      EXPECT_EQ(reader.seqs[i], reader.seqs[i - 1] + 1) << "one per cycle while it reads";
+      EXPECT_GT(reader.seqs[i], reader.seqs[i - 1]) << "in order";
     }
+    EXPECT_LE(
+      reader.seqs.back() - reader.seqs.front(), static_cast<std::uint64_t>(read_until - joined))
+      << "one per cycle at most while it reads";
     last = reader.seqs.back();
   }
 
   // It left: nothing is written again, until somebody else comes.
   const int left_at = value_of<int>(seen, cycles);
   ASSERT_TRUE(reaches(seen, cycles, left_at + 40));
+  const int joined_again = value_of<int>(seen, cycles);
   Reader another;
   ASSERT_TRUE(until([&] {return another.listen() > 0;}));
-  EXPECT_LE(another.seqs.front(), last + 5) << "forty more cycles, and nearly nothing written";
+  const int seen_again = value_of<int>(seen, cycles);
+  EXPECT_LE(another.seqs.front(), last + 5 + static_cast<std::uint64_t>(seen_again - joined_again))
+    << "forty more cycles, and nearly nothing written but since it came";
   const auto result = run.end();
   EXPECT_TRUE(result.ok) << result.reason;
 }
