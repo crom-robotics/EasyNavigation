@@ -461,6 +461,7 @@ TEST_F(SystemSafetyChannelTest, AStatusThatExpiresNeverHoldsTheSafetyStage)
 
   const auto result = expect_ends_stopped();
   ASSERT_FALSE(result.rt.stages.empty());
+  // Held is a broken contract only; what the test looked at between steps is withheld.
   EXPECT_EQ(result.rt.stages[0].held, 0u) << "in every cycle";
   EXPECT_EQ(result.rt.whole.held, 0u);
 }
