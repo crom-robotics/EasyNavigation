@@ -86,11 +86,17 @@ protected:
     return path;
   }
 
+  // What safety mode needs proven of the real-time chain: its processor and its costs.
+  static constexpr char kBudgets[] =
+    "budgets:\n  /system_node:safety: 300us\n  /system_node:heartbeat: 100us\n"
+    "  /sensors_node:rt: 300us\n  /localizer_node:rt: 300us\n  /controller_node:rt: 300us\n"
+    "  /recovery_node:rt: 300us\n  /controller_node:cmd_vel: 100us\n";
+
   static std::string system_file(const std::string & external, const std::string & multi)
   {
     return "system: robot\nmachines:\n  robot:\n    ssh: localhost\n    processes:\n"
-           "      easynav:\n        run: not_run_by_the_check\nexternal: " + external +
-           "\nmulti: " + multi + "\n";
+           "      easynav:\n        run: not_run_by_the_check\n        cpus: [0]\nexternal: " +
+           external + "\nmulti: " + multi + "\n" + kBudgets;
   }
 
   // A check whose two programs are scripts.
