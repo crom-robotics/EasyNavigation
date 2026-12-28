@@ -86,7 +86,7 @@ std::vector<std::pair<std::string, double RobotLimits::*>> limit_fields()
 }  // namespace
 
 ControllerNode::ControllerNode(const NodeArguments & arguments)
-: crom::Component(make_component("controller_node", arguments)),
+: crom::Component("controller_node", "/", arguments),
   controller_(*this, "easynav_core", "easynav::ControllerMethodBase", "controller_types")
 {
   NavState::register_printer<crom::geometry_msgs::msg::TwistStamped>(

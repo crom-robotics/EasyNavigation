@@ -39,7 +39,7 @@ namespace easynav
 class LocalizerNode : public crom::Component
 {
 public:
-  explicit LocalizerNode(const NodeArguments & arguments = std::nullopt);
+  explicit LocalizerNode(const NodeArguments & arguments = {});
 
   LocalizerNode(const LocalizerNode &) = delete;
   LocalizerNode & operator=(const LocalizerNode &) = delete;

@@ -46,7 +46,7 @@ namespace easynav
 class PlannerNode : public crom::Component
 {
 public:
-  explicit PlannerNode(const NodeArguments & arguments = std::nullopt);
+  explicit PlannerNode(const NodeArguments & arguments = {});
 
   PlannerNode(const PlannerNode &) = delete;
   PlannerNode & operator=(const PlannerNode &) = delete;

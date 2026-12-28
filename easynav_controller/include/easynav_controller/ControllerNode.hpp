@@ -84,7 +84,7 @@ public:
   /// @brief The name of the cycles that select, smooth and publish the command.
   static constexpr char kCommandCycle[] = "cmd_vel";
 
-  explicit ControllerNode(const NodeArguments & arguments = std::nullopt);
+  explicit ControllerNode(const NodeArguments & arguments = {});
 
   ControllerNode(const ControllerNode &) = delete;
   ControllerNode & operator=(const ControllerNode &) = delete;

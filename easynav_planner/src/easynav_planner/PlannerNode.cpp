@@ -27,7 +27,7 @@ namespace easynav
 {
 
 PlannerNode::PlannerNode(const NodeArguments & arguments)
-: crom::Component(make_component("planner_node", arguments)),
+: crom::Component("planner_node", "/", arguments),
   planner_(*this, "easynav_core", "easynav::PlannerMethodBase", "planner_types")
 {
 }

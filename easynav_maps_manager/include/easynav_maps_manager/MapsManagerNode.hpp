@@ -39,7 +39,7 @@ namespace easynav
 class MapsManagerNode : public crom::Component
 {
 public:
-  explicit MapsManagerNode(const NodeArguments & arguments = std::nullopt);
+  explicit MapsManagerNode(const NodeArguments & arguments = {});
 
   MapsManagerNode(const MapsManagerNode &) = delete;
   MapsManagerNode & operator=(const MapsManagerNode &) = delete;

@@ -38,7 +38,7 @@ namespace easynav
 {
 
 SystemNode::SystemNode(const NodeArguments & arguments)
-: crom::Component(make_component("system_node", arguments))
+: crom::Component("system_node", "/", arguments)
 {
   controller_node_ = std::make_unique<ControllerNode>(arguments);
   localizer_node_ = std::make_unique<LocalizerNode>(arguments);

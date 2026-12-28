@@ -168,8 +168,8 @@ public:
   };
 
   /// @param arguments The command line every component of EasyNav takes its parameters
-  /// from; none: the one of the process.
-  explicit SystemNode(const NodeArguments & arguments = std::nullopt);
+  /// from (system_main: that of the process).
+  explicit SystemNode(const NodeArguments & arguments = {});
   ~SystemNode() override;
 
   SystemNode(const SystemNode &) = delete;

@@ -64,7 +64,7 @@ namespace easynav
 class SensorsNode : public crom::Component
 {
 public:
-  explicit SensorsNode(const NodeArguments & arguments = std::nullopt);
+  explicit SensorsNode(const NodeArguments & arguments = {});
 
   SensorsNode(const SensorsNode &) = delete;
   SensorsNode & operator=(const SensorsNode &) = delete;

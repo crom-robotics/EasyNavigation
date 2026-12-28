@@ -55,7 +55,7 @@ const std::string kDiagnosticKey = "diagnostics.sensors";  // NOLINT(runtime/str
 }  // namespace
 
 SensorsNode::SensorsNode(const NodeArguments & arguments)
-: crom::Component(make_component("sensors_node", arguments)),
+: crom::Component("sensors_node", "/", arguments),
   percept_pub_(connect_out<crom::sensor_msgs::msg::PointCloud2>(
       "sensors_node/perceptions", perceptions_options())),
   tf_(tf())

@@ -51,7 +51,7 @@ public:
   static constexpr char kManagerName[] = "recovery_manager";
   static constexpr char kDefaultManager[] = "easynav_recovery/DummyRecoveryManager";
 
-  explicit RecoveryManagerNode(const NodeArguments & arguments = std::nullopt);
+  explicit RecoveryManagerNode(const NodeArguments & arguments = {});
 
   RecoveryManagerNode(const RecoveryManagerNode &) = delete;
   RecoveryManagerNode & operator=(const RecoveryManagerNode &) = delete;

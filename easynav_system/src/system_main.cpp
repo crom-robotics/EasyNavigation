@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <exception>
 #include <string>
+#include <vector>
 
 #include "easynav_system/SystemCheck.hpp"
 #include "easynav_system/SystemNode.hpp"
@@ -25,10 +26,11 @@
 /// until it is told to stop (Ctrl+C, a shutdown of the life cycle of /system_node) or until it
 /// cannot go on, and leaves the robot stopped. `crom ps` shows every step with its rate while
 /// it runs.
-int main()
+int main(int argc, char ** argv)
 {
   try {
-    easynav::SystemNode system;
+    // Its remappings and parameters: those of its command line.
+    easynav::SystemNode system(std::vector<std::string>(argv, argv + argc));
     // Made in safety mode only, before the robot may move.
     system.set_system_check(
       [](const std::string & file, const std::string & process) {

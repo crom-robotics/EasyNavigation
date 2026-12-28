@@ -22,7 +22,6 @@
 #ifndef EASYNAV_CORE__TRANSITIONS_HPP_
 #define EASYNAV_CORE__TRANSITIONS_HPP_
 
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -31,14 +30,9 @@
 namespace easynav
 {
 
-/// @brief Arguments of a node: its remappings and parameters, or those of the process.
-using NodeArguments = std::optional<std::vector<std::string>>;
-
-/// @brief A CROM component with the arguments of a node.
-inline crom::Component make_component(const std::string & name, const NodeArguments & arguments)
-{
-  return arguments ? crom::Component(name, "/", *arguments) : crom::Component(name);
-}
+/// @brief Arguments of a node: its remappings and parameters, as a command line (the first
+/// one the name of the program, as in argv). system_main gives its own.
+using NodeArguments = std::vector<std::string>;
 
 /// @brief Configures with `configure`; whatever it set up is released with `cleanup` if it
 /// refuses or throws, so a node is never left half configured. The exception goes on.

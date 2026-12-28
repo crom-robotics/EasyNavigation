@@ -24,7 +24,7 @@ namespace easynav
 {
 
 RecoveryManagerNode::RecoveryManagerNode(const NodeArguments & arguments)
-: crom::Component(make_component("recovery_node", arguments))
+: crom::Component("recovery_node", "/", arguments)
 {
   loader_ = std::make_unique<pluginlib::ClassLoader<RecoveryManagerBase>>(
     "easynav_core", "easynav::RecoveryManagerBase");

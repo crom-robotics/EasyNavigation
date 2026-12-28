@@ -24,7 +24,7 @@
 namespace easynav
 {
 LocalizerNode::LocalizerNode(const NodeArguments & arguments)
-: crom::Component(make_component("localizer_node", arguments)),
+: crom::Component("localizer_node", "/", arguments),
   localizer_(*this, "easynav_core", "easynav::LocalizerMethodBase", "localizer_types")
 {
   // How the pose of the robot ("robot_pose") is shown in the navigation state.

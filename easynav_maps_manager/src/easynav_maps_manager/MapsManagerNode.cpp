@@ -18,7 +18,7 @@ namespace easynav
 {
 
 MapsManagerNode::MapsManagerNode(const NodeArguments & arguments)
-: crom::Component(make_component("maps_manager_node", arguments)),
+: crom::Component("maps_manager_node", "/", arguments),
   maps_managers_(*this, "easynav_core", "easynav::MapsManagerBase", "map_types", 0)
 {
 }
