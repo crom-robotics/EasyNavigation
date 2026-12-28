@@ -162,19 +162,19 @@ class SystemNavStateTest : public SystemTest
 protected:
   // Whether `key` is `wanted` now.
   template<typename T>
-  static bool is(NavState & seen, const std::string & key, const T & wanted)
+  static bool is(TestView & seen, const std::string & key, const T & wanted)
   {
     return look(seen).has(key) && seen.get<T>(key) == wanted;
   }
 
   // Waits until the count `key` (an int) reaches `wanted`.
-  static bool reaches(NavState & seen, const std::string & key, int wanted)
+  static bool reaches(TestView & seen, const std::string & key, int wanted)
   {
     return until([&] {return value_of<int>(seen, key) >= wanted;});
   }
 
   // Whether the count `key` stays as it is for `time`.
-  static bool stays(NavState & seen, const std::string & key, std::chrono::milliseconds time)
+  static bool stays(TestView & seen, const std::string & key, std::chrono::milliseconds time)
   {
     const int before = value_of<int>(seen, key);
     std::this_thread::sleep_for(time);
@@ -189,8 +189,8 @@ protected:
 TEST_F(SystemNavStateTest, WhatOneNodeLeavesTheOthersFindInTheSameRun)
 {
   SystemNode system(arguments(no_ramps(kLaser), Plugins::TEST));
-  auto mine = system.nav_state().view("test");
-  auto seen = system.nav_state().view("reader");
+  TestView mine(system, "test");
+  TestView seen(system, "reader");
   mine.set("test.robot_pose", robot_at(1.0, 0.5));
   Robot robot;
   robot.scans = true;
@@ -240,7 +240,7 @@ TEST_F(SystemNavStateTest, WhatOneNodeLeavesTheOthersFindInTheSameRun)
 TEST_F(SystemNavStateTest, EachKeyHasTheNodeThatWritesItAndNobodyElseMay)
 {
   SystemNode system(arguments(kLaser, Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   Robot robot;
   robot.scans = true;
   Running run(system);
@@ -253,7 +253,7 @@ TEST_F(SystemNavStateTest, EachKeyHasTheNodeThatWritesItAndNobodyElseMay)
   ASSERT_TRUE(result.ok) << result.reason;
 
   // A view of somebody else may not set what a node of EasyNav writes: who does is said.
-  auto intruder = system.nav_state().view("intruder");
+  TestView intruder(system, "intruder");
   const auto writer_of = [&](const std::string & key, const auto & value) -> std::string {
       try {
         intruder.set(key, value);
@@ -298,7 +298,7 @@ TEST_F(SystemNavStateTest, OneWriterPerKeyInAWholeRunWithTheDummyPlugins)
         "sensors_node:laser.type:=sensor_msgs/msg/LaserScan",
         "sensors_node:odom.topic:=robot_odom", "sensors_node:odom.type:=nav_msgs/msg/Odometry",
         "sensors_node:odom.nav_state_key:=robot_pose"}));
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   easynav::testing::LogCapture log;
   Robot robot;
   robot.scans = true;
@@ -331,8 +331,8 @@ TEST_F(SystemNavStateTest, OneWriterPerKeyInAWholeRunWithTheDummyPlugins)
 TEST_F(SystemNavStateTest, OneWriterPerKeyInAWholeRunWithPluginsThatWrite)
 {
   SystemNode system(arguments(no_ramps(kLaser), Plugins::TEST));
-  auto mine = system.nav_state().view("test");
-  auto seen = system.nav_state().view("reader");
+  TestView mine(system, "test");
+  TestView seen(system, "reader");
   easynav::testing::LogCapture log;
   Robot robot;
   robot.scans = true;
@@ -363,7 +363,7 @@ TEST_F(SystemNavStateTest, NoTopicStandsForWhatIsInTheNavigationState)
   SystemNode system(
     arguments(
       kLaser + std::vector<std::string>{"controller_node:dummy.linear:=0.1"}, Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   crom::Component outside("outside", "/", Parameters().arguments());
   auto plan = outside.connect_in<Path>("/plan");
   auto goals = outside.connect_in<Goals>("/goals");
@@ -407,7 +407,7 @@ TEST_F(SystemNavStateTest, TheLocalizerLeavesTheRobotPose)
         {"localizer_node:dummy.x:=3.0", "localizer_node:dummy.y:=-1.0",
           std::string("localizer_node:dummy.slow:=") + (slow ? "true" : "false")},
         Plugins::TEST));
-    auto seen = system.nav_state().view("reader");
+    TestView seen(system, "reader");
     crom::Component clock("clock", "/", Parameters().arguments());
     const crom::Time before = clock.now();
     const auto result = system.run(30);
@@ -429,7 +429,7 @@ TEST_F(SystemNavStateTest, TheLocalizerLeavesTheRobotPose)
 TEST_F(SystemNavStateTest, WithALocalizerThatLeavesNothingThereIsNoRobotPose)
 {
   SystemNode system(arguments(odometry()));
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   Robot robot;
   robot.odometry = true;
   robot.x = 7.0;
@@ -447,7 +447,7 @@ TEST_F(SystemNavStateTest, WithALocalizerThatLeavesNothingThereIsNoRobotPose)
 TEST_F(SystemNavStateTest, AnOdometrySensorLeavesTheRobotPoseWhenConfiguredSo)
 {
   SystemNode system(arguments(odometry("robot_pose")));
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   easynav::testing::LogCapture log;
   Robot robot;
   Running run(system);
@@ -482,7 +482,7 @@ TEST_F(SystemNavStateTest, TheLocalizerAndAnOdometrySensorMayBothLeaveTheRobotPo
         odometry("robot_pose") + std::vector<std::string>{"localizer_node:dummy.x:=1.0",
           std::string("localizer_node:dummy.write:=") + (sensor_first ? "false" : "true")},
         Plugins::TEST));
-    auto seen = system.nav_state().view("reader");
+    TestView seen(system, "reader");
     easynav::testing::LogCapture log;
     Robot robot;
     robot.x = 7.0;
@@ -510,7 +510,7 @@ TEST_F(SystemNavStateTest, TheLocalizerAndAnOdometrySensorMayBothLeaveTheRobotPo
         return until(
           [&] {return look(seen).get<Odometry>("robot_pose").pose.pose.position.x == x;});
       };
-    auto asks = system.nav_state().view("test");
+    TestView asks(system, "test");
     EXPECT_TRUE(pose_is(1.0)) << sensor_first;
     asks.set("test.localizer.silent", true);
     EXPECT_TRUE(pose_is(7.0)) << sensor_first;
@@ -531,7 +531,7 @@ TEST_F(SystemNavStateTest, TheControllerComputesOnlyWithRecentPerceptionsWhenAsk
     arguments(
       kLaser + std::vector<std::string>{"controller_node:perceptions_max_age:=0.2",
         "controller_node:dummy.rt_freq:=100.0"}, Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   const std::string updates = "test.controller.updates";
   const auto held = [](const char * why) {
       return std::vector<std::string>{std::string("The controller does not compute: ") + why};
@@ -582,7 +582,7 @@ TEST_F(SystemNavStateTest, WithoutAMaximumAgeTheControllerComputesWithNoPercepti
   SystemNode system(
     arguments(kLaser + std::vector<std::string>{"controller_node:dummy.rt_freq:=100.0"},
       Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   easynav::testing::LogCapture log;
   const auto result = system.run(50);
   ASSERT_TRUE(result.ok) << result.reason;
@@ -616,8 +616,8 @@ TEST_F(SystemNavStateTest, OnlyNewGoalsMakeThePlannerPlanAtOnce)
   // The planner once every five seconds: all it plans in this test besides the first time
   // is for the goals. The watch of the goals is a stage of the slow loop, at 100 Hz.
   SystemNode system(arguments({"planner_node:dummy.freq:=0.2"}, Plugins::TEST));
-  auto mine = system.nav_state().view("test");
-  auto seen = system.nav_state().view("reader");
+  TestView mine(system, "test");
+  TestView seen(system, "reader");
   const std::string updates = "test.planner.updates";
   Running run(system);
   Navigator navigator;
@@ -750,7 +750,7 @@ TEST_F(NavStateTextTest, NothingIsWrittenWhileNobodyReadsIt)
   SystemNode system(
     arguments(
       {"system_node:nav_state_freq:=100.0", "planner_node:dummy.freq:=100.0"}, Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   const std::string cycles = "test.planner.updates";  // One per cycle of the slow loop.
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));
@@ -789,8 +789,8 @@ TEST_F(NavStateTextTest, TheTextHasEveryKeyWithItsPrinter)
           "sensors_node:odom.topic:=robot_odom",
           "sensors_node:odom.type:=nav_msgs/msg/Odometry",
           "system_node:nav_state_freq:=50.0"}), Plugins::TEST));
-  auto mine = system.nav_state().view("test");
-  auto seen = system.nav_state().view("reader");
+  TestView mine(system, "test");
+  TestView seen(system, "reader");
   mine.set("test.robot_pose", robot_at(1.5, -2.0));
   mine.set("test.command", command(0.25, 0.5));
   Robot robot;
@@ -929,7 +929,7 @@ TEST_F(NavStateTextTest, ItIsToldAtItsRate)
 TEST_F(NavStateTextTest, WithARateOfZeroItIsNeverTold)
 {
   SystemNode system(arguments({"system_node:nav_state_freq:=0.0"}));
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   Reader reader;
   const auto result = system.run(30);
   ASSERT_TRUE(result.ok) << result.reason;

@@ -118,8 +118,8 @@ TEST_F(SystemRobotGeometryTest, AReconfigurationUpdatesIt)
   system_ = std::make_unique<SystemNode>(
     arguments(
       {geometry("radius", 0.4), "recovery_node:recovery_manager.freq:=100.0"}, Plugins::TEST));
-  auto mine = system_->nav_state().view("test");
-  auto seen = system_->nav_state().view("reader");
+  TestView mine(*system_, "test");
+  TestView seen(*system_, "reader");
   const auto changed = [&] {
       return value_of<std::vector<std::string>>(seen, SystemNode::kReconfiguredKey);
     };

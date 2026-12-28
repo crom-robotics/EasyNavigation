@@ -45,8 +45,8 @@ class SystemLifecycleMissionTest : public SystemTest
 {
 protected:
   explicit SystemLifecycleMissionTest(const std::vector<std::string> & of_nodes = {})
-  : system_(arguments(of_nodes, Plugins::TEST)), mine_(system_.nav_state().view("test")),
-    seen_(system_.nav_state().view("reader"))
+  : system_(arguments(of_nodes, Plugins::TEST)), mine_(system_, "test"),
+    seen_(system_, "reader")
   {
   }
 
@@ -94,8 +94,8 @@ protected:
   }
 
   SystemNode system_;
-  NavState mine_;
-  NavState seen_;
+  TestView mine_;
+  TestView seen_;
   Navigator navigator_;
   std::optional<Running> run_;
 };

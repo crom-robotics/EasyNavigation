@@ -60,7 +60,7 @@ protected:
           // Stamped, so each command carries the time it was computed at.
           "controller_node:use_cmd_vel_stamped:=true",
           "controller_node:dummy.rt_freq:=100.0"}, Plugins::TEST)),
-    mine_(system_.nav_state().view("test")),
+    mine_(system_, "test"),
     robot_("robot", "/", Parameters().arguments()),
     cmd_vel_(robot_.connect_in<TwistStamped>("/cmd_vel_stamped", events(4000))),
     run_(system_)
@@ -111,7 +111,7 @@ protected:
   }
 
   SystemNode system_;
-  NavState mine_;
+  TestView mine_;
   crom::Component robot_;
   crom::In<TwistStamped> cmd_vel_;
   std::vector<TwistStamped> received_;

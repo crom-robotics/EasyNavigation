@@ -28,6 +28,7 @@
 #include <functional>
 #include <initializer_list>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -568,22 +569,125 @@ protected:
   easynav::testing::Domain domain_;
 };
 
-/// The navigation state as a test sees it now: a view of its own, at the start of a look.
-inline NavState & look(NavState & view)
+/**
+ * A view of the navigation state of EasyNav for a test, reached the CROM way: each look and
+ * each change is code of the transitions of EasyNav (Component::in_quiet(), D-180), which uses
+ * what its activities and chains use, active or not. While its run goes on that is between
+ * its steps, with none of them in progress; before and after it, at once, in this thread.
+ */
+class TestView
 {
-  view.begin_cycle();
-  return view;
+  // Between steps of EasyNav, or at once while no run drives it.
+  template<typename Work>
+  auto quiet(Work && work)
+  {
+    return system_->in_quiet(std::forward<Work>(work), std::chrono::seconds(10));
+  }
+
+public:
+  /// @param owner Who it writes as.
+  TestView(SystemNode & system, const std::string & owner)
+  : system_(&system), view_(system.nav_state().view(owner)) {}
+
+  /// @brief A new look: what get() gives is the latest value of each key.
+  TestView & begin_cycle()
+  {
+    quiet([this] {view_.begin_cycle();});
+    return *this;
+  }
+
+  template<typename T>
+  void set(const std::string & key, const T & value)
+  {
+    quiet([&] {view_.set(key, value);});
+  }
+
+  template<typename T>
+  void declare(const std::string & key)
+  {
+    quiet([&] {view_.declare<T>(key);});
+  }
+
+  /// @brief The value of `key` in this look: the same object until the next look.
+  template<typename T>
+  const T & get(const std::string & key)
+  {
+    return *quiet([&] {return &view_.get<T>(key);});
+  }
+
+  template<typename T>
+  std::shared_ptr<const T> get_ptr(const std::string & key)
+  {
+    return quiet([&] {return view_.get_ptr<T>(key);});
+  }
+
+  [[nodiscard]] bool has(const std::string & key) {return quiet([&] {return view_.has(key);});}
+
+  [[nodiscard]] std::uint64_t changes(const std::string & key)
+  {
+    return quiet([&] {return view_.changes(key);});
+  }
+
+  [[nodiscard]] bool can_set(const std::string & key)
+  {
+    return quiet([&] {return view_.can_set(key);});
+  }
+
+  template<typename T>
+  [[nodiscard]] std::vector<std::string> keys_of()
+  {
+    return quiet([&] {return view_.keys_of<T>();});
+  }
+
+  [[nodiscard]] std::uint64_t keys_version() const {return view_.keys_version();}
+
+  [[nodiscard]] bool has_group(const std::string & group)
+  {
+    return quiet([&] {return view_.has_group(group);});
+  }
+
+  [[nodiscard]] std::vector<std::string> get_group_keys(const std::string & group)
+  {
+    return quiet([&] {return view_.get_group_keys(group);});
+  }
+
+  [[nodiscard]] std::vector<std::string> get_group_names()
+  {
+    return quiet([&] {return view_.get_group_names();});
+  }
+
+  void add_to_group(const std::string & group, const std::string & key)
+  {
+    quiet([&] {view_.add_to_group(group, key);});
+  }
+
+  void allow_any_writer(const std::string & key)
+  {
+    quiet([&] {view_.allow_any_writer(key);});
+  }
+
+  [[nodiscard]] std::string debug_string() {return quiet([&] {return view_.debug_string();});}
+
+private:
+  SystemNode * system_;
+  NavState view_;
+};
+
+/// The navigation state as a test sees it now: its view, at the start of a look.
+inline TestView & look(TestView & view)
+{
+  return view.begin_cycle();
 }
 
 /// The value of `key` now, or `otherwise` while nobody set it.
 template<typename T>
-T value_of(NavState & view, const std::string & key, const T & otherwise = T())
+T value_of(TestView & view, const std::string & key, const T & otherwise = T())
 {
   return look(view).has(key) ? view.get<T>(key) : otherwise;
 }
 
 /// The diagnostic `key` ("diagnostics.<...>") now: none while nobody reported it.
-inline std::optional<DiagnosticStatus> diagnostic(NavState & view, const std::string & key)
+inline std::optional<DiagnosticStatus> diagnostic(TestView & view, const std::string & key)
 {
   if (!look(view).has(key)) {return std::nullopt;}
   return view.get<DiagnosticStatus>(key);

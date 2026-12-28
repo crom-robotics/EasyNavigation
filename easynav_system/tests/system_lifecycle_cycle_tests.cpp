@@ -78,8 +78,8 @@ protected:
 TEST_F(SystemLifecycleCycleTest, ActiveToUnconfiguredAndBackRepeatedly)
 {
   SystemNode system(arguments(no_ramps(), Plugins::TEST));
-  auto mine = system.nav_state().view("test");
-  auto seen = system.nav_state().view("reader");
+  TestView mine(system, "test");
+  TestView seen(system, "reader");
   Driver<Twist> driver("/cmd_vel");
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));
@@ -114,7 +114,7 @@ TEST_F(SystemLifecycleCycleTest, ActiveToUnconfiguredAndBackRepeatedly)
 TEST_F(SystemLifecycleCycleTest, AllPrimaryTransitionsRepeatedly)
 {
   SystemNode system(arguments({}, Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
 
   for (int cycle = 0; cycle < 3; ++cycle) {
     SCOPED_TRACE(::testing::Message() << "cycle " << cycle);
@@ -142,8 +142,8 @@ TEST_F(SystemLifecycleCycleTest, DeactivationStopsTheRobot)
 {
   // Drivers usually keep executing the last command received.
   SystemNode system(arguments(no_ramps(), Plugins::TEST));
-  auto mine = system.nav_state().view("test");
-  auto seen = system.nav_state().view("reader");
+  TestView mine(system, "test");
+  TestView seen(system, "reader");
   Driver<Twist> driver("/cmd_vel");
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));
@@ -180,7 +180,7 @@ TEST_F(SystemLifecycleCycleTest, DeactivationStopsTheRobotWithStampedCommands)
 {
   SystemNode system(
     arguments(no_ramps({"controller_node:use_cmd_vel_stamped:=true"}), Plugins::TEST));
-  auto mine = system.nav_state().view("test");
+  TestView mine(system, "test");
   Driver<TwistStamped> driver("/cmd_vel_stamped");
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));

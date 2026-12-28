@@ -71,7 +71,7 @@ TEST_F(SystemTFInfoTest, ThePluginsStampWhatTheyLeaveWithThoseFrames)
   // The localizer and the planner of the tests leave their pose and their path in the map.
   SystemNode system(
     arguments({"system_node:tf_prefix:=r2", "system_node:map_frame:=my_map"}, Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   const auto result = system.run(30);
   ASSERT_TRUE(result.ok) << result.reason;
   ASSERT_TRUE(seen.has("robot_pose"));

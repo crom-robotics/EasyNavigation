@@ -53,7 +53,7 @@ protected:
       "controller_node:ctrl.rt_freq:=" + std::to_string(frequency),
       "localizer_node:dummy.plugin:=easynav_localizer/FaultyLocalizer",
       "localizer_node:dummy.rt_freq:=50.0"}));
-    seen_.emplace(system_->nav_state().view("reader"));
+    seen_.emplace(*system_, "reader");
     run_ = std::make_unique<Running>(*system_);
     ASSERT_TRUE(run_->wait_for(State::Active));
   }
@@ -80,7 +80,7 @@ protected:
   }
 
   std::unique_ptr<SystemNode> system_;
-  std::optional<NavState> seen_;
+  std::optional<TestView> seen_;
   std::unique_ptr<Running> run_;
 };
 

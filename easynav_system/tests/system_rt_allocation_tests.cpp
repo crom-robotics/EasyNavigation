@@ -61,7 +61,7 @@ protected:
   {
     SystemNode system(arguments(of_nodes, Plugins::TEST));
     system.set_system_check(fits());
-    auto test = system.nav_state().view("test");
+    TestView test(system, "test");
     test.set("test.controller.allocate", times);
     test.set("test.robot_pose", robot_at(1.0));
     return system.run(cycles);
@@ -106,7 +106,7 @@ TEST_F(SystemRtAllocationTest, WhileItRunsNoKeyIsMadeNorAGroupChanged)
 {
   LogCapture log;
   SystemNode system(arguments(watched(), Plugins::TEST));
-  auto test = system.nav_state().view("test");
+  TestView test(system, "test");
   test.set("test.robot_pose", robot_at(1.0));
   test.set("test.command", TwistStamped());
   const auto result = system.run(600);
@@ -192,7 +192,7 @@ TEST_F(SystemRtAllocationTest, ConfiguredAgainItWarmsUpAgain)
   // long it runs after.
   auto of = [&](std::chrono::milliseconds after) {
       SystemNode system(arguments(watched(), Plugins::TEST));
-      auto test = system.nav_state().view("test");
+      TestView test(system, "test");
       test.set("test.robot_pose", robot_at(1.0));
       Running running(system);
       EXPECT_TRUE(running.wait_for(crom::State::Active));

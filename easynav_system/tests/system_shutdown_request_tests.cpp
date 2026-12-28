@@ -36,7 +36,7 @@ class SystemShutdownRequestTest : public SystemTest
 TEST_F(SystemShutdownRequestTest, NoRequestByDefault)
 {
   SystemNode system(arguments({}, Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));
   ASSERT_TRUE(until([&] {return value_of<int>(seen, "test.recovery.updates") >= 5;}));
@@ -92,6 +92,6 @@ TEST_F(SystemShutdownRequestTest, RequestEndsFinalizedThroughErrorProcessing)
   listen();
   ASSERT_FALSE(received.empty());
   EXPECT_EQ(received.back(), Twist());
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   EXPECT_EQ(seen.get<TwistStamped>("cmd_vel").twist, Twist());
 }

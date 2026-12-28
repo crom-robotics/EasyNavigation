@@ -75,7 +75,7 @@ protected:
   void start(const std::vector<std::string> & more = {})
   {
     system_ = std::make_unique<SystemNode>(parameters(more));
-    seen_.emplace(system_->nav_state().view("reader"));
+    seen_.emplace(*system_, "reader");
     run_ = std::make_unique<Running>(*system_);
     ASSERT_TRUE(run_->wait_for(State::Active));
   }
@@ -168,7 +168,7 @@ protected:
 
   CommandedRobot robot_;
   std::unique_ptr<SystemNode> system_;
-  std::optional<NavState> seen_;
+  std::optional<TestView> seen_;
   std::unique_ptr<Running> run_;
 };
 

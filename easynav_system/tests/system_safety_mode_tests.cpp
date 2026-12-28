@@ -353,8 +353,8 @@ TEST_F(SystemSafetyModeTest, OutsideSafetyModeTheRecoverySystemIsToldYesAndItIsD
     arguments(
       {"controller_node:robot_limits.max_linear_vel:=1.0",
         "recovery_node:recovery_manager.freq:=100.0"}, Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
-  auto asks = system.nav_state().view("test");
+  TestView seen(system, "reader");
+  TestView asks(system, "test");
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));
   const auto hash = hash_of(system);
@@ -479,7 +479,7 @@ TEST_F(SystemSafetyModeTest, ConfigurationHashIsAStableSha256OfEveryParameter)
     ASSERT_TRUE(make_transition(system, Transition::Configure));
     hash = hash_of(system);
     EXPECT_TRUE(std::regex_match(hash, std::regex("[0-9a-f]{64}"))) << hash;
-    auto seen = system.nav_state().view("reader");
+    TestView seen(system, "reader");
     EXPECT_EQ(value_of<std::string>(seen, "configuration_hash"), hash);
 
     const auto dump = system.get_configuration_dump();
@@ -562,7 +562,7 @@ TEST_F(SystemSafetyModeTest, ConfigurationHashFollowsReconfigurations)
   SystemNode system(arguments());
   ASSERT_TRUE(make_transition(system, Transition::Configure));
   const auto first = hash_of(system);
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   auto speed = system.controller_node().param("robot_limits.max_linear_vel", 0.5);
 
   ASSERT_TRUE(make_transition(system, Transition::Cleanup));
@@ -596,7 +596,7 @@ TEST_F(SystemSafetyModeTest, ConfigurationHashFollowsReconfigurations)
 TEST_F(SystemSafetyModeTest, TheConfigurationHashFollowsAReconfigurationFromOutsideWhileItRuns)
 {
   SystemNode system(arguments());
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));
   const auto first = hash_of(system);

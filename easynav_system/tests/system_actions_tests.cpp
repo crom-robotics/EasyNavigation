@@ -41,8 +41,8 @@ class SystemActionsTest : public SystemTest
 {
 protected:
   SystemActionsTest()
-  : system_(arguments({}, Plugins::TEST)), mine_(system_.nav_state().view("test")),
-    seen_(system_.nav_state().view("reader"))
+  : system_(arguments({}, Plugins::TEST)), mine_(system_, "test"),
+    seen_(system_, "reader")
   {
   }
 
@@ -70,8 +70,8 @@ protected:
   }
 
   SystemNode system_;
-  NavState mine_;
-  NavState seen_;
+  TestView mine_;
+  TestView seen_;
   Navigator navigator_;
   std::optional<Running> run_;
 };

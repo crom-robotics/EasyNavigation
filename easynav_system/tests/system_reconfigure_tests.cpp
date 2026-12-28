@@ -104,7 +104,7 @@ protected:
   // The parameters changed and not restored, as the navigation state says them.
   static std::vector<std::string> told_changed(SystemNode & system)
   {
-    auto seen = system.nav_state().view("test");
+    st::TestView seen(system, "test");
     return st::value_of<std::vector<std::string>>(seen, SystemNode::kReconfiguredKey);
   }
 
@@ -124,7 +124,7 @@ TEST_F(SystemReconfigureTest, NothingIsChangedUnlessARecoverySystemAsks)
   EXPECT_TRUE(system.get_reconfigured_parameters().empty());
   EXPECT_FALSE(system.is_reconfigure_pending());
   EXPECT_EQ(log.count({"Reconfiguring EasyNav"}, "WARN"), 0u);
-  auto seen = system.nav_state().view("test");
+  easynav_system_tests::TestView seen(system, "test");
   EXPECT_FALSE(seen.has(SystemNode::kReconfiguredKey)) << "nothing to say until one is applied";
 }
 
@@ -519,7 +519,7 @@ TEST_F(SystemReconfigureTest, TheMissionGoesOnAcrossAReconfiguration)
   SystemNode system(args);
   crom::Component outside("outside", "/", Parameters().arguments());
   auto goal = outside.connect_out<crom::geometry_msgs::msg::PoseStamped>("/goal_pose");
-  auto seen = system.nav_state().view("test");
+  easynav_system_tests::TestView seen(system, "test");
   using Nav = easynav::GoalManager::State;
   bool was_active = false;
   std::thread client([&] {
@@ -609,7 +609,7 @@ protected:
   : system_(st::arguments(
         {"controller_node:robot_limits.max_linear_vel:=1.0",
           "recovery_node:recovery_manager.freq:=100.0"}, st::Plugins::TEST)),
-    mine_(system_.nav_state().view("test")), seen_(system_.nav_state().view("reader"))
+    mine_(system_, "test"), seen_(system_, "reader")
   {
   }
 
@@ -624,8 +624,8 @@ protected:
   }
 
   SystemNode system_;
-  easynav::NavState mine_;
-  easynav::NavState seen_;
+  st::TestView mine_;
+  st::TestView seen_;
 };
 
 TEST_F(SystemReconfigureSequenceTest, RestoreBringsBackTheOriginalValues)

@@ -106,14 +106,14 @@ struct Plc
 };
 
 // A status of the diagnostics in the navigation state ("diagnostics.<name>"), once said.
-std::optional<DiagnosticStatus> safety_diagnostic(NavState & seen, const std::string & name)
+std::optional<DiagnosticStatus> safety_diagnostic(TestView & seen, const std::string & name)
 {
   if (!look(seen).has("diagnostics." + name)) {return std::nullopt;}
   return seen.get<DiagnosticStatus>("diagnostics." + name);
 }
 
 // Whether the status `name` of the navigation state is of `level`.
-bool is_level(NavState & seen, const std::string & name, std::uint8_t level)
+bool is_level(TestView & seen, const std::string & name, std::uint8_t level)
 {
   const auto status = safety_diagnostic(seen, name);
   return status && status->level == level;
@@ -173,8 +173,8 @@ TEST_F(SystemSafetyModeRunTest, TheRecoverySystemIsToldNoInSafetyModeAndEasyNavR
     arguments(
       safe({"controller_node:robot_limits.max_linear_vel:=1.0",
         "recovery_node:recovery_manager.freq:=100.0"}), Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
-  auto asks = system.nav_state().view("test");
+  TestView seen(system, "reader");
+  TestView asks(system, "test");
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));
   const auto hash = hash_of(system);
@@ -218,7 +218,7 @@ TEST_F(SystemSafetyModeRunTest, TheHeartbeatStopsWhenTheRtCycleStops)
     arguments(
       {"system_node:safety.heartbeat.period:=0.05", "system_node:use_real_time:=true"},
       Plugins::TEST));
-  auto asks = system.nav_state().view("test");
+  TestView asks(system, "test");
   Plc plc;
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));
@@ -311,8 +311,8 @@ TEST_F(SystemSafetyModeRunTest, LateRtCyclesAreOnlyReportedOutsideSafetyMode)
         slow_rt(
           {"system_node:safety.rt_monitor.max_late_cycles:=3",
             "system_node:safety.heartbeat.period:=0.05"})), Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
-  auto asks = system.nav_state().view("test");
+  TestView seen(system, "reader");
+  TestView asks(system, "test");
   Robot robot;
   Plc plc;
   const auto told = [&](std::uint8_t status) {
@@ -385,8 +385,8 @@ TEST_F(SystemSafetyModeRunTest, LateRtCyclesStopEasyNavInSafetyMode)
   SystemNode system(
     arguments(
       safe(slow_rt({"system_node:safety.rt_monitor.max_late_cycles:=3"})), Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
-  auto asks = system.nav_state().view("test");
+  TestView seen(system, "reader");
+  TestView asks(system, "test");
   Robot robot;
   SafetyChannel channel(channel_status(false));
   Plc plc;
@@ -436,8 +436,8 @@ TEST_F(SystemSafetyModeRunTest, OneLateCycleStopsEasyNavInSafetyModeIfSoConfigur
   SystemNode system(
     arguments(
       safe(slow_rt({"system_node:safety.rt_monitor.max_late_cycles:=1"})), Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
-  auto asks = system.nav_state().view("test");
+  TestView seen(system, "reader");
+  TestView asks(system, "test");
   Robot robot;
   SafetyChannel channel(channel_status(false));
   Running run(system);
@@ -466,7 +466,7 @@ TEST_F(SystemSafetyModeRunTest, AnInactivePeriodIsNotALateCycle)
     }
     const Strings args = slow_rt({"system_node:safety.rt_monitor.max_late_cycles:=1"});
     SystemNode system(arguments(safety ? safe(args) : args, Plugins::TEST));
-    auto seen = system.nav_state().view("reader");
+    TestView seen(system, "reader");
     Running run(system);
     ASSERT_TRUE(run.wait_for(State::Active));
     ASSERT_TRUE(until([&] {return value_of<int>(seen, "test.controller.updates") >= 5;}));
@@ -500,7 +500,7 @@ TEST_F(SystemSafetyModeRunTest, AControllerOverrunningTheRtCycleStopsEasyNavInSa
         slow_rt(
           hanging_controller(0.15, 20, {"system_node:safety.rt_monitor.max_late_cycles:=3"}))),
       Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   Robot robot;
   SafetyChannel channel(channel_status(false));
   Running run(system);
@@ -532,7 +532,7 @@ TEST_F(SystemSafetyModeRunTest, AControllerOverrunningTheRtCycleIsOnlyReportedOu
       slow_rt(
         hanging_controller(0.15, 20, {"system_node:safety.rt_monitor.max_late_cycles:=3"})),
       Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   Robot robot;
   easynav::testing::LogCapture log;
   Running run(system);
@@ -571,7 +571,7 @@ TEST_F(SystemSafetyModeRunTest, IsolatedOverrunsDoNotStopEasyNavInSafetyMode)
             0.15, 0, {"system_node:safety.rt_monitor.max_late_cycles:=3",
               "controller_node:cmd_timeout:=0.8", "controller_node:dummy.rt_freq:=2.0",
               "controller_node:dummy.rt_max_freq:=2.0"}))), Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
+  TestView seen(system, "reader");
   easynav::testing::LogCapture log;
   Running run(system);
   ASSERT_TRUE(run.wait_for(State::Active));
@@ -626,8 +626,8 @@ TEST_F(SystemSafetyModeRunTest, AnOldRobotPoseBrakesTheRobotInSafetyMode)
         "localizer_node:dummy.rt_freq:=100.0", "controller_node:robot_limits.max_linear_acc:=10.0",
         "controller_node:robot_limits.max_linear_decel:=2.0",
         "system_node:safety.max_pose_age:=0.3"}), Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
-  auto asks = system.nav_state().view("test");
+  TestView seen(system, "reader");
+  TestView asks(system, "test");
   Robot robot;
   SafetyChannel channel(channel_status(false));
   Running run(system);
@@ -681,8 +681,8 @@ TEST_F(SystemSafetyModeRunTest, OutsideSafetyModeAnOldRobotPoseIsToldAndTheRobot
       {"controller_node:dummy.linear:=0.3", "controller_node:dummy.rt_freq:=100.0",
         "localizer_node:dummy.rt_freq:=100.0", "system_node:safety.max_pose_age:=0.3",
         "system_node:safety.rt_monitor.report_freq:=20.0"}, Plugins::TEST));
-  auto seen = system.nav_state().view("reader");
-  auto asks = system.nav_state().view("test");
+  TestView seen(system, "reader");
+  TestView asks(system, "test");
   Robot robot;
   crom::Component monitor("monitor", "/", Parameters().arguments());
   auto diagnostics = monitor.connect_in<DiagnosticArray>("/diagnostics");

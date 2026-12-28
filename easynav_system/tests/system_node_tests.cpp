@@ -270,7 +270,7 @@ TEST_F(SystemNodeTest, ItRunsItsActivitiesAndChainsWithEveryStepAtItsRate)
     with_rates.push_back(override);
   }
   SystemNode system(with_rates);
-  auto seen = system.nav_state().view("test");
+  easynav_system_tests::TestView seen(system, "test");
   easynav::testing::LogCapture log;
   // 100 cycles of the chain that is not real-time: one second.
   const auto result = system.run(100);
@@ -480,7 +480,7 @@ TEST_F(SystemNodeTest, TheControllerComputesWithARobotPoseOfAnyAge)
     st::arguments(
       {"controller_node:dummy.rt_freq:=100.0", "localizer_node:dummy.restamp:=false"},
       st::Plugins::TEST));
-  auto mine = system.nav_state().view("test");
+  easynav_system_tests::TestView mine(system, "test");
   crom::Component clock("clock", "/", Parameters().arguments());
   // From the start a pose of an hour ago, and never another.
   auto pose = st::robot_at(1.0);
@@ -490,7 +490,7 @@ TEST_F(SystemNodeTest, TheControllerComputesWithARobotPoseOfAnyAge)
   easynav::testing::LogCapture log;
   const auto result = system.run(100);
   ASSERT_TRUE(result.ok) << result.reason;
-  auto seen = system.nav_state().view("reader");
+  easynav_system_tests::TestView seen(system, "reader");
   const int computed = st::value_of<int>(seen, "test.controller.updates");
   // Its stage is the fourth: safety, sensors, localizer, controller.
   EXPECT_GE(result.rt.stages.at(3).steps, 15u);
@@ -575,7 +575,7 @@ TEST_F(SystemNodeTest, WhenItEndsTheRobotIsLeftStopped)
   ASSERT_NE(cmd_vel.get(), nullptr);
   EXPECT_EQ(*cmd_vel.get(), crom::geometry_msgs::msg::Twist()) << "and the last word is a stop";
   // The same in the navigation state: the command there is the stop.
-  auto seen = system.nav_state().view("test");
+  easynav_system_tests::TestView seen(system, "test");
   ASSERT_TRUE(seen.has("cmd_vel"));
   EXPECT_EQ(
     seen.get<crom::geometry_msgs::msg::TwistStamped>("cmd_vel").twist,
@@ -607,7 +607,7 @@ TEST_F(SystemNodeTest, AnAbortAskedFromAnotherLoopEndsTheMissionInTheGoalsLoop)
   crom::Component outside("outside", "/", Parameters().arguments());
   auto goal = outside.connect_out<crom::geometry_msgs::msg::PoseStamped>("/goal_pose");
   // The mission, as every node reads it in the navigation state.
-  auto seen = system.nav_state().view("test");
+  easynav_system_tests::TestView seen(system, "test");
   using Nav = easynav::GoalManager::State;
   const auto wait_for = [&](Nav wanted) {
       return st::until(

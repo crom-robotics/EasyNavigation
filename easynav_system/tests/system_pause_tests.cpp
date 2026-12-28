@@ -39,7 +39,7 @@ protected:
   : system_(arguments(
         no_ramps({"controller_node:dummy.linear:=1.5", "controller_node:dummy.angular:=0.5"}),
         Plugins::TEST)),
-    seen_(system_.nav_state().view("reader")),
+    seen_(system_, "reader"),
     robot_("robot", "/", Parameters().arguments()),
     cmd_vel_(robot_.connect_in<Twist>("/cmd_vel", events()))
   {
@@ -68,7 +68,7 @@ protected:
   }
 
   SystemNode system_;
-  NavState seen_;
+  TestView seen_;
   crom::Component robot_;
   crom::In<Twist> cmd_vel_;
   std::vector<Twist> received_;
