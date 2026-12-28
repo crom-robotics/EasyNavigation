@@ -577,17 +577,40 @@ protected:
  */
 class TestView
 {
-  // Between steps of EasyNav, or at once while no run drives it.
+  // Between steps of EasyNav, or at once while no run drives it. Each look is a moment its
+  // steps wait for: a test that looks again and again (until()) does so at most every
+  // kLookEvery, so that EasyNav still runs most of the time.
   template<typename Work>
   auto quiet(Work && work)
   {
+    static std::mutex paced;
+    static std::chrono::steady_clock::time_point last;
+    {
+      std::lock_guard<std::mutex> lock(paced);
+      std::this_thread::sleep_until(last + kLookEvery);
+      last = std::chrono::steady_clock::now();
+    }
     return system_->in_quiet(std::forward<Work>(work), std::chrono::seconds(10));
   }
+
+  static constexpr std::chrono::milliseconds kLookEvery {10};
 
 public:
   /// @param owner Who it writes as.
   TestView(SystemNode & system, const std::string & owner)
   : system_(&system), view_(system.nav_state().view(owner)) {}
+
+  /// @brief `work(NavState &)` on a new look, all of it between the same two steps: one hold
+  /// of EasyNav for what would be several.
+  template<typename Work>
+  auto in_one_look(Work && work)
+  {
+    return quiet(
+      [&] {
+        view_.begin_cycle();
+        return work(view_);
+      });
+  }
 
   /// @brief A new look: what get() gives is the latest value of each key.
   TestView & begin_cycle()
@@ -683,14 +706,18 @@ inline TestView & look(TestView & view)
 template<typename T>
 T value_of(TestView & view, const std::string & key, const T & otherwise = T())
 {
-  return look(view).has(key) ? view.get<T>(key) : otherwise;
+  return view.in_one_look(
+    [&](NavState & state) {return state.has(key) ? state.get<T>(key) : otherwise;});
 }
 
 /// The diagnostic `key` ("diagnostics.<...>") now: none while nobody reported it.
 inline std::optional<DiagnosticStatus> diagnostic(TestView & view, const std::string & key)
 {
-  if (!look(view).has(key)) {return std::nullopt;}
-  return view.get<DiagnosticStatus>(key);
+  return view.in_one_look(
+    [&](NavState & state) -> std::optional<DiagnosticStatus> {
+      if (!state.has(key)) {return std::nullopt;}
+      return state.get<DiagnosticStatus>(key);
+    });
 }
 
 }  // namespace easynav_system_tests
