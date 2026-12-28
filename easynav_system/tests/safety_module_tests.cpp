@@ -1187,10 +1187,11 @@ TEST_F(SafetyModuleTest, ALoopWithItsDeadlineAndReactionEndsWhenItsCyclesAreLate
   Supervised s(
     Parameters().set("safety.rt_monitor.max_late_cycles", 2));
   ASSERT_TRUE(s.valid);
-  // 20 Hz: late above 50 ms, so that the load of the machine never makes a cycle late.
+  // 20 Hz, real time where it is permitted: deadlines are promised to real-time cycles only
+  // (CROM design 16.18); without it only what holds on any load is asserted.
   const auto run = [&](std::chrono::milliseconds blocked_from_the_tenth, std::uint64_t cycles) {
       auto schedule = crom::Schedule::hz(20.0);
-      schedule.max_cycles(cycles).handle_signals(false)
+      schedule.max_cycles(cycles).handle_signals(false).realtime(crom::Realtime::IfPermitted)
       .on_miss(
         crom::Miss::Stop, s.supervisor.max_late_cycles(), s.supervisor.late_cycles_window());
       crom::Activity rt("rt", schedule);
@@ -1207,18 +1208,28 @@ TEST_F(SafetyModuleTest, ALoopWithItsDeadlineAndReactionEndsWhenItsCyclesAreLate
   {
     const auto report = run(0ms, 20);
     EXPECT_EQ(report.whole.stop, crom::Stop::MaxCycles);
-    EXPECT_EQ(report.whole.deadline_misses, 0u);
-    s.system.begin_cycle();
-    EXPECT_EQ(s.supervisor.on_rt_loop_ended(s.system, report.whole), "");
-    EXPECT_FALSE(s.diagnostic("rt_cycle"));
+    if (report.whole.realtime) {
+      EXPECT_EQ(report.whole.deadline_misses, 0u);
+      s.system.begin_cycle();
+      EXPECT_EQ(s.supervisor.on_rt_loop_ended(s.system, report.whole), "");
+      EXPECT_FALSE(s.diagnostic("rt_cycle"));
+    }
   }
 
-  // Every cycle from the tenth takes three periods: two in a row, and CROM ends it.
+  // Every cycle from the tenth takes three periods, late on any load: two in a row, and CROM
+  // ends it. In real time nothing before them is late: the tenth and the eleventh ended it.
   const auto report = run(150ms, 1000);
   EXPECT_EQ(report.whole.stop, crom::Stop::DeadlineMissed);
-  EXPECT_EQ(report.whole.steps, 11u) << "the tenth and the eleventh were late";
-  EXPECT_EQ(report.whole.deadline_misses, 2u);
+  ASSERT_EQ(report.stages.size(), 1u);
+  EXPECT_EQ(report.whole.steps, report.stages[0].steps) << "the cycles the step ran";
+  EXPECT_GE(report.whole.deadline_misses, 2u);
   EXPECT_GE(report.whole.skipped, 2u);
+  if (report.whole.realtime) {
+    EXPECT_EQ(report.whole.steps, 11u) << "the tenth and the eleventh were late";
+    EXPECT_EQ(report.whole.deadline_misses, 2u);
+  } else {
+    EXPECT_LE(report.whole.steps, 11u) << "at most up to the eleventh";
+  }
   s.system.begin_cycle();
   const auto failure = s.supervisor.on_rt_loop_ended(s.system, report.whole);
   EXPECT_NE(failure.find("2 of the last 2 real-time cycles ended late"), std::string::npos) <<
