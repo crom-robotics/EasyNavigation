@@ -44,6 +44,7 @@
 #include "easynav_core/RobotLimits.hpp"
 #include "easynav_core/SafetyChannel.hpp"
 #include "easynav_core/VelocityCommand.hpp"
+#include "easynav_common/testing/Initialize.hpp"
 
 using easynav::ControllerNode;
 using easynav::VelocitySource;
@@ -2371,7 +2372,7 @@ TEST_F(ControllerNodeTest, ControllerPluginsQueryTheRobotLimitsFromTheNode)
   // Outside a controller node (a plain component of a test), the defaults.
   crom::Component plain("plain_parent", "/", Parameters().arguments());
   LimitsReadingController orphan;
-  orphan.initialize(plain, "limits_reader");
+  easynav::testing::initialize(orphan, plain, "limits_reader");
   EXPECT_DOUBLE_EQ(orphan.get_robot_limits().max_linear_vel, RobotLimits().max_linear_vel);
 }
 
@@ -2520,7 +2521,7 @@ TEST_F(ControllerNodeTest, DeprecatedLimitsOutsideAControllerNode)
   crom::Component plain(
     "plain_legacy_parent", "/", Parameters().set("ctrl.old_max_speed", 0.8).arguments());
   LimitsReadingController controller;
-  controller.initialize(plain, "ctrl");
+  easynav::testing::initialize(controller, plain, "ctrl");
   const auto limits = controller.get_robot_limits(kLegacy);
   EXPECT_DOUBLE_EQ(limits.max_linear_vel, 0.8);
   EXPECT_DOUBLE_EQ(limits.max_linear_acc, RobotLimits().max_linear_acc) << "not given";

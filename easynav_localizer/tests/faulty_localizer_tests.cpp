@@ -35,6 +35,7 @@
 #include "easynav_core/LocalizerMethodBase.hpp"
 #include "easynav_localizer/fault_injection/FaultyLocalizer.hpp"
 #include "easynav_localizer/LocalizerNode.hpp"
+#include "easynav_common/testing/Initialize.hpp"
 
 using namespace std::chrono_literals;
 using easynav::LocalizerNode;
@@ -75,7 +76,7 @@ protected:
   {
     host_ = std::make_unique<crom::Component>("faulty_localizer_test", "/", parameters.arguments());
     auto localizer = std::make_shared<easynav::FaultyLocalizer>();
-    localizer->initialize(*host_, "loc");
+    easynav::testing::initialize(*localizer, *host_, "loc");
     return localizer;
   }
 
@@ -383,7 +384,7 @@ TEST_F(FaultyLocalizerTest, InitializingAgainRestartsTheFaultCount)
   update_rt(*localizer);
   update_rt(*localizer);
   EXPECT_THROW(update_rt(*localizer), std::runtime_error);
-  localizer->initialize(*host_, "loc");
+  easynav::testing::initialize(*localizer, *host_, "loc");
   EXPECT_NO_THROW(update_rt(*localizer));
   EXPECT_NO_THROW(update_rt(*localizer));
   EXPECT_THROW(update_rt(*localizer), std::runtime_error);

@@ -35,6 +35,7 @@
 #include "easynav_core/testing/Rates.hpp"
 #include "easynav_maps_manager/fault_injection/FaultyMapsManager.hpp"
 #include "easynav_maps_manager/MapsManagerNode.hpp"
+#include "easynav_common/testing/Initialize.hpp"
 
 using namespace std::chrono_literals;
 using easynav::MapsManagerNode;
@@ -67,7 +68,7 @@ protected:
     component_ = std::make_unique<crom::Component>(
       "maps_manager_node", "/", parameters.arguments());
     maps_ = std::make_unique<easynav::FaultyMapsManager>();
-    maps_->initialize(*component_, "maps");
+    easynav::testing::initialize(*maps_, *component_, "maps");
     return *maps_;
   }
 
@@ -128,7 +129,7 @@ TEST_F(FaultyMapsManagerTest, WithoutParametersItHasNoFault)
   component_ = std::make_unique<crom::Component>(
     "maps_manager_node", "/", Parameters().arguments());
   maps_ = std::make_unique<easynav::FaultyMapsManager>();
-  maps_->initialize(*component_, "maps");
+  easynav::testing::initialize(*maps_, *component_, "maps");
   EXPECT_EQ(component_->param("maps.fault", std::string("?")).get(), "none");
   EXPECT_EQ(component_->param("maps.fault_after", std::int64_t{-7}).get(), 0);
   EXPECT_DOUBLE_EQ(component_->param("maps.hang_time", -7.0).get(), 1.0);
@@ -247,7 +248,7 @@ TEST_F(FaultyMapsManagerTest, InitializingAgainStartsTheCountAgain)
   EXPECT_NO_THROW(update());
   EXPECT_THROW(update(), std::runtime_error);
   EXPECT_EQ(maps.updates(), 3);
-  maps.initialize(*component_, "maps");
+  easynav::testing::initialize(maps, *component_, "maps");
   EXPECT_EQ(maps.updates(), 0);
   EXPECT_NO_THROW(update());
   EXPECT_NO_THROW(update());

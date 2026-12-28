@@ -42,6 +42,7 @@
 #include "easynav_controller/ControllerNode.hpp"
 #include "easynav_controller/fault_injection/FaultyController.hpp"
 #include "easynav_core/VelocityCommand.hpp"
+#include "easynav_common/testing/Initialize.hpp"
 
 using namespace std::chrono_literals;
 using easynav::ControllerNode;
@@ -581,7 +582,7 @@ protected:
     host_ = std::make_unique<crom::Component>(
       "faulty_controller_test", "/", parameters.arguments());
     controller_ = std::make_unique<easynav::FaultyController>();
-    controller_->initialize(*host_, "ctrl");
+    easynav::testing::initialize(*controller_, *host_, "ctrl");
   }
 
   void make(const std::string & fault, int fault_after = 0) {make(options(fault, fault_after));}
@@ -781,7 +782,7 @@ TEST_F(FaultyControllerPluginTest, InitializingAgainRestartsTheFaultCount)
   update_rt();
   update_rt();
   EXPECT_THROW(update_rt(), std::runtime_error);
-  controller_->initialize(*host_, "ctrl");
+  easynav::testing::initialize(*controller_, *host_, "ctrl");
   EXPECT_NO_THROW(update_rt());
   EXPECT_NO_THROW(update_rt());
   EXPECT_THROW(update_rt(), std::runtime_error);

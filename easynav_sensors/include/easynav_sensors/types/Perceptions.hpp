@@ -320,13 +320,6 @@ public:
     on_initialize();
   }
 
-  /// \brief The same, alone (a test): it declares its keys in a NavState of its own.
-  void initialize(crom::Component & component, const std::string & sensor_name)
-  {
-    NavState own;
-    initialize(component, sensor_name, own);
-  }
-
   /// \brief Optional post-initialization hook for subclasses.
   /// Here, the handler must reserve memory to store the perception data, open the input it
   /// reads the sensor from, and declare the keys set_perception() writes (declare()).

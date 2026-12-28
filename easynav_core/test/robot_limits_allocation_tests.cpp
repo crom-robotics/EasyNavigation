@@ -23,6 +23,7 @@
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_core/ControllerMethodBase.hpp"
+#include "easynav_common/testing/Initialize.hpp"
 
 using easynav::testing::allocations_of;
 
@@ -55,7 +56,7 @@ public:
 class RobotLimitsAllocationTest : public ::testing::Test
 {
 protected:
-  void SetUp() override {controller_.initialize(node_, "plugin");}
+  void SetUp() override {easynav::testing::initialize(controller_, node_, "plugin");}
 
   easynav::testing::Domain domain_;
   crom::Component node_ {

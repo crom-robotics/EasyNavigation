@@ -29,6 +29,7 @@
 #include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
 #include "easynav_sensors/types/PointPerception.hpp"
+#include "easynav_common/testing/Initialize.hpp"
 
 using easynav::testing::in_rt_cycles;
 using easynav::testing::Parameters;
@@ -295,7 +296,7 @@ TEST_F(PointPerceptionTriggerTest, HandlerTriggersOncePerScan)
     Parameters().set("scan.topic", "trigger_scan").set("scan.type", "sensor_msgs/msg/LaserScan")
     .arguments());
   easynav::PointPerceptionHandler handler;
-  handler.initialize(node, "scan");
+  easynav::testing::initialize(handler, node, "scan");
   auto scans = component_.connect_out<crom::sensor_msgs::msg::LaserScan>("trigger_scan");
   const auto cycle = [&] {
       bool triggered = false;

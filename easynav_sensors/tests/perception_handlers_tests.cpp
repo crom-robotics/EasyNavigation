@@ -35,6 +35,7 @@
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_sensors/types/OdometryPerception.hpp"
 #include "easynav_sensors/types/PointPerception.hpp"
+#include "easynav_common/testing/Initialize.hpp"
 
 using easynav::NavState;
 using easynav::PointPerception;
@@ -88,7 +89,7 @@ TEST_F(PerceptionHandlersTest, ACloudIsReadInTheCycleAfterItArrives)
     Parameters().set("camera.topic", "points").set("camera.type", "sensor_msgs/msg/PointCloud2")
     .arguments());
   easynav::PointPerceptionHandler handler;
-  handler.initialize(node, "camera");
+  easynav::testing::initialize(handler, node, "camera");
   EXPECT_EQ(handler.get_sensor_name(), "camera");
   auto clouds = driver_.connect_out<crom::sensor_msgs::msg::PointCloud2>(
     "points", crom::Options::with_capacity(1024 * 1024));
@@ -126,7 +127,7 @@ TEST_F(PerceptionHandlersTest, AMessageThatCannotBeReadLeavesTheLastGoodOne)
     Parameters().set("camera.topic", "points").set("camera.type", "sensor_msgs/msg/PointCloud2")
     .arguments());
   easynav::PointPerceptionHandler handler;
-  handler.initialize(node, "camera");
+  easynav::testing::initialize(handler, node, "camera");
   auto clouds = driver_.connect_out<crom::sensor_msgs::msg::PointCloud2>("points");
   const auto perception = std::dynamic_pointer_cast<easynav::PointPerception>(
     handler.get_perception());
@@ -154,7 +155,7 @@ TEST_F(PerceptionHandlersTest, WhatAHandlerCannotBeGivenIsRefused)
   const auto refused = [&](const Parameters & parameters, auto && handler) {
       crom::Component node("sensors_node", "/", parameters.arguments());
       try {
-        handler.initialize(node, "s");
+        easynav::testing::initialize(handler, node, "s");
       } catch (const std::runtime_error & e) {
         return std::string(e.what());
       }
@@ -194,7 +195,7 @@ TEST_F(PerceptionHandlersTest, APerceptionWaitsForItsTransformAndTheNewestWithOn
     Parameters().set("laser.topic", "scan").set("laser.type", "sensor_msgs/msg/LaserScan")
     .arguments());
   easynav::PointPerceptionHandler handler;
-  handler.initialize(node, "laser");
+  easynav::testing::initialize(handler, node, "laser");
   auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
   auto told = driver_.tf_broadcaster();
   const auto perception = std::dynamic_pointer_cast<easynav::PointPerception>(
@@ -248,7 +249,7 @@ TEST_F(PerceptionHandlersTest, WithoutAnyTransformTheNewestPerceptionIsShown)
     Parameters().set("laser.topic", "scan").set("laser.type", "sensor_msgs/msg/LaserScan")
     .arguments());
   easynav::PointPerceptionHandler handler;
-  handler.initialize(node, "laser");
+  easynav::testing::initialize(handler, node, "laser");
   auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
   const auto perception = std::dynamic_pointer_cast<easynav::PointPerception>(
     handler.get_perception());
@@ -276,7 +277,7 @@ TEST_F(PerceptionHandlersTest, ThePointHandlerLeavesItsPerceptionUnderTheNameOfT
     Parameters().set("camera.topic", "points").set("camera.type", "sensor_msgs/msg/PointCloud2")
     .arguments());
   easynav::PointPerceptionHandler handler;
-  handler.initialize(node, "camera");
+  easynav::testing::initialize(handler, node, "camera");
   auto clouds = driver_.connect_out<crom::sensor_msgs::msg::PointCloud2>(
     "points", crom::Options::with_capacity(1024 * 1024));
   const auto own = std::dynamic_pointer_cast<PointPerception>(handler.get_perception());
@@ -409,7 +410,7 @@ TEST_F(PerceptionHandlersTest, AHandlerThatSaysNothingLeavesNothing)
   class Silent : public easynav::PerceptionHandler {};
   crom::Component node("sensors_node", "/", Parameters().set("s.trigger", false).arguments());
   Silent handler;
-  handler.initialize(node, "s");
+  easynav::testing::initialize(handler, node, "s");
   EXPECT_FALSE(handler.triggers());
   EXPECT_EQ(handler.get_perception(), nullptr);
   NavState state;
@@ -564,7 +565,7 @@ TEST_F(PerceptionsTestCase, CustomPerceptionHandlerCanBeRegistered)
     Parameters().set("dummy1.topic", "dummy_topic").set("dummy1.type", "std_msgs/msg/String")
     .arguments());
   DummyHandler handler;
-  handler.initialize(node, "dummy1");
+  easynav::testing::initialize(handler, node, "dummy1");
   EXPECT_TRUE(handler.triggers());
   auto texts = driver_.connect_out<crom::std_msgs::msg::String>("dummy_topic");
   NavState state;

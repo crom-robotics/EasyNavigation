@@ -43,6 +43,7 @@
 #include "easynav_core/LocalizerMethodBase.hpp"
 #include "easynav_core/MapsManagerBase.hpp"
 #include "easynav_core/PlannerMethodBase.hpp"
+#include "easynav_common/testing/Initialize.hpp"
 
 using easynav::NavState;
 using easynav::testing::in_cycles;
@@ -349,11 +350,11 @@ TEST_F(CoreMethodTest, ItsUpdatesAreTracedWithItsName)
 {
   auto & component = node();
   MockMethod method;
-  method.initialize(component, "mpc");
+  easynav::testing::initialize(method, component, "mpc");
   EXPECT_EQ(method.update_span().str(), "mpc.update");
   EXPECT_EQ(method.update_rt_span().str(), "mpc.update_rt");
   // Initialized again, with another name: the new one.
-  method.initialize(component, "other");
+  easynav::testing::initialize(method, component, "other");
   EXPECT_EQ(method.update_span().str(), "other.update");
 }
 
@@ -361,7 +362,7 @@ TEST_F(CoreMethodTest, InitializeGivesItsComponentItsNameAndItsParameters)
 {
   auto & component = node();
   MockMethod method;
-  method.initialize(component, "mock");
+  easynav::testing::initialize(method, component, "mock");
   EXPECT_EQ(&method.get_component(), &component);
   EXPECT_EQ(method.get_plugin_name(), "mock");
   EXPECT_EQ(method.initialized, 1);
@@ -378,9 +379,9 @@ TEST_F(CoreMethodTest, ItsTopicsCarryTheNamesOfTheNodeAndThePlugin)
 {
   MockMethod method;
   EXPECT_THROW((void)method.topic("path"), std::runtime_error);
-  method.initialize(node(), "mock");
+  easynav::testing::initialize(method, node(), "mock");
   EXPECT_EQ(method.topic("path"), "test_node_0/mock/path");
-  method.initialize(node(), "other");
+  easynav::testing::initialize(method, node(), "other");
   EXPECT_EQ(method.topic("path"), "test_node_1/other/path");
 }
 
@@ -391,7 +392,7 @@ TEST_F(CoreMethodTest, TransformsOfEachKindOfCycleAreKeptApart)
   MockMethod method;
   EXPECT_THROW((void)method.get_tf(), std::runtime_error);
   EXPECT_THROW((void)method.get_rt_tf(), std::runtime_error);
-  method.initialize(component, "mock");
+  easynav::testing::initialize(method, component, "mock");
   // Asked for again, each is the same one.
   EXPECT_EQ(&method.get_tf(), &method.get_tf());
   EXPECT_EQ(&method.get_rt_tf(), &method.get_rt_tf());
@@ -451,7 +452,7 @@ TEST_F(CoreMethodTest, ALocalizerTellsMapToOdomWithRoomForItsOwnFrames)
   easynav::set_tf_info(frames);
   auto & component = node();
   TestLocalizer localizer;
-  localizer.initialize(component, "test_localizer");
+  easynav::testing::initialize(localizer, component, "test_localizer");
   auto told = localizer.map_to_odom_broadcaster();
   const auto & tf_info = easynav::get_tf_info();
   crom::Time stamp;
@@ -487,7 +488,7 @@ TEST_F(CoreMethodTest, ParametersAreThoseOfThePluginInItsComponent)
     .set("mock.weights", std::vector<double>{}).set("mock.rt_freq", 30.0).set("mock.freq", 2.5)
     .set("other.gain", 9.0).set("gain", 8.0));
   MockMethod method;
-  method.initialize(component, "mock");
+  easynav::testing::initialize(method, component, "mock");
   EXPECT_DOUBLE_EQ(method.gain, 0.25);
   EXPECT_EQ(method.count, 7);
   EXPECT_EQ(method.label, "fancy");
@@ -496,7 +497,7 @@ TEST_F(CoreMethodTest, ParametersAreThoseOfThePluginInItsComponent)
   EXPECT_DOUBLE_EQ(method.get_frequency(), 2.5);
   // Another plugin of the same component, its own values.
   MockMethod other;
-  other.initialize(component, "other");
+  easynav::testing::initialize(other, component, "other");
   EXPECT_DOUBLE_EQ(other.gain, 9.0);
   EXPECT_EQ(other.count, 3);
 }
@@ -506,13 +507,13 @@ TEST_F(CoreMethodTest, APluginThatIsMadeAgainKeepsWhatWasChanged)
   auto & component = node(Parameters().set("mock.gain", 0.25));
   {
     MockMethod first;
-    first.initialize(component, "mock");
+    easynav::testing::initialize(first, component, "mock");
     EXPECT_DOUBLE_EQ(first.gain, 0.25);
   }
   // Changed while it runs (from outside, or by the system), then loaded again.
   component.param("mock.gain", 0.0).set(0.75);
   MockMethod second;
-  second.initialize(component, "mock");
+  easynav::testing::initialize(second, component, "mock");
   EXPECT_DOUBLE_EQ(second.gain, 0.75);
 }
 
@@ -525,7 +526,7 @@ TEST_F(CoreMethodTest, InvalidFrequenciesAreRejected)
       auto & component = node(Parameters().set(plugin + "." + which, bad));
       MockMethod method;
       try {
-        method.initialize(component, plugin);
+        easynav::testing::initialize(method, component, plugin);
         FAIL() << which << " = " << bad << " was accepted";
       } catch (const std::runtime_error & e) {
         const std::string what = e.what();
@@ -540,7 +541,7 @@ TEST_F(CoreMethodTest, InvalidFrequenciesAreRejected)
       auto & component = node(Parameters().set(plugin + "." + which, bad));
       MockMethod method;
       try {
-        method.initialize(component, plugin);
+        easynav::testing::initialize(method, component, plugin);
         FAIL() << which << " = " << bad << " was accepted";
       } catch (const std::runtime_error & e) {
         EXPECT_NE(std::string(e.what()).find(plugin + "." + which), std::string::npos) << e.what();
@@ -556,7 +557,7 @@ TEST_F(CoreMethodTest, DeprecatedGeometryNamesAreRelativeToThePlugin)
     Parameters().set("mock.robot_radius", 0.25).set("robot_radius", 0.9)
     .set("other.robot_radius", 0.1));
   MockMethod method;
-  method.initialize(component, "mock");
+  easynav::testing::initialize(method, component, "mock");
   LogCapture log;
   EXPECT_DOUBLE_EQ(method.get_robot_geometry({"robot_radius", "", ""}).radius, 0.25);
   EXPECT_DOUBLE_EQ(method.get_robot_geometry().radius, 0.3) << "no deprecated names";
@@ -578,7 +579,7 @@ TEST_F(CoreMethodTest, TFInfoPropagatesToDerived)
   frames.world_frame = "my_world";
   easynav::set_tf_info(frames);
   MockMethod method;
-  method.initialize(node(), "test_plugin");
+  easynav::testing::initialize(method, node(), "test_plugin");
   EXPECT_EQ(method.frames.tf_prefix, "robot_1");
   EXPECT_EQ(method.frames.map_frame, "robot_1/my_map");
   EXPECT_EQ(method.frames.odom_frame, "robot_1/my_odom");
@@ -595,12 +596,12 @@ TEST_F(CoreMethodTest, OutsideAnUpdateAPluginHasNoCycle)
   EXPECT_THROW((void)easynav::MethodBase::cycle(), std::logic_error);
   MockMethod method;
   EXPECT_THROW((void)method.cycle(), std::logic_error);
-  method.initialize(component, "mock");
+  easynav::testing::initialize(method, component, "mock");
   EXPECT_FALSE(method.cycle_at_initialize) << "its setup is not an update";
   EXPECT_THROW((void)method.cycle(), std::logic_error);
   // In a step of the node, and outside the update of a plugin: none either.
   TestPlanner planner;
-  planner.initialize(component, "planner");
+  easynav::testing::initialize(planner, component, "planner");
   in_cycles(
     component, [&](crom::Cycle & cycle) {
       EXPECT_THROW((void)planner.cycle(), std::logic_error);
@@ -618,10 +619,10 @@ TEST_F(CoreMethodTest, UpdatesRunInTheirCycleAndSeeItsTime)
   TestPlanner planner;
   TestMapsManager maps;
   TestController controller;
-  localizer.initialize(component, "localizer");
-  planner.initialize(component, "planner");
-  maps.initialize(component, "maps");
-  controller.initialize(component, "controller");
+  easynav::testing::initialize(localizer, component, "localizer");
+  easynav::testing::initialize(planner, component, "planner");
+  easynav::testing::initialize(maps, component, "maps");
+  easynav::testing::initialize(controller, component, "controller");
   std::uint64_t cycles = 0;
   in_cycles(
     component, [&](crom::Cycle & cycle) {
@@ -661,8 +662,8 @@ TEST_F(CoreMethodTest, AnUpdateInsideAnUpdateKeepsTheCycleOfTheOuterOne)
   auto & component = node();
   TestPlanner planner;
   TestMapsManager part;
-  planner.initialize(component, "planner");
-  part.initialize(component, "part");
+  easynav::testing::initialize(planner, component, "planner");
+  easynav::testing::initialize(part, component, "part");
   planner.part = &part;
   for (const Does does : {Does::WORK, Does::THROW_STD, Does::THROW_OTHER}) {
     part.does = does;
@@ -690,10 +691,10 @@ TEST_F(CoreMethodTest, TheCycleEndsWithAnUpdateThatFails)
     TestPlanner planner;
     TestMapsManager maps;
     TestController controller;
-    localizer.initialize(component, "localizer");
-    planner.initialize(component, "planner");
-    maps.initialize(component, "maps");
-    controller.initialize(component, "controller");
+    easynav::testing::initialize(localizer, component, "localizer");
+    easynav::testing::initialize(planner, component, "planner");
+    easynav::testing::initialize(maps, component, "maps");
+    easynav::testing::initialize(controller, component, "controller");
     localizer.does = planner.does = maps.does = controller.does = does;
     LogCapture log;
     in_cycles(
@@ -720,8 +721,8 @@ TEST_F(CoreMethodTest, TwoPluginsUpdatedAtOnceSeeEachItsOwnCycle)
   auto & other_component = node();
   TestController controller;
   TestPlanner planner;
-  controller.initialize(rt_component, "controller");
-  planner.initialize(other_component, "planner");
+  easynav::testing::initialize(controller, rt_component, "controller");
+  easynav::testing::initialize(planner, other_component, "planner");
   constexpr int kUpdates = 500;
   std::atomic<int> wrong {0};
   std::thread other([&] {
@@ -752,10 +753,10 @@ TEST_F(CoreMethodTest, ExceptionsOfAnyKindAreContainedAndThePluginKeepsBeingCall
     TestPlanner planner;
     TestMapsManager maps;
     TestController controller;
-    localizer.initialize(component, "localizer");
-    planner.initialize(component, "planner");
-    maps.initialize(component, "maps");
-    controller.initialize(component, "controller");
+    easynav::testing::initialize(localizer, component, "localizer");
+    easynav::testing::initialize(planner, component, "planner");
+    easynav::testing::initialize(maps, component, "maps");
+    easynav::testing::initialize(controller, component, "controller");
     localizer.does = planner.does = maps.does = controller.does = does;
     LogCapture log;
     in_cycles(
@@ -781,7 +782,7 @@ TEST_F(CoreMethodTest, IntermittentFailuresDoNotAffectGoodCycles)
 {
   auto & component = node();
   TestPlanner planner;
-  planner.initialize(component, "flaky");
+  easynav::testing::initialize(planner, component, "flaky");
   planner.flaky = true;
   LogCapture log;
   in_cycles(
@@ -801,10 +802,10 @@ TEST_F(CoreMethodTest, WhatFailedIsToldWithTheNameOfThePlugin)
   TestMapsManager maps;
   TestPlanner planner;
   TestController controller;
-  localizer.initialize(component, "amcl");
-  maps.initialize(component, "costmap");
-  planner.initialize(component, "astar");
-  controller.initialize(component, "mpc");
+  easynav::testing::initialize(localizer, component, "amcl");
+  easynav::testing::initialize(maps, component, "costmap");
+  easynav::testing::initialize(planner, component, "astar");
+  easynav::testing::initialize(controller, component, "mpc");
   // (A message of each kind may have gone out less than a second ago, in another test: they
   // are held back by the clock of the machine, which no test sets.)
   std::this_thread::sleep_for(std::chrono::milliseconds(1100));
@@ -844,7 +845,7 @@ TEST_F(CoreMethodTest, APlannerLeavesItsPathInTheNavigationState)
 {
   auto & component = node();
   TestPlanner planner;
-  planner.initialize(component, "planner");
+  easynav::testing::initialize(planner, component, "planner");
   const auto update = [&] {
       in_cycles(
         component, [&](crom::Cycle & cycle) {
@@ -899,7 +900,7 @@ TEST_F(CoreMethodTest, AViewThatReadThePathKeepsItStillWhileThePlannerGoesOn)
 {
   auto & component = node();
   TestPlanner planner;
-  planner.initialize(component, "planner");
+  easynav::testing::initialize(planner, component, "planner");
   Path path;
   path.poses.resize(2);
   planner.gives = path;
@@ -925,7 +926,7 @@ TEST_F(CoreMethodTest, NoCollisionCheckerParameters)
 {
   auto & component = node();
   TestController controller;
-  controller.initialize(component, "controller");
+  easynav::testing::initialize(controller, component, "controller");
   for (const auto & name : component.param_names()) {
     EXPECT_EQ(name.find("colision_checker"), std::string::npos) << name;
   }
@@ -938,7 +939,7 @@ TEST_F(CoreMethodTest, TheControllerCommandIsNotAltered)
   auto & component = node(
     Parameters().set("colision_checker.active", true).set("colision_checker.robot_radius", 0.3));
   TestController controller;
-  controller.initialize(component, "controller");
+  easynav::testing::initialize(controller, component, "controller");
   controller.speed = 0.5;
   in_cycles(
     component, [&](crom::Cycle & cycle) {
@@ -960,7 +961,7 @@ TEST_F(CoreMethodTest, AControllerThatFailsStopsTheRobot)
   for (const Does does : {Does::THROW_STD, Does::THROW_OTHER}) {
     auto & component = node();
     TestController controller;
-    controller.initialize(component, "controller");
+    easynav::testing::initialize(controller, component, "controller");
     controller.does = does;
     LogCapture log;
     in_cycles(
@@ -981,7 +982,7 @@ TEST_F(CoreMethodTest, AControllerThatFailsBeforeAnyCommandStopsTheRobotToo)
   // Nothing in the state yet: the stop is the first command there is.
   auto & component = node();
   TestController controller;
-  controller.initialize(component, "controller");
+  easynav::testing::initialize(controller, component, "controller");
   controller.fail_every = 1;
   LogCapture log;
   EXPECT_FALSE(now_has("cmd_vel"));
@@ -998,7 +999,7 @@ TEST_F(CoreMethodTest, AControllerRecoversInTheCycleAfterAFailure)
 {
   auto & component = node();
   TestController controller;
-  controller.initialize(component, "controller");
+  easynav::testing::initialize(controller, component, "controller");
   controller.fail_every = 3;
   LogCapture log;
   std::vector<double> speeds;
@@ -1014,7 +1015,7 @@ TEST_F(CoreMethodTest, AControllerThatGivesNothingLeavesTheStateAsItWas)
 {
   auto & component = node();
   TestController controller;
-  controller.initialize(component, "controller");
+  easynav::testing::initialize(controller, component, "controller");
   const auto update = [&] {
       in_cycles(
         component, [&](crom::Cycle & cycle) {
@@ -1046,7 +1047,7 @@ TEST_F(CoreMethodTest, WithoutAnOwnerTheRobotLimitsAreTheDefaults)
 {
   auto & component = node();
   TestController controller;
-  controller.initialize(component, "controller");
+  easynav::testing::initialize(controller, component, "controller");
   const auto limits = controller.get_robot_limits();
   EXPECT_DOUBLE_EQ(limits.max_linear_vel, easynav::RobotLimits().max_linear_vel);
 }
@@ -1059,7 +1060,7 @@ TEST_F(CoreMethodTest, TheRobotLimitsAreThoseOfTheirOwner)
   owner.limits.max_angular_acc = 4.0;
   owner.configured = {"max_linear_vel", "max_angular_acc"};
   TestController controller;
-  controller.initialize(component, "controller");
+  easynav::testing::initialize(controller, component, "controller");
   controller.set_robot_limits_provider(&owner);
   const auto limits = controller.get_robot_limits();
   EXPECT_DOUBLE_EQ(limits.max_linear_vel, 1.2);
@@ -1077,7 +1078,7 @@ TEST_F(CoreMethodTest, DeprecatedLimitsApplyUnlessTheOwnerConfiguresThem)
   owner.limits.max_angular_vel = 2.0;
   owner.configured = {"max_angular_vel"};
   TestController controller;
-  controller.initialize(component, "controller");
+  easynav::testing::initialize(controller, component, "controller");
   controller.set_robot_limits_provider(&owner);
   easynav::LegacyRobotLimitNames legacy;
   legacy.max_linear_vel = "max_linear_speed";
@@ -1101,7 +1102,7 @@ TEST_F(CoreMethodTest, ADeprecatedParameterOfAPlugin)
 {
   auto & component = node(Parameters().set("controller.lookahead", 0.9));
   TestController controller;
-  controller.initialize(component, "controller");
+  easynav::testing::initialize(controller, component, "controller");
   LogCapture log;
   double value = 0.5;
   EXPECT_TRUE(controller.get_deprecated_parameter("lookahead", "controller.horizon", value));
@@ -1122,7 +1123,7 @@ TEST_F(CoreMethodTest, TheLastKnownPoseIsHandedBeforeTheFirstUpdate)
   nav_state_.main().set("robot_pose", pose_at(1.5, -2.0));
   for (const bool realtime_first : {true, false}) {
     TestLocalizer localizer;
-    localizer.initialize(component, "localizer");
+    easynav::testing::initialize(localizer, component, "localizer");
     in_cycles(
       component, [&](crom::Cycle & cycle) {
         if (realtime_first) {
@@ -1155,7 +1156,7 @@ TEST_F(CoreMethodTest, TheLastKnownPoseKeepsItsStampAndItsCovariance)
   pose.pose.covariance[35] = 0.5;
   nav_state_.main().set("robot_pose", pose);
   TestLocalizer localizer;
-  localizer.initialize(component, "localizer");
+  easynav::testing::initialize(localizer, component, "localizer");
   in_cycles(
     component, [&](crom::Cycle & cycle) {
       localizer.internal_update(cycle, nav_state_.begin());
@@ -1172,7 +1173,7 @@ TEST_F(CoreMethodTest, EachNewLocalizerGetsTheLastKnownPoseOfThen)
   double left_by_the_one_before = 0.0;
   for (const double x : {1.0, 2.0, 3.0}) {
     TestLocalizer localizer;
-    localizer.initialize(component, "localizer");
+    easynav::testing::initialize(localizer, component, "localizer");
     localizer.gives_rt = pose_at(x, 0.0);
     in_cycles(
       component, [&](crom::Cycle & cycle) {
@@ -1193,7 +1194,7 @@ TEST_F(CoreMethodTest, OnAFreshStartThereIsNoLastKnownPose)
 {
   auto & component = node();
   TestLocalizer localizer;
-  localizer.initialize(component, "localizer");
+  easynav::testing::initialize(localizer, component, "localizer");
   // A pose that appears later (the localizer's own) is not a last known one.
   localizer.gives_rt = pose_at(1.0, 1.0);
   in_cycles(
@@ -1228,7 +1229,7 @@ TEST_F(CoreMethodTest, LastKnownPosesThatMakeNoSenseAreIgnored)
   for (const auto & pose : invalid) {
     EXPECT_FALSE(easynav::LocalizerMethodBase::is_valid_pose(pose));
     TestLocalizer localizer;
-    localizer.initialize(component, "localizer");
+    easynav::testing::initialize(localizer, component, "localizer");
     nav_state_.main().set("robot_pose", pose);
     in_cycles(
       component, [&](crom::Cycle & cycle) {
@@ -1250,7 +1251,7 @@ TEST_F(CoreMethodTest, NonZeroQuaternionWithZeroWIsValid)
     *std::vector<double *>{&q.x, &q.y, &q.z}[axis] = 1.0;
     EXPECT_TRUE(easynav::LocalizerMethodBase::is_valid_pose(turned));
     TestLocalizer localizer;
-    localizer.initialize(component, "localizer");
+    easynav::testing::initialize(localizer, component, "localizer");
     nav_state_.main().set("robot_pose", turned);
     in_cycles(
       component, [&](crom::Cycle & cycle) {
@@ -1277,7 +1278,7 @@ TEST_F(CoreMethodTest, ALastKnownPoseOfAnotherTypeIsToldAndIgnored)
   // Somebody left something else under the name: the localizer runs all the same.
   nav_state_.main().set("robot_pose", std::string("somewhere"));
   TestLocalizer localizer;
-  localizer.initialize(component, "amcl");
+  easynav::testing::initialize(localizer, component, "amcl");
   LogCapture log;
   in_cycles(
     component, [&](crom::Cycle & cycle) {
@@ -1292,7 +1293,7 @@ TEST_F(CoreMethodTest, AHookThatThrowsDoesNotStopTheLocalizer)
 {
   auto & component = node();
   TestLocalizer localizer;
-  localizer.initialize(component, "amcl");
+  easynav::testing::initialize(localizer, component, "amcl");
   localizer.throw_on_last_known_pose = true;
   nav_state_.main().set("robot_pose", pose_at(1.0, 1.0));
   LogCapture log;
@@ -1316,7 +1317,7 @@ TEST_F(CoreMethodTest, NoUpdateRunsBeforeTheLastKnownPoseHookFinishes)
     auto & other_component = node();
     TestLocalizer localizer;
     localizer.last_known_takes = std::chrono::milliseconds(50);
-    localizer.initialize(rt_component, "localizer");
+    easynav::testing::initialize(localizer, rt_component, "localizer");
     std::thread other([&] {
         in_cycles(
           other_component, [&](crom::Cycle & cycle) {
@@ -1340,7 +1341,7 @@ TEST_F(CoreMethodTest, AnUpdateLeavesItsPoseInTheNavigationState)
 {
   auto & component = node();
   TestLocalizer localizer;
-  localizer.initialize(component, "localizer");
+  easynav::testing::initialize(localizer, component, "localizer");
   in_cycles(
     component, [&](crom::Cycle & cycle) {
       localizer.internal_update_rt(cycle, nav_state_.begin_rt());
@@ -1395,7 +1396,7 @@ TEST_F(CoreMethodTest, APoseOpenedToOdometryIsWrittenByBoth)
 {
   auto & component = node();
   TestLocalizer localizer;
-  localizer.initialize(component, "localizer");
+  easynav::testing::initialize(localizer, component, "localizer");
   localizer.gives_rt = pose_at(1.0, 0.0);
   // Where EasyNav is asked to localize with odometry alone, the key has two writers.
   state_.allow_any_writer("robot_pose");
@@ -1413,7 +1414,7 @@ TEST_F(CoreMethodTest, APoseOfAnotherNodeIsNotOverwrittenAndTheLocalizerGoesOn)
 {
   auto & component = node();
   TestLocalizer localizer;
-  localizer.initialize(component, "localizer");
+  easynav::testing::initialize(localizer, component, "localizer");
   localizer.gives_rt = pose_at(1.0, 0.0);
   // Not opened: the key is of who wrote it first, and writing it is a failure of the plugin.
   outside_.set("robot_pose", pose_at(7.0, 0.0));
@@ -1433,7 +1434,7 @@ TEST_F(CoreMethodTest, TheRealTimeAndTheOtherUpdateNeverMixTheirPoses)
   auto & rt_component = node();
   auto & other_component = node();
   TestLocalizer localizer;
-  localizer.initialize(rt_component, "localizer");
+  easynav::testing::initialize(localizer, rt_component, "localizer");
   localizer.gives_rt = pose_at(1.0, 10.0);
   localizer.gives = pose_at(2.0, 20.0);
   constexpr int kUpdates = 2000;

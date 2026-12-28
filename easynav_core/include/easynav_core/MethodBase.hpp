@@ -73,13 +73,6 @@ public:
     crom::Component & component, const std::string & plugin_name,
     NavState & nav_state);
 
-  /// @brief The same, alone (a test): it declares its keys in a navigation state of its own.
-  void initialize(crom::Component & component, const std::string & plugin_name)
-  {
-    NavState own;
-    initialize(component, plugin_name, own);
-  }
-
   /**
    * @brief Hook for the setup of derived classes: parameters, inputs, outputs, and the keys
    * of the navigation state it writes (declare()).

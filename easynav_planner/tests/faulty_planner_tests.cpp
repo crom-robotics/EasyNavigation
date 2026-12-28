@@ -40,6 +40,7 @@
 #include "easynav_common/types/NavState.hpp"
 #include "easynav_planner/fault_injection/FaultyPlanner.hpp"
 #include "easynav_planner/PlannerNode.hpp"
+#include "easynav_common/testing/Initialize.hpp"
 
 using namespace std::chrono_literals;
 using crom::diagnostic_msgs::msg::DiagnosticStatus;
@@ -98,7 +99,7 @@ protected:
     if (hang_time) {parameters.set("plan.hang_time", *hang_time);}
     component_ = std::make_unique<crom::Component>("planner_node", "/", parameters.arguments());
     planner_ = std::make_unique<easynav::FaultyPlanner>();
-    planner_->initialize(*component_, "plan");
+    easynav::testing::initialize(*planner_, *component_, "plan");
     return *planner_;
   }
 
@@ -178,7 +179,7 @@ TEST_F(FaultyPlannerTest, WithoutParametersItIsAPlannerWithoutFault)
 {
   component_ = std::make_unique<crom::Component>("planner_node", "/", Parameters().arguments());
   planner_ = std::make_unique<easynav::FaultyPlanner>();
-  planner_->initialize(*component_, "plan");
+  easynav::testing::initialize(*planner_, *component_, "plan");
   EXPECT_EQ(component_->param("plan.fault", std::string("?")).get(), "none");
   EXPECT_EQ(component_->param("plan.fault_after", std::int64_t{-7}).get(), 0);
   EXPECT_DOUBLE_EQ(component_->param("plan.hang_time", -7.0).get(), 1.0);
@@ -511,7 +512,7 @@ TEST_F(FaultyPlannerTest, InitializingAgainStartsTheCountAgain)
   EXPECT_NO_THROW(update());
   EXPECT_NO_THROW(update());
   EXPECT_THROW(update(), std::runtime_error);
-  planner.initialize(*component_, "plan");
+  easynav::testing::initialize(planner, *component_, "plan");
   EXPECT_NO_THROW(update());
   EXPECT_NO_THROW(update());
   EXPECT_THROW(update(), std::runtime_error);

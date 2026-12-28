@@ -34,6 +34,7 @@
 #include "easynav_core/RecoveryManagerBase.hpp"
 #include "easynav_core/SystemActions.hpp"
 #include "easynav_core/VelocityCommand.hpp"
+#include "easynav_common/testing/Initialize.hpp"
 
 namespace vc = easynav::velocity_command;
 using easynav::NavState;
@@ -158,7 +159,7 @@ protected:
     easynav::set_tf_info(easynav::TFInfo());
     nav_state_.use(state_);
     manager_ = std::make_shared<TestRecoveryManager>();
-    manager_->initialize(node_, "recovery_manager");
+    easynav::testing::initialize(*manager_, node_, "recovery_manager");
   }
 
   void TearDown() override {easynav::set_tf_info(easynav::TFInfo());}
