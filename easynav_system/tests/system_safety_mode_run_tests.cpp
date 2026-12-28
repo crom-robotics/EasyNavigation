@@ -241,22 +241,25 @@ TEST_F(SystemSafetyModeRunTest, TheHeartbeatStopsWhenTheRtCycleStops)
   }
 
   // The real-time loop stops (a controller that blocks it): the heartbeats stop, and who
-  // watches them notices.
+  // watches them notices; then they come back. What holds on any load (CROM design 16.18):
+  // what the watchdog says and the heartbeats' own sequence, never how often a test looked.
   asks.set("test.controller.block_ms", 400);
-  EXPECT_GT(plc.missed_during(700ms), 0);
+  EXPECT_TRUE(until([&] {return !plc.alive();})) << "the watchdog sees none good";
   asks.set("test.controller.block_ms", 0);
-  ASSERT_TRUE(until([&] {(void)plc.alive(); return plc.missed_during(200ms) == 0;}));
+  ASSERT_TRUE(until([&] {return plc.alive();}));
 
   // Deactivated, EasyNav commands nothing: no heartbeat either.
   ASSERT_TRUE(run.ask(crom::Transition::Deactivate));
-  std::this_thread::sleep_for(150ms);
-  (void)plc.alive();
+  EXPECT_TRUE(until([&] {return !plc.alive();})) << "the watchdog sees none good";
   const auto sent = plc.beats.size();
-  EXPECT_GT(plc.missed_during(200ms), 20);
+  const auto last = plc.beats.back().sequence;
+  std::this_thread::sleep_for(200ms);  // Four periods: none of them brings one.
+  (void)plc.alive();
   EXPECT_EQ(plc.beats.size(), sent) << "none while inactive";
   ASSERT_TRUE(run.ask(crom::Transition::Activate));
   ASSERT_TRUE(until([&] {return plc.alive();}));
-  EXPECT_GT(plc.beats.size(), sent);
+  ASSERT_GT(plc.beats.size(), sent);
+  EXPECT_GT(plc.beats.back().sequence, last) << "the sequence goes on";
 
   const auto result = run.end();
   EXPECT_TRUE(result.ok) << result.reason;
