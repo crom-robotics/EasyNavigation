@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -46,7 +47,7 @@ public:
   {
     static std::atomic<int> next {0};
     dir_ = "/dev/shm/easynav-test-" + std::to_string(getpid()) + "-" + std::to_string(next++);
-    std::filesystem::remove_all(dir_);
+    remove_all(dir_);
     setenv("CROM_SHM_DIR", dir_.c_str(), 1);
     setenv("ROS_DOMAIN_ID", "77", 1);
     // No gateway: a test talks to nobody outside
@@ -58,7 +59,7 @@ public:
     unsetenv("CROM_SHM_DIR");
     unsetenv("ROS_DOMAIN_ID");
     unsetenv("CROM_AUTOSTART");
-    std::filesystem::remove_all(dir_);
+    remove_all(dir_);
   }
 
   Domain(const Domain &) = delete;
@@ -67,6 +68,16 @@ public:
   const std::string & dir() const {return dir_;}
 
 private:
+  // Never throws: a file that CROM removes meanwhile (a writer gone, swept) is no failure, and
+  // the directory is removed again until nothing is left.
+  static void remove_all(const std::string & dir)
+  {
+    std::error_code error;
+    for (int i = 0; i < 100 && std::filesystem::exists(dir, error); ++i) {
+      std::filesystem::remove_all(dir, error);
+    }
+  }
+
   std::string dir_;
 };
 
