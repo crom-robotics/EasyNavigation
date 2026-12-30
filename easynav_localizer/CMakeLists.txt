@@ -10,8 +10,7 @@ find_package(easynav_core REQUIRED)
 find_package(easynav_common REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(crom_cpp REQUIRED)
-find_package(crom_nav_msgs REQUIRED)
-find_package(crom_geometry_msgs REQUIRED)
+find_package(crom_ros_interfaces REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
   src/easynav_localizer/LocalizerNode.cpp
@@ -93,7 +92,6 @@ ament_export_dependencies(
   easynav_core
   pluginlib
   crom_cpp
-  crom_nav_msgs
-  crom_geometry_msgs
+  crom_ros_interfaces
 )
 ament_package()

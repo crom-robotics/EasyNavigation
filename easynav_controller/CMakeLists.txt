@@ -10,10 +10,7 @@ find_package(easynav_core REQUIRED)
 find_package(easynav_common REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(crom_cpp REQUIRED)
-find_package(crom_diagnostic_msgs REQUIRED)
-find_package(crom_geometry_msgs REQUIRED)
-find_package(crom_nav_msgs REQUIRED)
-find_package(crom_sensor_msgs REQUIRED)
+find_package(crom_ros_interfaces REQUIRED)
 find_package(easynav_interfaces REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
@@ -104,10 +101,7 @@ ament_export_dependencies(
   easynav_core
   pluginlib
   crom_cpp
-  crom_diagnostic_msgs
-  crom_geometry_msgs
-  crom_nav_msgs
-  crom_sensor_msgs
+  crom_ros_interfaces
   easynav_interfaces
 )
 ament_package()

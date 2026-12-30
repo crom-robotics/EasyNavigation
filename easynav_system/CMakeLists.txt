@@ -16,9 +16,7 @@ find_package(easynav_recovery REQUIRED)
 find_package(easynav_sensors REQUIRED)
 find_package(easynav_interfaces REQUIRED)
 find_package(crom_cpp REQUIRED)
-find_package(crom_geometry_msgs REQUIRED)
-find_package(crom_nav_msgs REQUIRED)
-find_package(crom_std_msgs REQUIRED)
+find_package(crom_ros_interfaces REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
 
@@ -102,9 +100,7 @@ ament_export_dependencies(
   easynav_sensors
   easynav_interfaces
   crom_cpp
-  crom_geometry_msgs
-  crom_nav_msgs
-  crom_std_msgs
+  crom_ros_interfaces
   OpenSSL
 )
 ament_package()

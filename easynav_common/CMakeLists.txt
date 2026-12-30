@@ -8,10 +8,7 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(crom_cpp REQUIRED)
-find_package(crom_builtin_interfaces REQUIRED)
-find_package(crom_diagnostic_msgs REQUIRED)
-find_package(crom_geometry_msgs REQUIRED)
-find_package(crom_std_msgs REQUIRED)
+find_package(crom_ros_interfaces REQUIRED)
 find_package(Eigen3 REQUIRED NO_MODULE)
 
 add_library(${PROJECT_NAME} INTERFACE)
@@ -53,10 +50,7 @@ ament_export_targets(export_${PROJECT_NAME})
 ament_export_dependencies(
   ament_index_cpp
   crom_cpp
-  crom_builtin_interfaces
-  crom_diagnostic_msgs
-  crom_geometry_msgs
-  crom_std_msgs
+  crom_ros_interfaces
   Eigen3
 )
 ament_package()
