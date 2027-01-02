@@ -131,8 +131,9 @@ private:
   std::optional<Diagnostics> diagnostics_;
   bool data_age_reported_ {false};
 
-  // The points of every sensor, in the frame of the robot, for whoever looks: fused from
-  // the point perceptions in the NavState, read in the main cycles.
+  // The points of every sensor, in the frame of the robot at the newest of their stamps (each
+  // taken there from its own, through the odometry), for whoever looks: fused from the point
+  // perceptions in the NavState, read in the main cycles.
   crom::Out<crom::sensor_msgs::msg::PointCloud2> percept_pub_;
   PointPerceptionsReader fused_reader_ {PointPerceptionsReader::by_type()};
 

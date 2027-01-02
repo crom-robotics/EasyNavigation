@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -28,6 +29,7 @@
 #include "crom/sensor_msgs/msg/point_cloud2.hpp"
 #include "crom/std_msgs/msg/string.hpp"
 
+#include "easynav_common/RobotGeometry.hpp"
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
 #include "easynav_common/testing/Domain.hpp"
@@ -62,7 +64,75 @@ pcl::PointCloud<pcl::PointXYZ> line(std::size_t points)
 class PerceptionHandlersTest : public ::testing::Test
 {
 protected:
-  void SetUp() override {easynav::set_tf_info(easynav::TFInfo());}
+  void SetUp() override
+  {
+    easynav::set_tf_info(easynav::TFInfo());
+    easynav::RobotGeometryRegistry::getInstance()->set_geometry(easynav::RobotGeometry{});
+  }
+
+  void TearDown() override
+  {
+    easynav::RobotGeometryRegistry::getInstance()->set_geometry(easynav::RobotGeometry{});
+  }
+
+  // A legged robot, 0.70 x 0.31 x 0.5 m, with a lidar on its back 0.45 m over the floor, and
+  // a handler of that lidar with `parameters`. Gives back what the handler shows after a cloud
+  // of `points` (lidar frame).
+  pcl::PointCloud<pcl::PointXYZ> seen_by_the_lidar(
+    const Parameters & parameters, const std::vector<pcl::PointXYZ> & points,
+    bool with_transform = true)
+  {
+    return seen_by_the_lidar(
+      parameters, points, [&](crom::TfBroadcaster & told) {
+        if (with_transform) {
+          told.send_static(
+            "base_footprint", "lidar", crom::Transform::from_translation(0, 0, 0.45));
+        }
+        return driver_.now();
+      });
+  }
+
+  // The same, with the transforms `tell` tells, for a cloud stamped as it says.
+  pcl::PointCloud<pcl::PointXYZ> seen_by_the_lidar(
+    const Parameters & parameters, const std::vector<pcl::PointXYZ> & points,
+    const std::function<crom::Time(crom::TfBroadcaster &)> & tell)
+  {
+    easynav::RobotGeometryRegistry::getInstance()->set_geometry(
+      easynav::RobotGeometry(0.41, 0.155, 0.5, {{0.37, 0.155}, {0.37, -0.155}, {-0.33, -0.155},
+        {-0.33, 0.155}}));
+    crom::Component node(
+      "sensors_node", "/",
+      Parameters(parameters).set("lidar.topic", "points")
+      .set("lidar.type", "sensor_msgs/msg/PointCloud2").arguments());
+    easynav::PointPerceptionHandler handler;
+    easynav::testing::initialize(handler, node, "lidar");
+    auto clouds = driver_.connect_out<crom::sensor_msgs::msg::PointCloud2>(
+      "points", crom::Options::with_capacity(1024 * 1024));
+    auto told = driver_.tf_broadcaster();
+    const crom::Time stamp = tell(told);
+    pcl::PointCloud<pcl::PointXYZ> cloud;
+    for (const auto & p : points) {
+      cloud.points.push_back(p);
+    }
+    cloud.width = static_cast<std::uint32_t>(points.size());
+    cloud.height = 1;
+    auto msg = easynav::points_to_rosmsg(cloud);
+    msg.header.frame_id = "lidar";
+    msg.header.stamp = easynav::to_stamp(stamp);
+    clouds.set(msg);
+    in_rt_cycles(node, [&](crom::Cycle & cycle) {handler.cycle_rt(cycle);});
+    return std::dynamic_pointer_cast<easynav::PointPerception>(handler.get_perception())->data;
+  }
+
+  // Which of `cloud` the handler left out (NaN).
+  static std::vector<bool> left_out(const pcl::PointCloud<pcl::PointXYZ> & cloud)
+  {
+    std::vector<bool> out;
+    for (const auto & p : cloud.points) {
+      out.push_back(std::isnan(p.x) && std::isnan(p.y) && std::isnan(p.z));
+    }
+    return out;
+  }
 
   easynav::testing::Domain domain_;
   crom::Component driver_ {"driver", "/", Parameters().arguments()};
@@ -612,4 +682,119 @@ TEST_F(PerceptionsTestCase, CustomPerceptionHandlerCanBeRegistered)
   EXPECT_EQ(reader.get<DummyPerception>("dummy1").content, "Again");
   EXPECT_FALSE(reader.get<DummyPerception>("dummy1").valid);
   EXPECT_TRUE(own->valid);
+}
+
+// The points of the lidar on the robot of seen_by_the_lidar(), and what they are over the
+// floor: its back (0.40 m), a leg by its front (0.03 m ahead of it), the floor 0.13 m ahead of
+// it, a wall 2 m away, and what is over the robot (0.75 m).
+const std::vector<pcl::PointXYZ> kAroundTheRobot {
+  {0.1f, 0.0f, -0.05f}, {0.40f, 0.0f, -0.40f}, {0.50f, 0.0f, -0.40f}, {2.0f, 0.0f, -0.2f},
+  {0.0f, 0.0f, 0.30f}};
+
+TEST_F(PerceptionHandlersTest, ASensorThatCropsTheRobotLeavesOutWhatIsOnIt)
+{
+  const auto cloud =
+    seen_by_the_lidar(Parameters().set("lidar.crop_robot", true), kAroundTheRobot);
+  // Left out, not removed: the cloud keeps its order
+  ASSERT_EQ(cloud.size(), kAroundTheRobot.size());
+  EXPECT_EQ(left_out(cloud), (std::vector<bool>{true, true, false, false, false}));
+  EXPECT_FLOAT_EQ(cloud.points[3].x, 2.0f) << "what is kept is as it came";
+}
+
+TEST_F(PerceptionHandlersTest, TheCropMarginWidensWhatIsTheRobot)
+{
+  // 0.15 m: the floor 0.13 m ahead of it is the robot too; over it, up to 0.65 m
+  const auto cloud = seen_by_the_lidar(
+    Parameters().set("lidar.crop_robot", true).set("lidar.crop_margin", 0.15), kAroundTheRobot);
+  EXPECT_EQ(left_out(cloud), (std::vector<bool>{true, true, true, false, false}));
+}
+
+TEST_F(PerceptionHandlersTest, ASensorThatDoesNotCropTheRobotKeepsEverything)
+{
+  const auto cloud = seen_by_the_lidar(Parameters(), kAroundTheRobot);
+  EXPECT_EQ(left_out(cloud), (std::vector<bool>(kAroundTheRobot.size(), false)));
+}
+
+TEST_F(PerceptionHandlersTest, WithoutWhereTheRobotIsNothingIsCroppedAndItIsSaid)
+{
+  easynav::testing::LogCapture log;
+  const auto cloud = seen_by_the_lidar(
+    Parameters().set("lidar.crop_robot", true), kAroundTheRobot, false);
+  EXPECT_EQ(left_out(cloud), (std::vector<bool>(kAroundTheRobot.size(), false)));
+  EXPECT_EQ(log.count({"the robot cannot be cropped"}, "WARN"), 1u);
+}
+
+// A lidar on a mount that slides forward over the robot, 5 m/s: 0.2 m ahead 40 ms after it
+// starts, 1 m ahead at the end. Gives the instant it starts at.
+crom::Time tell_sliding_lidar(crom::TfBroadcaster & told, crom::Time start)
+{
+  for (int i = 0; i <= 10; ++i) {
+    told.send(
+      "base_footprint", "lidar", start + i * 20ms,
+      crom::Transform::from_translation(0.1 * i, 0.0, 0.45));
+  }
+  return start;
+}
+
+TEST_F(PerceptionHandlersTest, TheRobotIsCroppedWhereItWasAtTheStampOfTheCloud)
+{
+  // Stamped when the lidar was 0.2 m ahead: its back is under it (0.3 m), the leg is not
+  // (0.6 m: 0.23 m ahead of the robot). Where the lidar is by now (1 m) nothing is the robot.
+  const auto cloud = seen_by_the_lidar(
+    Parameters().set("lidar.crop_robot", true), kAroundTheRobot,
+    [&](crom::TfBroadcaster & told) {
+      return tell_sliding_lidar(told, driver_.now() - 200ms) + 40ms;
+    });
+  ASSERT_EQ(cloud.size(), kAroundTheRobot.size());
+  EXPECT_EQ(left_out(cloud), (std::vector<bool>{true, false, false, false, false}));
+}
+
+TEST_F(PerceptionHandlersTest, TheRobotIsCroppedWithTheFirstTransformForACloudOfThen)
+{
+  // When it started: the lidar over the robot's centre, the leg 0.03 m ahead of the robot.
+  const auto cloud = seen_by_the_lidar(
+    Parameters().set("lidar.crop_robot", true), kAroundTheRobot,
+    [&](crom::TfBroadcaster & told) {return tell_sliding_lidar(told, driver_.now() - 200ms);});
+  EXPECT_EQ(left_out(cloud), (std::vector<bool>{true, true, false, false, false}));
+}
+
+TEST_F(PerceptionHandlersTest, TheRobotIsCroppedBetweenTwoTransforms)
+{
+  // 30 ms after it started: 0.15 m ahead. The leg, 0.55 m ahead: 0.18 m off the robot.
+  // With 0.2 m of margin it is the robot there; where the lidar was 40 ms later, it is not.
+  const Parameters wide = Parameters().set("lidar.crop_robot", true).set("lidar.crop_margin", 0.2);
+  auto cloud = seen_by_the_lidar(
+    wide, kAroundTheRobot, [&](crom::TfBroadcaster & told) {
+      return tell_sliding_lidar(told, driver_.now() - 200ms) + 30ms;
+    });
+  EXPECT_TRUE(left_out(cloud)[1]);
+  cloud = seen_by_the_lidar(
+    wide, kAroundTheRobot, [&](crom::TfBroadcaster & told) {
+      return tell_sliding_lidar(told, driver_.now() - 200ms) + 70ms;
+    });
+  EXPECT_FALSE(left_out(cloud)[1]);
+}
+
+TEST_F(PerceptionHandlersTest, ACloudOfBeforeTheTransformsIsNotCroppedWithTheLatest)
+{
+  // Nothing says where the lidar was then: nothing is cropped.
+  const auto cloud = seen_by_the_lidar(
+    Parameters().set("lidar.crop_robot", true), kAroundTheRobot,
+    [&](crom::TfBroadcaster & told) {
+      return tell_sliding_lidar(told, driver_.now() - 200ms) - 100ms;
+    });
+  EXPECT_EQ(left_out(cloud), (std::vector<bool>(kAroundTheRobot.size(), false)));
+}
+
+TEST_F(PerceptionHandlersTest, ACropMarginThatIsNotADistanceIsRefused)
+{
+  for (const double margin : {-0.1, std::nan("")}) {
+    crom::Component node(
+      "sensors_node", "/",
+      Parameters().set("lidar.topic", "points").set("lidar.type", "sensor_msgs/msg/PointCloud2")
+      .set("lidar.crop_margin", margin).arguments());
+    easynav::PointPerceptionHandler handler;
+    EXPECT_THROW(easynav::testing::initialize(handler, node, "lidar"), std::runtime_error)
+      << margin;
+  }
 }

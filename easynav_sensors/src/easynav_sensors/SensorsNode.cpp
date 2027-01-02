@@ -425,9 +425,19 @@ SensorsNode::cycle(crom::Cycle & cycle)
     return;
   }
 
+  // Where what each sensor saw at its stamp is at the instant of the newest of them.
+  crom::Time newest;
+  for (const auto & perception : points_perceptions) {
+    if (perception && perception->valid && !perception->data.empty() &&
+      perception->stamp > newest)
+    {
+      newest = perception->stamp;
+    }
+  }
   PointPerceptionsOpsView fused_view(points_perceptions);
-  const std::string robot_footprint_frame = get_tf_info().robot_footprint_frame;
-  fused_view.fuse(tf_, robot_footprint_frame);
+  const auto & tf_info = get_tf_info();
+  const std::string & robot_footprint_frame = tf_info.robot_footprint_frame;
+  fused_view.fuse_at(tf_, robot_footprint_frame, newest, tf_info.odom_frame);
 
   auto fused_points = fused_view.as_points();
   // Skip empty point clouds
@@ -437,8 +447,7 @@ SensorsNode::cycle(crom::Cycle & cycle)
 
   auto msg = points_to_rosmsg(fused_points);
   msg.header.frame_id = robot_footprint_frame;
-  const auto & percs = fused_view.get_perceptions();
-  msg.header.stamp = to_stamp(!percs.empty() && percs[0] ? percs[0]->stamp : cycle.now());
+  msg.header.stamp = to_stamp(newest != crom::Time() ? newest : cycle.now());
 
   try {
     percept_pub_.set(msg);

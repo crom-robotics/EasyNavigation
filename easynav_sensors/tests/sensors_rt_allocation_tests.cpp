@@ -55,6 +55,10 @@ namespace
 const std::string kRobot {"robot_one/base_footprint"};  // NOLINT(runtime/string)
 const std::string kLaser {"robot_one/laser_front_link"};  // NOLINT(runtime/string)
 const std::string kCamera {"robot_one/camera_optical_frame"};  // NOLINT(runtime/string)
+const std::string kOdom {"robot_one/odom"};  // NOLINT(runtime/string)
+// When the clouds were taken, and when they are used: the robot moved meanwhile.
+const crom::Time kTaken = crom::Time() + 10s;
+const crom::Time kUsed = kTaken + 200ms;
 
 Cloud random_cloud(std::mt19937 & random, std::size_t points)
 {
@@ -75,7 +79,7 @@ std::shared_ptr<PointPerception> perception(const std::string & frame, const Clo
 {
   auto made = std::make_shared<PointPerception>();
   made->frame_id = frame;
-  made->stamp = crom::Time() + 10s;
+  made->stamp = kTaken;
   made->valid = true;
   made->data = cloud;
   return made;
@@ -109,6 +113,12 @@ protected:
     easynav::set_tf_info(frames);
     ASSERT_TRUE(tf_.set_static(kRobot, kLaser, crom::Transform::from_translation(0.1, 0.0, 0.3)));
     ASSERT_TRUE(tf_.set_static(kRobot, kCamera, crom::Transform::from_translation(0.0, 0.2, 1.0)));
+    // It advances and turns, 50 Hz, from a while before the clouds to a while after.
+    for (int i = -10; i <= 20; ++i) {
+      ASSERT_TRUE(
+        tf_.set(
+          kOdom, kRobot, kTaken + i * 20ms, crom::Transform::from_xy_yaw(0.01 * i, 0.0, 0.02 * i)));
+    }
   }
 
   void TearDown() override {easynav::set_tf_info(easynav::TFInfo());}
@@ -118,8 +128,8 @@ protected:
     PointPerceptionsOpsView & view, const std::vector<double> & min,
     const std::vector<double> & max)
   {
-    view.downsample(0.1).fuse(tf_, kRobot).filter(min, max, false).fuse(tf_, kCamera)
-    .downsample(0.2).filter(min, max);
+    view.downsample(0.1).fuse_at(tf_, kRobot, kUsed, kOdom).filter(min, max, false)
+    .fuse(tf_, kCamera).downsample(0.2).filter(min, max);
   }
 
   easynav::testing::Domain domain_;
@@ -160,6 +170,33 @@ TEST_F(SensorsRtAllocationTest, AKeptViewAllocatesNothingOnceWarmAndGrowsOnce)
   EXPECT_GT(looking({&large}, 1), 0u) << "more points, and one sensor more";
   EXPECT_EQ(looking({&small, &large, &large}, 100), 0u)
     << "it grew once, and keeps it when there are fewer";
+}
+
+TEST_F(SensorsRtAllocationTest, LeavingOutWhatCannotBePlacedAllocatesNothingOnceWarm)
+{
+  // One sensor whose frame nobody told of, another from before the odometry started.
+  auto too_old = perception(kLaser, random_cloud(random_, 300));
+  too_old->stamp = kTaken - 5s;
+  const PointPerceptions perceptions {
+    perception(kLaser, random_cloud(random_, 300)),
+    perception("robot_one/a_frame_nobody_told_of", random_cloud(random_, 200)), too_old};
+  PointPerceptionsOpsView view;
+  Cloud out;
+  auto looking = [&](int times) {
+      return allocations_of(
+        [&] {
+          for (int i = 0; i < times; ++i) {
+            view.look_at(perceptions).fuse_at(tf_, kRobot, kUsed, kOdom).as_points(out);
+            ASSERT_FALSE(view.all_placed());
+            ASSERT_EQ(out.size(), 300u);
+            view.look_at(perceptions).fuse(tf_, kOdom).as_points(out);
+            ASSERT_FALSE(view.all_placed());
+            ASSERT_EQ(out.size(), 300u);
+          }
+        });
+    };
+  looking(3);
+  EXPECT_EQ(looking(100), 0u);
 }
 
 TEST_F(SensorsRtAllocationTest, AKeptViewGivesWhatANewOneDoes)

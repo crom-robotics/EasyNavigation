@@ -68,8 +68,14 @@ inflation, planners, recovery...). Plugins read it with
 |---|---|---:|---|
 | `robot_geometry.radius` | `double` | `0.3` (or from `footprint`) | Circumscribed radius: smallest circle containing the robot (m). |
 | `robot_geometry.inscribed_radius` | `double` | `radius` (or from `footprint`) | Largest circle inside the robot (m). |
-| `robot_geometry.height` | `double` | `0.5` | Top of the robot, above the robot frame (m). |
+| `robot_geometry.height` | `double` | `0.5` | Top of the robot above the floor (m): z in `robot_footprint_frame`, on the floor under the robot and level. |
 | `robot_geometry.footprint` | `double[]` | `[]` | The robot's polygon, `[x1, y1, x2, y2, ...]` in the robot frame (3 or more vertices, in order around it). Empty: a circle of `radius`. |
+
+Every height of EasyNav is measured over the floor, in `robot_footprint_frame`: a robot frame
+high above the floor (a legged robot's body) or a map frame whose z = 0 is not the floor do not
+move them. What can hit a ground robot is the band from a component's `min_height` (the floor and
+its noise below it) to `height` plus 0.05 m (`easynav::obstacle_band()`); above it, what the robot
+passes under. A `min_height` that leaves the band empty is refused.
 
 Without a footprint the robot is a circle. With one, the radii not configured follow from it (the
 farthest vertex, and the nearest side to the robot frame). Components that only know radii (costmap

@@ -96,6 +96,12 @@ protected:
            .set("laser1.topic", "scan").set("laser1.type", "sensor_msgs/msg/LaserScan");
   }
 
+  // The robot stands still: the odometry says so at every instant.
+  static void tell_robot_still(crom::TfBroadcaster & told)
+  {
+    told.send_static("odom", "base_footprint", crom::Transform::from_translation(0, 0, 0));
+  }
+
   // One real-time cycle of the node; the time of that cycle.
   crom::Time cycle_rt(SensorsNode & node)
   {
@@ -745,6 +751,7 @@ TEST_F(SensorsNodeTest, ThePointsOfEverySensorArePublishedWhileSomebodyLooks)
   const crom::Time taken = driver_.now();
   // The laser is ahead of the robot.
   told.send_static("base_footprint", "laser", crom::Transform::from_translation(0.5, 0.0, 0.2));
+  tell_robot_still(told);
   scans.set(scan_at(taken, 4));
   cycle_rt(node);
 
@@ -781,6 +788,71 @@ TEST_F(SensorsNodeTest, ThePointsOfEverySensorArePublishedWhileSomebodyLooks)
   EXPECT_EQ(perceptions.get()->width, 3u);
   // The perceptions in the NavState are as they were: fusing changes nothing of them.
   EXPECT_EQ(seen(node).get<PointPerception>("laser1").data.size(), 4u);
+  EXPECT_FLOAT_EQ(seen(node).get<PointPerception>("laser1").data.points[0].x, 1.0f);
+}
+
+TEST_F(SensorsNodeTest, ThePointsPublishedAreWhereTheRobotIsAtTheNewestStamp)
+{
+  SensorsNode node(
+    with_laser().set("sensors", std::vector<std::string>{"laser1", "laser2"})
+    .set("laser2.topic", "scan2").set("laser2.type", "sensor_msgs/msg/LaserScan")
+    .set("forget_time", 10.0).arguments());
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Configure));
+  ASSERT_TRUE(easynav::make_transition(node, crom::Transition::Activate));
+  auto scans = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan");
+  auto scans2 = driver_.connect_out<crom::sensor_msgs::msg::LaserScan>("scan2");
+  auto told = driver_.tf_broadcaster();
+  crom::Component viewer("viewer", "/", Parameters().arguments());
+  auto perceptions = viewer.connect_in<crom::sensor_msgs::msg::PointCloud2>(
+    "sensors_node/perceptions", crom::Options::with_capacity(8 * 1024 * 1024));
+  const auto published = [&] {
+      in_cycles(node, [&](crom::Cycle & cycle) {node.cycle(cycle);}, 2);
+      pcl::PointCloud<pcl::PointXYZ> points;
+      if (const auto * cloud = perceptions.get()) {easynav::convert(*cloud, points);}
+      return points;
+    };
+
+  // The laser is half a metre ahead of a robot that advances half a metre in 100 ms.
+  const crom::Time taken = driver_.now() - 1s;
+  told.send_static("base_footprint", "laser", crom::Transform::from_translation(0.5, 0.0, 0.2));
+  told.send("odom", "base_footprint", taken, crom::Transform::from_translation(0.0, 0, 0));
+  told.send("odom", "base_footprint", taken + 100ms, crom::Transform::from_translation(0.5, 0, 0));
+
+  // One sensor: its points as it saw them, at its stamp.
+  scans.set(scan_at(taken, 4));
+  cycle_rt(node);
+  auto points = published();
+  ASSERT_EQ(points.size(), 4u);
+  EXPECT_NEAR(points[0].x, 1.5f, 1e-5);
+  EXPECT_EQ(easynav::to_time(perceptions.get()->header.stamp), taken);
+
+  // The other one sees the same 100 ms later, half a metre further: the cloud is of then, and
+  // what the first saw is half a metre closer to the robot.
+  scans2.set(scan_at(taken + 100ms, 3));
+  cycle_rt(node);
+  points = published();
+  ASSERT_EQ(points.size(), 4u + 3u);
+  EXPECT_EQ(easynav::to_time(perceptions.get()->header.stamp), taken + 100ms);
+  EXPECT_NEAR(points[0].x, 1.0f, 1e-5);
+  EXPECT_NEAR(points[0].z, 0.2f, 1e-5);
+  EXPECT_NEAR(points[4].x, 1.5f, 1e-5);
+
+  // A scan from beyond the odometry: nothing says where the robot is then, nothing is told.
+  scans2.set(scan_at(taken + 500ms, 3));
+  cycle_rt(node);
+  points = published();
+  EXPECT_EQ(easynav::to_time(perceptions.get()->header.stamp), taken + 100ms) << "the one before";
+
+  // The odometry of then arrives (the robot went back to where it started): all of it again.
+  told.send("odom", "base_footprint", taken + 500ms, crom::Transform::from_translation(0, 0, 0));
+  cycle_rt(node);
+  points = published();
+  ASSERT_EQ(points.size(), 4u + 3u);
+  EXPECT_EQ(easynav::to_time(perceptions.get()->header.stamp), taken + 500ms);
+  EXPECT_NEAR(points[0].x, 1.5f, 1e-5);
+  EXPECT_NEAR(points[4].x, 1.5f, 1e-5);
+  // The perceptions in the NavState are as they were, each with its stamp.
+  EXPECT_EQ(seen(node).get<PointPerception>("laser1").stamp, taken);
   EXPECT_FLOAT_EQ(seen(node).get<PointPerception>("laser1").data.points[0].x, 1.0f);
 }
 
@@ -1214,6 +1286,7 @@ TEST_F(SensorsNodeTestCase, per_sensor_handler_mixed_types_same_group)
   for (const char * frame : {"base_link", "base_laser", "base_lidar3d"}) {
     told.send_static("base_footprint", frame, crom::Transform::from_translation(0.0, 0.0, 0.0));
   }
+  tell_robot_still(told);
   // Somebody looks at the points of every sensor together.
   crom::Component viewer("viewer", "/", Parameters().arguments());
   auto fused = viewer.connect_in<crom::sensor_msgs::msg::PointCloud2>(

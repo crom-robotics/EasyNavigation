@@ -56,16 +56,18 @@ def main():
             last_print = now
             print(f'[{now:6.1f}] odom {seen["odom"]} filtered {seen["filtered"]} cmds {seen["cmd"]} '
                   f'max_v {seen["max_v"]:.2f}', flush=True)
-        if sent_at is not None and seen['odom'] is not None:
-            d = math.dist(seen['odom'], GOAL)
+        # The goal is in the map: judged with the pose EasyNav localizes, not with the
+        # odometry, which is in its own frame and drifts.
+        if sent_at is not None and seen['filtered'] is not None:
+            d = math.dist(seen['filtered'], GOAL)
             if d < 0.25 and arrived_at is None:
                 arrived_at = now
-                print(f'[{now:6.1f}] ARRIVED: odom {seen["odom"]} at {d:.2f} m of the goal, '
+                print(f'[{now:6.1f}] ARRIVED: pose {seen["filtered"]} at {d:.2f} m of the goal, '
                       f'{now - sent_at:.1f} s after the goal', flush=True)
             if arrived_at is not None and now - arrived_at > 3.0:
                 break
     final = seen['odom']
-    d = math.dist(final, GOAL) if final else float('nan')
+    d = math.dist(seen['filtered'], GOAL) if seen['filtered'] else float('nan')
     print(f'RESULT arrived={arrived_at is not None} final_odom={final} '
           f'final_filtered={seen["filtered"]} distance={d:.2f} cmds={seen["cmd"]} '
           f'max_v={seen["max_v"]:.2f}', flush=True)

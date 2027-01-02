@@ -13,6 +13,7 @@
 // limitations under the License.
 
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -718,8 +719,8 @@ TEST(PerceptionsOpsViewTests, CollapseEager_NonOwningView_Ignored)
   EXPECT_FLOAT_EQ(perception->data[1].z, 1.3f);
 }
 
-// fuse(exact_time): a stamp slightly ahead of the latest TF is extrapolated by crom::Tf;
-// without exact time, the latest TF is used whatever the perception stamp.
+// fuse(): the transform at the stamp of each perception, never the latest; a stamp slightly
+// ahead of the latest TF is extrapolated by crom::Tf.
 class FuseExactTimeTest : public ::testing::Test
 {
 protected:
@@ -769,7 +770,7 @@ TEST_F(FuseExactTimeTest, InsideHistoryUsesExactTime)
   auto p = perception_at(0.51);
   easynav::PointPerceptionsOpsView view(p);
   crom::Time stamp;
-  view.fuse(tf_, "ext_odom", stamp, true);
+  view.fuse(tf_, "ext_odom", stamp);
   const auto cloud = view.as_points();
   ASSERT_EQ(cloud.size(), 1u);
   EXPECT_NEAR(cloud[0].x, 0.51, 1e-5);
@@ -783,7 +784,7 @@ TEST_F(FuseExactTimeTest, SlightlyAheadIsExtrapolated)
     auto p = perception_at(1.0 + ahead);
     easynav::PointPerceptionsOpsView view(p);
     crom::Time stamp;
-    view.fuse(tf_, "ext_odom", stamp, true);
+    view.fuse(tf_, "ext_odom", stamp);
     const auto cloud = view.as_points();
     ASSERT_EQ(cloud.size(), 1u);
     EXPECT_NEAR(cloud[0].x, 1.0 + ahead, 1e-5);  // Not the stale 1.0.
@@ -791,16 +792,43 @@ TEST_F(FuseExactTimeTest, SlightlyAheadIsExtrapolated)
   }
 }
 
-TEST_F(FuseExactTimeTest, NotExactTimeUsesLatestTF)
+TEST_F(FuseExactTimeTest, StampAheadOfWhatIsKnownIsNeverPlacedWithTheLatest)
 {
+  // Half a second ahead of the latest transform: left out, not placed where the latest says.
   auto p = perception_at(1.5);
   easynav::PointPerceptionsOpsView view(p);
   crom::Time stamp;
-  view.fuse(tf_, "ext_odom", stamp, false);
-  const auto cloud = view.as_points();
-  ASSERT_EQ(cloud.size(), 1u);
-  EXPECT_NEAR(cloud[0].x, 1.0, 1e-5);
-  EXPECT_EQ(stamp, at(1.0));
+  view.fuse(tf_, "ext_odom", stamp);
+  EXPECT_TRUE(view.as_points().empty());
+  EXPECT_FALSE(view.all_placed());
+  EXPECT_EQ(stamp, crom::Time());
+}
+
+TEST_F(FuseExactTimeTest, OldStampUsesItsTransformAlthoughLaterOnesExist)
+{
+  for (double offset : {0.0, 0.02, 0.25, 0.99, 1.0}) {
+    SCOPED_TRACE(offset);
+    auto p = perception_at(offset);
+    easynav::PointPerceptionsOpsView view(p);
+    crom::Time stamp;
+    const auto cloud = view.fuse(tf_, "ext_odom", stamp).as_points();
+    ASSERT_EQ(cloud.size(), 1u);
+    EXPECT_NEAR(cloud[0].x, offset, 1e-5);  // Not 1.0, the latest.
+    EXPECT_EQ(stamp, at(offset));
+    EXPECT_TRUE(view.all_placed());
+  }
+}
+
+TEST_F(FuseExactTimeTest, StampOutIsOnlyRaised)
+{
+  auto p = perception_at(0.5);
+  easynav::PointPerceptionsOpsView view(p);
+  crom::Time stamp = at(0.9);
+  view.fuse(tf_, "ext_odom", stamp);
+  EXPECT_EQ(stamp, at(0.9));
+  stamp = at(0.1);
+  view.fuse(tf_, "ext_odom", stamp);
+  EXPECT_EQ(stamp, at(0.5));
 }
 
 // A perception whose transform fails in fuse() is left out: its points are not in the target
@@ -834,7 +862,8 @@ TEST_F(FuseWithoutTfTest, MixedKeepsOnlyTransformed)
   easynav::PointPerceptionsOpsView view(perceptions);
   const auto cloud = view.fuse(tf_, "ext_odom").as_points();
   ASSERT_EQ(cloud.size(), 1u);
-  EXPECT_NEAR(cloud[0].x, 1.0, 1e-5);  // ext_sensor's latest TF: x = 1.0
+  EXPECT_NEAR(cloud[0].x, 0.5, 1e-5);  // ext_sensor's TF at its stamp: x = 0.5
+  EXPECT_FALSE(view.all_placed());
 }
 
 TEST_F(FuseWithoutTfTest, AlreadyInTargetFrameKeptAsIs)
@@ -876,7 +905,7 @@ TEST_F(FuseWithoutTfTest, DoubleFuseLikeNavMapObstacleFilter)
     .fuse(tf_, "ext_odom")
     .as_points();
   ASSERT_EQ(cloud.size(), 1u);
-  EXPECT_NEAR(cloud[0].x, 1.2, 1e-5);
+  EXPECT_NEAR(cloud[0].x, 0.7, 1e-5);  // 0.2 in the sensor, which was at 0.5 at the stamp
 }
 
 TEST_F(FuseWithoutTfTest, LaterFuseRecovers)
@@ -884,6 +913,7 @@ TEST_F(FuseWithoutTfTest, LaterFuseRecovers)
   auto p = in_frame("ext_late", 0.5, 0.3f);
   easynav::PointPerceptionsOpsView view(p);
   EXPECT_TRUE(view.fuse(tf_, "ext_odom").as_points().empty());
+  EXPECT_FALSE(view.all_placed());
 
   ASSERT_TRUE(
     tf_.set_static("ext_odom", "ext_late", crom::Transform::from_translation(2.0, 0.0, 0.0)));
@@ -891,6 +921,7 @@ TEST_F(FuseWithoutTfTest, LaterFuseRecovers)
   const auto cloud = view.fuse(tf_, "ext_odom").as_points();
   ASSERT_EQ(cloud.size(), 1u);
   EXPECT_NEAR(cloud[0].x, 2.3, 1e-5);
+  EXPECT_TRUE(view.all_placed());
 }
 
 TEST_F(FuseWithoutTfTest, TooFarAheadIsLeftOut)
@@ -900,8 +931,9 @@ TEST_F(FuseWithoutTfTest, TooFarAheadIsLeftOut)
     SCOPED_TRACE(ahead);
     auto p = perception_at(1.0 + ahead);
     easynav::PointPerceptionsOpsView view(p);
-    view.fuse(tf_, "ext_odom", true);
+    view.fuse(tf_, "ext_odom");
     EXPECT_TRUE(view.as_points().empty());
+    EXPECT_FALSE(view.all_placed());
   }
 }
 
@@ -912,7 +944,7 @@ TEST_F(FuseWithoutTfTest, MixedAheadKeepsOnlyUsable)
   easynav::PointPerceptions perceptions {ok, late};
   easynav::PointPerceptionsOpsView view(perceptions);
   crom::Time stamp;
-  const auto cloud = view.fuse(tf_, "ext_odom", stamp, true).as_points();
+  const auto cloud = view.fuse(tf_, "ext_odom", stamp).as_points();
   ASSERT_EQ(cloud.size(), 1u);
   EXPECT_NEAR(cloud[0].x, 1.02, 1e-5);
   EXPECT_EQ(stamp, at(1.02));
@@ -930,6 +962,307 @@ TEST_F(FuseWithoutTfTest, AddAfterFuseKeepsItsPoints)
   const auto cloud = view.as_points();
   ASSERT_EQ(cloud.size(), 1u);
   EXPECT_FLOAT_EQ(cloud[0].x, 4.0f);
+}
+
+// The robot moves between the stamp of the points and the instant they are used at.
+class FuseMovingRobotTest : public ::testing::Test
+{
+protected:
+  static constexpr double kMount = 0.2;  // mv_base -> mv_sensor, along x.
+
+  void SetUp() override
+  {
+    // mv_odom -> mv_base, 50 Hz: 1 m/s along x for a second, then a quarter turn in another.
+    for (int i = 0; i <= 100; ++i) {
+      const double t = i * 0.02;
+      const double x = std::min(t, 1.0);
+      const double yaw = t > 1.0 ? (t - 1.0) * M_PI / 2.0 : 0.0;
+      ASSERT_TRUE(tf_.set("mv_odom", "mv_base", at(t), crom::Transform::from_xy_yaw(x, 0.0, yaw)));
+    }
+    ASSERT_TRUE(
+      tf_.set_static("mv_base", "mv_sensor", crom::Transform::from_translation(kMount, 0, 0)));
+  }
+
+  crom::Time at(double offset) const
+  {
+    return crom::Time() + crom::Duration::from_seconds(t0_ + offset);
+  }
+
+  // What mv_sensor sees at `offset` (in the first second) of the point (x, y) of mv_odom.
+  std::shared_ptr<easynav::PointPerception> seen_at(double offset, double x, double y) const
+  {
+    auto p = std::make_shared<easynav::PointPerception>();
+    p->valid = true;
+    p->frame_id = "mv_sensor";
+    p->stamp = at(offset);
+    p->data.emplace_back(
+      static_cast<float>(x - offset - kMount), static_cast<float>(y), 0.0f);
+    return p;
+  }
+
+  TfTestContext tf_ctx_;
+  crom::Tf & tf_ {tf_ctx_.tf};
+  const double t0_ {800.0};
+};
+
+TEST_F(FuseMovingRobotTest, FuseUsesTheTransformOfTheStamp)
+{
+  // The robot went on and turned since: the point is where it was seen, not elsewhere.
+  for (double offset : {0.0, 0.2, 0.5, 1.0}) {
+    SCOPED_TRACE(offset);
+    easynav::PointPerceptions perceptions {seen_at(offset, 3.0, 0.5)};
+    easynav::PointPerceptionsOpsView view(perceptions);
+    crom::Time stamp;
+    const auto cloud = view.fuse(tf_, "mv_odom", stamp).as_points();
+    ASSERT_EQ(cloud.size(), 1u);
+    EXPECT_NEAR(cloud[0].x, 3.0, 1e-5);
+    EXPECT_NEAR(cloud[0].y, 0.5, 1e-5);
+    EXPECT_EQ(stamp, at(offset));
+    EXPECT_TRUE(view.all_placed());
+  }
+}
+
+TEST_F(FuseMovingRobotTest, FuseToTheRobotIsWhereItWasThen)
+{
+  easynav::PointPerceptions perceptions {seen_at(0.2, 3.0, 0.0)};
+  easynav::PointPerceptionsOpsView view(perceptions);
+  const auto cloud = view.fuse(tf_, "mv_base").as_points();
+  ASSERT_EQ(cloud.size(), 1u);
+  EXPECT_NEAR(cloud[0].x, 2.8, 1e-5);  // As seen: fuse() does not move it.
+}
+
+TEST_F(FuseMovingRobotTest, FuseAtFollowsTheRobotAsItAdvances)
+{
+  // Seen once, 2.8 m ahead: it gets closer as the robot goes on, with no new cloud.
+  easynav::PointPerceptions perceptions {seen_at(0.2, 3.0, 0.0)};
+  easynav::PointPerceptionsOpsView view;
+  for (double when : {0.2, 0.3, 0.5, 0.8, 1.0}) {
+    SCOPED_TRACE(when);
+    pcl::PointCloud<pcl::PointXYZ> cloud;
+    view.look_at(perceptions).fuse_at(tf_, "mv_base", at(when), "mv_odom").as_points(cloud);
+    ASSERT_EQ(cloud.size(), 1u);
+    EXPECT_NEAR(cloud[0].x, 3.0 - when, 1e-5);
+    EXPECT_NEAR(cloud[0].y, 0.0, 1e-5);
+    EXPECT_TRUE(view.all_placed());
+  }
+}
+
+TEST_F(FuseMovingRobotTest, FuseAtAnEarlierInstantToo)
+{
+  easynav::PointPerceptions perceptions {seen_at(0.8, 3.0, 0.0)};
+  easynav::PointPerceptionsOpsView view(perceptions);
+  const auto cloud = view.fuse_at(tf_, "mv_base", at(0.1), "mv_odom").as_points();
+  ASSERT_EQ(cloud.size(), 1u);
+  EXPECT_NEAR(cloud[0].x, 2.9, 1e-5);
+}
+
+TEST_F(FuseMovingRobotTest, FuseAtFollowsTheRobotAsItTurns)
+{
+  // The robot is at (1, 0); the point, 2 m ahead of it before it turns.
+  easynav::PointPerceptions perceptions {seen_at(0.5, 3.0, 0.0)};
+  easynav::PointPerceptionsOpsView view;
+  for (double when : {1.0, 1.5, 2.0}) {
+    SCOPED_TRACE(when);
+    const double yaw = (when - 1.0) * M_PI / 2.0;
+    pcl::PointCloud<pcl::PointXYZ> cloud;
+    view.look_at(perceptions).fuse_at(tf_, "mv_base", at(when), "mv_odom").as_points(cloud);
+    ASSERT_EQ(cloud.size(), 1u);
+    EXPECT_NEAR(cloud[0].x, 2.0 * std::cos(yaw), 1e-5);
+    EXPECT_NEAR(cloud[0].y, -2.0 * std::sin(yaw), 1e-5);
+  }
+}
+
+TEST_F(FuseMovingRobotTest, FuseAtMovesWhatIsAlreadyInTheTargetFrame)
+{
+  auto in_base = std::make_shared<easynav::PointPerception>();
+  in_base->valid = true;
+  in_base->frame_id = "mv_base";
+  in_base->stamp = at(0.2);
+  in_base->data.emplace_back(2.8f, 0.0f, 0.0f);
+  easynav::PointPerceptions perceptions {in_base};
+  easynav::PointPerceptionsOpsView view(perceptions);
+  crom::Time stamp;
+  auto cloud = view.fuse_at(tf_, "mv_base", at(0.8), "mv_odom", stamp).as_points();
+  ASSERT_EQ(cloud.size(), 1u);
+  EXPECT_NEAR(cloud[0].x, 2.2, 1e-5);
+  EXPECT_EQ(stamp, at(0.2));
+  // At its own stamp it is where it was; and fuse() leaves it as it is.
+  cloud = view.fuse_at(tf_, "mv_base", at(0.2), "mv_odom").as_points();
+  ASSERT_EQ(cloud.size(), 1u);
+  EXPECT_NEAR(cloud[0].x, 2.8, 1e-5);
+  cloud = view.fuse(tf_, "mv_base").as_points();
+  ASSERT_EQ(cloud.size(), 1u);
+  EXPECT_FLOAT_EQ(cloud[0].x, 2.8f);
+}
+
+TEST_F(FuseMovingRobotTest, FuseAtToTheFixedFrameIsFuse)
+{
+  // The fixed frame does not move: the instant asked changes nothing, even one never told.
+  auto in_odom = std::make_shared<easynav::PointPerception>();
+  in_odom->valid = true;
+  in_odom->frame_id = "mv_odom";
+  in_odom->stamp = at(0.2);
+  in_odom->data.emplace_back(7.0f, 1.0f, 0.0f);
+  easynav::PointPerceptions perceptions {seen_at(0.2, 3.0, 0.0), in_odom};
+  easynav::PointPerceptionsOpsView view(perceptions);
+  const auto cloud = view.fuse_at(tf_, "mv_odom", at(50.0), "mv_odom").as_points();
+  ASSERT_EQ(cloud.size(), 2u);
+  EXPECT_NEAR(cloud[0].x, 3.0, 1e-5);
+  EXPECT_FLOAT_EQ(cloud[1].x, 7.0f);
+  EXPECT_FLOAT_EQ(cloud[1].y, 1.0f);
+  EXPECT_TRUE(view.all_placed());
+}
+
+TEST_F(FuseMovingRobotTest, EachPerceptionUsesItsOwnStamp)
+{
+  // Two sensors saw the same point at different instants: it is one point.
+  auto early = seen_at(0.2, 3.0, 0.4);
+  auto late = seen_at(0.6, 3.0, 0.4);
+  easynav::PointPerceptions perceptions {early, late};
+  easynav::PointPerceptionsOpsView view(perceptions);
+  crom::Time stamp;
+  auto cloud = view.fuse(tf_, "mv_odom", stamp).as_points();
+  ASSERT_EQ(cloud.size(), 2u);
+  for (const auto & p : cloud) {
+    EXPECT_NEAR(p.x, 3.0, 1e-5);
+    EXPECT_NEAR(p.y, 0.4, 1e-5);
+  }
+  EXPECT_EQ(stamp, at(0.6));
+
+  crom::Time stamp_at;
+  cloud = view.fuse_at(tf_, "mv_base", at(0.8), "mv_odom", stamp_at).as_points();
+  ASSERT_EQ(cloud.size(), 2u);
+  for (const auto & p : cloud) {
+    EXPECT_NEAR(p.x, 2.2, 1e-5);
+    EXPECT_NEAR(p.y, 0.4, 1e-5);
+  }
+  EXPECT_EQ(stamp_at, at(0.6));
+
+  // As seen, each from where the robot was: 2.8 and 2.4 ahead.
+  cloud = view.fuse(tf_, "mv_base").as_points();
+  ASSERT_EQ(cloud.size(), 2u);
+  EXPECT_NEAR(cloud[0].x, 2.8, 1e-5);
+  EXPECT_NEAR(cloud[1].x, 2.4, 1e-5);
+}
+
+TEST_F(FuseMovingRobotTest, NoTransformAtTheStampIsLeftOut)
+{
+  // Before the first transform told: nothing says where the robot was.
+  auto too_old = seen_at(-1.0, 3.0, 0.0);
+  auto good = seen_at(0.4, 3.0, 0.0);
+  easynav::PointPerceptions perceptions {too_old, good};
+  easynav::PointPerceptionsOpsView view(perceptions);
+
+  crom::Time stamp;
+  auto cloud = view.fuse(tf_, "mv_odom", stamp).as_points();
+  ASSERT_EQ(cloud.size(), 1u);
+  EXPECT_NEAR(cloud[0].x, 3.0, 1e-5);
+  EXPECT_FALSE(view.all_placed());
+  EXPECT_EQ(stamp, at(0.4));  // Only of what was placed.
+
+  cloud = view.fuse_at(tf_, "mv_base", at(0.8), "mv_odom").as_points();
+  ASSERT_EQ(cloud.size(), 1u);
+  EXPECT_NEAR(cloud[0].x, 2.2, 1e-5);
+  EXPECT_FALSE(view.all_placed());
+
+  // Filters leave it out too, lazy and eager.
+  cloud = view.filter({-10.0, NAN, NAN}, {10.0, NAN, NAN}).as_points();
+  EXPECT_EQ(cloud.size(), 1u);
+  cloud = view.filter({-10.0, NAN, NAN}, {10.0, NAN, NAN}, false).as_points();
+  EXPECT_EQ(cloud.size(), 1u);
+}
+
+TEST_F(FuseMovingRobotTest, NoTransformAtTheInstantAskedLeavesAllOut)
+{
+  easynav::PointPerceptions perceptions {seen_at(0.2, 3.0, 0.0), seen_at(0.6, 3.0, 0.0)};
+  easynav::PointPerceptionsOpsView view(perceptions);
+  // Further ahead of the odometry than crom::Tf goes on, and before it started.
+  for (double when : {2.2, 7.0, -0.5}) {
+    SCOPED_TRACE(when);
+    crom::Time stamp;
+    EXPECT_TRUE(view.fuse_at(tf_, "mv_base", at(when), "mv_odom", stamp).as_points().empty());
+    EXPECT_FALSE(view.all_placed());
+    EXPECT_EQ(stamp, crom::Time());
+  }
+  // A fixed frame nobody told.
+  EXPECT_TRUE(view.fuse_at(tf_, "mv_base", at(0.8), "mv_nowhere").as_points().empty());
+  EXPECT_FALSE(view.all_placed());
+  // And then one that is known: all back.
+  EXPECT_EQ(view.fuse_at(tf_, "mv_base", at(0.8), "mv_odom").as_points().size(), 2u);
+  EXPECT_TRUE(view.all_placed());
+}
+
+TEST_F(FuseMovingRobotTest, SlightlyAheadOfTheOdometryIsExtrapolated)
+{
+  // 40 ms after the last transform, turning at 90 deg/s: 3.6 deg more.
+  easynav::PointPerceptions perceptions {seen_at(0.5, 3.0, 0.0)};
+  easynav::PointPerceptionsOpsView view(perceptions);
+  const auto cloud = view.fuse_at(tf_, "mv_base", at(2.04), "mv_odom").as_points();
+  ASSERT_EQ(cloud.size(), 1u);
+  const double yaw = 1.04 * M_PI / 2.0;
+  EXPECT_NEAR(cloud[0].x, 2.0 * std::cos(yaw), 1e-4);
+  EXPECT_NEAR(cloud[0].y, -2.0 * std::sin(yaw), 1e-4);
+  EXPECT_TRUE(view.all_placed());
+}
+
+TEST_F(FuseMovingRobotTest, AllPlacedOnlyCountsValidPerceptionsWithPoints)
+{
+  auto invalid = seen_at(-1.0, 3.0, 0.0);
+  invalid->valid = false;
+  auto empty = seen_at(-1.0, 3.0, 0.0);
+  empty->data.clear();
+  easynav::PointPerceptions perceptions {invalid, nullptr, empty, seen_at(0.2, 3.0, 0.0)};
+  easynav::PointPerceptionsOpsView view(perceptions);
+  EXPECT_TRUE(view.all_placed());  // Nothing fused yet.
+  EXPECT_EQ(view.fuse_at(tf_, "mv_base", at(0.8), "mv_odom").as_points().size(), 1u);
+  EXPECT_TRUE(view.all_placed());
+  EXPECT_EQ(view.fuse(tf_, "mv_odom").as_points().size(), 1u);
+  EXPECT_TRUE(view.all_placed());
+}
+
+TEST_F(FuseMovingRobotTest, LookAtForgetsWhatWasNotPlaced)
+{
+  easynav::PointPerceptions bad {seen_at(-1.0, 3.0, 0.0)};
+  easynav::PointPerceptions good {seen_at(0.2, 3.0, 0.0)};
+  easynav::PointPerceptionsOpsView view;
+  view.look_at(bad).fuse_at(tf_, "mv_base", at(0.8), "mv_odom");
+  EXPECT_FALSE(view.all_placed());
+  view.look_at(good);
+  EXPECT_TRUE(view.all_placed());
+  view.fuse_at(tf_, "mv_base", at(0.8), "mv_odom");
+  EXPECT_TRUE(view.all_placed());
+  view.look_at(bad).fuse(tf_, "mv_odom");
+  EXPECT_FALSE(view.all_placed());
+}
+
+TEST_F(FuseMovingRobotTest, FiltersWorkWhereTheRobotIsAtTheInstantAsked)
+{
+  // A box 2.5 m ahead of the robot: the point, 2.8 m ahead when seen, enters it as it goes on.
+  easynav::PointPerceptions perceptions {seen_at(0.2, 3.0, 0.0)};
+  for (bool lazy : {true, false}) {
+    SCOPED_TRACE(lazy);
+    easynav::PointPerceptionsOpsView view;
+    view.look_at(perceptions).fuse_at(tf_, "mv_base", at(0.4), "mv_odom")
+    .filter({NAN, NAN, NAN}, {2.5, NAN, NAN}, lazy);
+    EXPECT_TRUE(view.as_points().empty());
+    view.look_at(perceptions).fuse_at(tf_, "mv_base", at(0.6), "mv_odom")
+    .filter({NAN, NAN, NAN}, {2.5, NAN, NAN}, lazy);
+    EXPECT_EQ(view.as_points().size(), 1u);
+  }
+}
+
+TEST_F(FuseMovingRobotTest, StampZeroMeansTheLatestOfTheTransforms)
+{
+  // A perception with no stamp has no instant: crom::Tf answers with the latest it has.
+  auto unstamped = seen_at(0.0, 3.0, 0.0);
+  unstamped->stamp = crom::Time();
+  easynav::PointPerceptions perceptions {unstamped};
+  easynav::PointPerceptionsOpsView view(perceptions);
+  crom::Time stamp;
+  const auto cloud = view.fuse(tf_, "mv_base", stamp).as_points();
+  ASSERT_EQ(cloud.size(), 1u);
+  EXPECT_NEAR(cloud[0].x, 3.0, 1e-5);  // 2.8 in the sensor, 0.2 ahead of the robot.
+  EXPECT_EQ(stamp, crom::Time());
 }
 
 TEST_F(PerceptionsOpsTest, FilterPostFuse_Lazy_AppliesInTargetFrame)

@@ -48,6 +48,7 @@
 #include "crom/sensor_msgs/msg/laser_scan.hpp"
 #include "crom/sensor_msgs/msg/point_cloud2.hpp"
 #include "easynav_sensors/types/Perceptions.hpp"
+#include "easynav_common/types/RobotGeometry.hpp"
 #include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Time.hpp"
 
@@ -331,7 +332,19 @@ public:
   std::shared_ptr<PerceptionBase> get_perception() const override {return perception_data_;}
 
 private:
+  /// Leaves out (NaN) the points of cloud_ on the robot itself: within crop_margin_ of its
+  /// footprint (polygon, or circle), and not above its top plus crop_margin_, where the robot
+  /// was at \p stamp (that of the cloud). Allocation-free.
+  void crop_robot(crom::Time stamp);
+
   std::shared_ptr<PointPerception> perception_data_ {nullptr};
+  /// "<sensor>.crop_robot": its points on the robot itself are left out as they arrive (a
+  /// sensor that sees the robot's body or legs).
+  bool crop_robot_ {false};
+  /// "<sensor>.crop_margin": around the robot and over its top, what is still the robot
+  /// (sensor noise, legs, the sensor's own mount) (m).
+  double crop_margin_ {0.05};
+  RobotGeometry geometry_;
   // One of the two, by the type of the sensor. Read in the real-time cycle: no callbacks.
   crom::In<crom::sensor_msgs::msg::LaserScan> scan_in_;
   crom::In<crom::sensor_msgs::msg::PointCloud2> cloud_in_;
@@ -537,40 +550,44 @@ public:
   /// frame and the required transforms so that subsequent operations (for example filter) and final
   /// materialization (as_points()) work in \p target_frame without duplicating the underlying data.
   ///
-  /// \param target_frame Frame ID to which all clouds are conceptually transformed.
-  /// \param stamp Effective timestamp for the TF lookup.
-  /// \param exact_time If \c true, TF lookups use the exact timestamp of each perception;
-  ///        if \c false (default), the most recent available transform is used.
-  /// \return Reference to \c *this to allow chaining.
+  /// Each perception is placed with the transform at its own stamp: sensor data is never
+  /// transformed with the transform of another instant.
   ///
   /// A perception whose transform cannot be obtained is left out of filter() and as_points()
-  /// until a later fuse() gets it: its points are not in \p target_frame.
+  /// until a later fuse() gets it: its points are not in \p target_frame (see all_placed()).
   /// \param tf The transforms of whoever fuses: those of its component, as its cycle sees them.
-  PointPerceptionsOpsView & fuse(
-    crom::Tf & tf, const std::string & target_frame, bool exact_time = false);
-
-  /// \brief Configures fusion of all perceptions into a common frame, returning the effective
-  /// stamp.
-  ///
-  /// This method does not immediately build a fused point cloud. Instead, it stores the target
-  /// frame and the required transforms so that subsequent operations (for example filter) and final
-  /// materialization (as_points()) work in \p target_frame without duplicating the underlying data.
-  ///
-  /// The effective timestamp used for TF lookups is returned via the \p stamp parameter.
-  ///
-  /// If \p exact_time is \c true, \p stamp is set to the timestamp of the most recent perception
-  /// among those being fused; otherwise, it is set to the time at which the TF lookup is performed.
   /// \param target_frame Frame ID to which all clouds are conceptually transformed.
-  /// \param stamp Reference to a variable where the effective timestamp will be
-  /// stored.
-  /// \param exact_time If \c true, TF lookups use the exact timestamp of each perception;
-  ///        if \c false (default), the most recent available transform is used.
   /// \return Reference to \c *this to allow chaining.
+  PointPerceptionsOpsView & fuse(crom::Tf & tf, const std::string & target_frame);
+
+  /// \brief The same, telling the stamp of what was fused.
+  /// \param stamp Raised to the latest stamp of the perceptions placed, if it is later.
   PointPerceptionsOpsView & fuse(
-    crom::Tf & tf,
-    const std::string & target_frame,
-    crom::Time & stamp,
-    bool exact_time = false);
+    crom::Tf & tf, const std::string & target_frame, crom::Time & stamp);
+
+  /// \brief Fusion into \p target_frame as it is at \p when: where what each sensor saw at its
+  /// stamp is at that instant, through \p fixed_frame, which does not move meanwhile (odom).
+  ///
+  /// For what moves with the robot (its footprint) when the points are used later than they
+  /// were taken. A perception already in \p target_frame is moved too. As fuse() otherwise.
+  /// \param tf The transforms of whoever fuses: those of its component, as its cycle sees them.
+  /// \param target_frame Frame ID to which all clouds are conceptually transformed.
+  /// \param when The instant of \p target_frame the points are wanted at.
+  /// \param fixed_frame A frame the world does not move in between the stamps and \p when.
+  /// \return Reference to \c *this to allow chaining.
+  PointPerceptionsOpsView & fuse_at(
+    crom::Tf & tf, const std::string & target_frame, crom::Time when,
+    const std::string & fixed_frame);
+
+  /// \brief The same, telling the stamp of what was fused.
+  /// \param stamp Raised to the latest stamp of the perceptions placed, if it is later.
+  PointPerceptionsOpsView & fuse_at(
+    crom::Tf & tf, const std::string & target_frame, crom::Time when,
+    const std::string & fixed_frame, crom::Time & stamp);
+
+  /// \brief Whether the last fuse() or fuse_at() placed every valid perception with points:
+  /// false if one was left out because its transform is not known.
+  bool all_placed() const {return all_placed_;}
 
   /// \brief Adds a new perception to the current view.
   ///
@@ -605,6 +622,10 @@ private:
   void start_over();
   // Whether \p key was not in the voxels of this round yet; now it is.
   bool take_voxel(const VoxelKey & key);
+  // fuse() if \p fixed_frame is null, else fuse_at().
+  void place(
+    crom::Tf & tf, const std::string & target_frame, crom::Time & stamp, crom::Time when,
+    const std::string * fixed_frame);
 
   inline static const PointPerceptions kNothing {};
 
@@ -633,6 +654,8 @@ private:
   std::vector<bool> tf_valid_;
   /// True if the last fuse() could not get the perception's transform: it is left out.
   std::vector<bool> tf_failed_;
+  /// False if the last fuse() left a perception out for lack of its transform.
+  bool all_placed_ {true};
 
   // Lazy collapse state
   bool collapse_x_ {false};                    ///< Collapse X dimension if true.

@@ -39,6 +39,7 @@ localizer_node:
       noise_translation_to_rotation: 0.1
       min_noise_xy: 0.01
       min_noise_yaw: 0.01
+      max_height: 2.0
       initial_pose:
         x: 0.0
         y: 0.1
@@ -88,8 +89,8 @@ system_node:
   ros__parameters:
     # The shape of the robot, the same for every component.
     robot_geometry:
-      radius: 0.3
-      inscribed_radius: 0.25
+      radius: 0.2                 # the Kobuki, 0.35 m across, with a little room
+      inscribed_radius: 0.2
       height: 0.5
     use_real_time: true
     # The rates: the real-time chain (rt_freq), the activities (freq: supervision, sensors,
@@ -113,6 +114,8 @@ recovery_node:
       safety_reflex_types: [collision]
       collision:
         plugin: easynav_diagnostic_recovery/CollisionSafetyReflex
+        brake_acc: 1.0              # as robot_limits.max_linear_decel: how it really brakes
+        z_min_filter: 0.1
       evaluator_types: [no_path, obstacle_close, controller_stuck, amcl_convergence]
       no_path:
         plugin: easynav_diagnostic_recovery/NoPathEvaluator
@@ -129,6 +132,7 @@ recovery_node:
       amcl_relocalize:
         plugin: easynav_costmap_localizer/AmclRelocalizeMitigation
         priority: 10
+        match_threshold: 0.3
       advance:
         plugin: easynav_diagnostic_recovery/AdvanceRecovery
         priority: 10

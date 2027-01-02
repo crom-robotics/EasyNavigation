@@ -30,6 +30,9 @@
 # (tools/plc.py), and at the end down and up by crom mode; the run is good if it did all that
 # and arrived.
 # E2E_LOAD=<n>: n processes that keep a processor busy each, for a slow machine.
+# E2E_LIDAR3D=1: the Kobuki also carries the 3D lidar of the playground, which sees the top of
+# the robot (kobuki_lidar3d.params.yaml): it arrives with it, its cloud reaches EasyNav and the
+# robot is cropped from it.
 
 set -u
 WS=$(cd "${1:?the workspace}" && pwd)
@@ -94,7 +97,7 @@ ZENOH_CONFIG_OVERRIDE='listen/endpoints=[\"tcp/127.0.0.1:$PORT\"];scouting/multi
 exec ros2 run rmw_zenoh_cpp rmw_zenohd"
 sleep 2
 start_gazebo() {
-  start gazebo "$ENV && exec ros2 launch easynav_playground_kobuki_worlds gazebo_sim.launch.yaml gui:=false"
+  start gazebo "$ENV && exec ros2 launch easynav_playground_kobuki_worlds gazebo_sim.launch.yaml gui:=false${E2E_LIDAR3D:+ lidar3d:=true}"
   for i in $(seq 1 90); do
     env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 10 ros2 topic list --no-daemon" \
       2>/dev/null | grep -qx /clock && break
@@ -111,13 +114,16 @@ if [ -z "${E2E_LATE_CLOCK:-}" ]; then start_gazebo; fi
 
 SAFE=()
 PIN=()
+if [ -n "${E2E_LIDAR3D:-}" ]; then
+  SAFE=(--params-file "$HERE/../easynav_system/params/kobuki_lidar3d.params.yaml")
+fi
 if [ -n "${E2E_SAFE:-}" ]; then
   start plc "$ENV && exec python3 $HERE/plc.py"
   # The system file of the Kobuki, with the parameters files of this run.
   SYSTEM="$WORK/kobuki.system.yaml"
   sed "s|--params-file \([^ ]*\)|--params-file $HERE/../easynav_system/params/\1|g" \
     "$HERE/../easynav_system/params/kobuki.system.yaml" > "$SYSTEM"
-  SAFE=(--params-file "$HERE/../easynav_system/params/kobuki_safety.params.yaml"
+  SAFE+=(--params-file "$HERE/../easynav_system/params/kobuki_safety.params.yaml"
     -p system_node:safety.system_file:=$SYSTEM)
   # As deployed: on the processors the system file gives EasyNav (E2E_PIN=<cpus>: others).
   CPUS=${E2E_PIN:-$(sed -n 's/^ *cpus: *\[\(.*\)\].*/\1/p' "$SYSTEM" | tr -d ' ')}
@@ -141,6 +147,15 @@ RESULT=$(env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin bash -c \
   "$ENV && timeout -s KILL 240 python3 $HERE/goal.py $GOAL_X $GOAL_Y 180" \
   2>&1 | tee "$WORK/goal.log" | tail -1)
 echo "$RESULT"
+if [ -n "${E2E_LIDAR3D:-}" ]; then
+  # The cloud reaches CROM, and the robot is cropped from it (it never says it cannot).
+  env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 15 crom topic hz /lidar3d/points --timeout 5" \
+    > "$WORK/lidar3d_hz.txt" 2>&1
+  LIDAR3D=ok
+  grep -q "cannot be cropped" "$WORK/easynav.log" && LIDAR3D="the robot was not cropped"
+  grep -qiE "[0-9.]+ *hz|rate" "$WORK/lidar3d_hz.txt" || LIDAR3D="no cloud: $WORK/lidar3d_hz.txt"
+  echo "LIDAR3D $LIDAR3D"
+fi
 if [ -n "${E2E_SAFE:-}" ]; then
   # Its last phase may outlast the arrival.
   for i in $(seq 1 20); do grep -q "^PLC RESULT" "$WORK/plc.log" && break; sleep 1; done
@@ -160,7 +175,7 @@ if [ -n "${E2E_SAFE:-}" ]; then
 fi
 env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom clock" > "$WORK/crom_clock.txt" 2>&1
 # What CROM knows of the topics the robot depends on: a run that does not move says why.
-for topic in /scan_raw /odom /clock /cmd_vel /localizer_node/costmap/pose /easynav_navstate; do
+for topic in /scan_raw ${E2E_LIDAR3D:+/lidar3d/points} /odom /clock /cmd_vel /localizer_node/costmap/pose /easynav_navstate; do
   env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$ENV && timeout -s KILL 20 crom topic info $topic"
 done > "$WORK/topics.txt" 2>&1
 # Who is linked to whom over loopback: a Zenoh peer link that never formed shows here.
@@ -197,6 +212,9 @@ if [ -n "${E2E_SAFE:-}" ] && [ "$MODES" != ok ]; then
 fi
 if [ -n "${E2E_SAFE:-}" ] && ! grep -q "^PLC RESULT ok" "$WORK/plc.log"; then
   echo "EasyNav on CROM: the safety channel was not obeyed (logs in $WORK)"; exit 1
+fi
+if [ -n "${E2E_LIDAR3D:-}" ] && [ "$LIDAR3D" != ok ]; then
+  echo "EasyNav on CROM: the 3D lidar was not used as it should ($LIDAR3D, logs in $WORK)"; exit 1
 fi
 case "$RESULT" in
   *"arrived=True"*) echo "EasyNav on CROM: the Kobuki reached the goal"; exit 0 ;;

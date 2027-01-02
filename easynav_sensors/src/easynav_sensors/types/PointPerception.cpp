@@ -34,6 +34,8 @@
 #include "crom/sensor_msgs/msg/point_field.hpp"
 
 #include "easynav_common/Cycles.hpp"
+#include "easynav_common/RobotGeometry.hpp"
+#include "easynav_common/TFInfo.hpp"
 #include "easynav_common/Transforms.hpp"
 #include "easynav_sensors/types/PointPerception.hpp"
 
@@ -70,6 +72,15 @@ void PointPerceptionHandler::on_initialize()
             "Unsupported message type for PointPerceptionHandler [" + msg_type + "]");
   }
   tf_.emplace(get_component().tf(kRealTimeCycle));
+  crop_robot_ = parameter("crop_robot", false);
+  crop_margin_ = parameter("crop_margin", 0.05);
+  if (!std::isfinite(crop_margin_) || crop_margin_ < 0.0) {
+    throw std::runtime_error(
+            "Sensor [" + get_sensor_name() + "]: 'crop_margin' must be finite and >= 0");
+  }
+  if (crop_robot_) {
+    geometry_ = get_robot_geometry(get_component());
+  }
   declare<PointPerception>(get_sensor_name());
 }
 
@@ -114,6 +125,9 @@ bool PointPerceptionHandler::cycle_rt(
         "Sensor [%s]: a message could not be read: %s", get_sensor_name().c_str(), e.what());
     }
   }
+  if (arrived && crop_robot_) {
+    crop_robot(stamp);
+  }
   if (arrived) {
     perception_data_->set_pending_cloud(std::move(cloud_), std::move(frame_), stamp);
   }
@@ -121,6 +135,42 @@ bool PointPerceptionHandler::cycle_rt(
   perception_data_->integrate_pending_perceptions(*tf_);
   // New for who uses it: a message that waits for its transform is not, yet.
   return perception_data_->consume_new_data();
+}
+
+void PointPerceptionHandler::crop_robot(crom::Time stamp)
+{
+  // Where the robot was when the sensor saw the points: the transform at their stamp
+  const auto found = tf_->at(get_tf_info().robot_footprint_frame, frame_, stamp);
+  if (!found) {
+    static crom::Throttle rarely(2s);
+    if (rarely()) {
+      get_component().warn(
+        "Sensor [%s]: the robot cannot be cropped, no transform from [%s] to the robot: %s",
+        get_sensor_name().c_str(), frame_.c_str(), tf_->why().c_str());
+    }
+    return;
+  }
+  const Eigen::Isometry3d to_robot = to_eigen(found->transform);
+  const double top = geometry_.height + crop_margin_;
+  const auto & footprint = geometry_.footprint;
+  const bool polygon = footprint.size() >= 3;
+  const double reach = geometry_.radius + crop_margin_;
+  for (auto & p : cloud_.points) {
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
+      continue;
+    }
+    const Eigen::Vector3d q = to_robot * Eigen::Vector3d(p.x, p.y, p.z);
+    if (q.z() > top) {
+      continue;
+    }
+    const bool on_robot = polygon ?
+      footprint_contains(footprint, q.x(), q.y()) ||
+      footprint_border_distance(footprint, q.x(), q.y()) <= crop_margin_ :
+      std::hypot(q.x(), q.y()) <= reach;
+    if (on_robot) {
+      p.x = p.y = p.z = std::numeric_limits<float>::quiet_NaN();
+    }
+  }
 }
 
 void PointPerceptionHandler::set_perception(NavState & nav_state, bool usable)
@@ -321,6 +371,7 @@ PointPerceptionsOpsView::start_over()
   tf_transforms_.resize(n);
   tf_valid_.assign(n, false);
   tf_failed_.assign(n, false);
+  all_placed_ = true;
   has_target_frame_ = false;
   collapse_x_ = collapse_y_ = collapse_z_ = false;
   has_post_filter_ = false;
@@ -669,18 +720,48 @@ PointPerceptionsOpsView::as_points(pcl::PointCloud<pcl::PointXYZ> & out) const
 }
 
 PointPerceptionsOpsView &
-PointPerceptionsOpsView::fuse(crom::Tf & tf, const std::string & target_frame, bool exact_time)
+PointPerceptionsOpsView::fuse(crom::Tf & tf, const std::string & target_frame)
 {
   crom::Time unused_stamp;
-  return fuse(tf, target_frame, unused_stamp, exact_time);
+  place(tf, target_frame, unused_stamp, crom::Time(), nullptr);
+  return *this;
 }
 
 PointPerceptionsOpsView &
 PointPerceptionsOpsView::fuse(
-  crom::Tf & tf, const std::string & target_frame, crom::Time & stamp, bool exact_time)
+  crom::Tf & tf, const std::string & target_frame, crom::Time & stamp)
+{
+  place(tf, target_frame, stamp, crom::Time(), nullptr);
+  return *this;
+}
+
+PointPerceptionsOpsView &
+PointPerceptionsOpsView::fuse_at(
+  crom::Tf & tf, const std::string & target_frame, crom::Time when,
+  const std::string & fixed_frame)
+{
+  crom::Time unused_stamp;
+  place(tf, target_frame, unused_stamp, when, &fixed_frame);
+  return *this;
+}
+
+PointPerceptionsOpsView &
+PointPerceptionsOpsView::fuse_at(
+  crom::Tf & tf, const std::string & target_frame, crom::Time when,
+  const std::string & fixed_frame, crom::Time & stamp)
+{
+  place(tf, target_frame, stamp, when, &fixed_frame);
+  return *this;
+}
+
+void
+PointPerceptionsOpsView::place(
+  crom::Tf & tf, const std::string & target_frame, crom::Time & stamp, crom::Time when,
+  const std::string * fixed_frame)
 {
   has_target_frame_ = true;
   target_frame_ = target_frame;
+  all_placed_ = true;
 
   const PointPerceptions & perceptions = get_perceptions();
   const std::size_t n = perceptions.size();
@@ -692,6 +773,9 @@ PointPerceptionsOpsView::fuse(
     tf_valid_.assign(n, false);
   }
   tf_failed_.assign(n, false);
+
+  // The target at another instant than the stamp is elsewhere, unless it is the fixed frame.
+  const bool moves = fixed_frame != nullptr && *fixed_frame != target_frame_;
 
   for (std::size_t i = 0; i < n; ++i) {
     auto & pptr = perceptions[i];
@@ -708,16 +792,25 @@ PointPerceptionsOpsView::fuse(
       continue;
     }
 
-    if (pptr->frame_id == target_frame_) {
-      tf_valid_[i] = false;
+    // The stamp of what is fused: the latest of the perceptions placed.
+    const auto placed = [&stamp, &pptr] {
+        if (pptr->stamp != crom::Time() && pptr->stamp > stamp) {
+          stamp = pptr->stamp;
+        }
+      };
+
+    if (!moves && pptr->frame_id == target_frame_) {
+      tf_valid_[i] = false;  // Already there: as it is.
+      placed();
       continue;
     }
 
-    // The transforms go on a little ahead of the latest one told (crom::Tf extrapolates);
-    // beyond that the perception is left out. A lookup never waits.
-    const auto found = exact_time ?
-      tf.at(target_frame_, pptr->frame_id, pptr->stamp) :
-      tf.latest(target_frame_, pptr->frame_id);
+    // Always the transform at the stamp of the data, never the latest. They go on a little
+    // ahead of the latest one told (crom::Tf extrapolates); beyond that the perception is
+    // left out. A lookup never waits.
+    const auto found = moves ?
+      tf.at_through(target_frame_, when, pptr->frame_id, pptr->stamp, *fixed_frame) :
+      tf.at(target_frame_, pptr->frame_id, pptr->stamp);
     if (!found) {
       // Frequent at startup, before the transforms are told.
       static crom::Throttle rarely(2s);
@@ -728,18 +821,13 @@ PointPerceptionsOpsView::fuse(
       }
       tf_valid_[i] = false;
       tf_failed_[i] = true;
+      all_placed_ = false;
       continue;
     }
-    // The stamp of what is fused: the latest of the perceptions, or of the transforms.
-    const crom::Time candidate = exact_time ? pptr->stamp : found->stamp;
-    if (candidate != crom::Time() && candidate > stamp) {
-      stamp = candidate;
-    }
+    placed();
     tf_transforms_[i] = to_eigen(found->transform);
     tf_valid_[i] = true;
   }
-
-  return *this;
 }
 
 PointPerceptionsOpsView &
